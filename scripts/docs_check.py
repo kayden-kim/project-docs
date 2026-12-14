@@ -2,12 +2,13 @@
 # requires-python = ">=3.11"
 # dependencies = ["markdown-it-py==4.0.0", "mdurl==0.1.2"]
 # ///
-"""Check repository-local Markdown links and the template's document indexes."""
+"""Check Markdown links, document indexes and PRD-to-scenario traceability."""
 
 import os
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from functools import cache
 from html.parser import HTMLParser
 from pathlib import Path
@@ -106,26 +107,63 @@ def is_project_doc(path):
     return path.name.lower() not in SUPPORT_FILES and not path.name.endswith(".template.md")
 
 
-def index_entries(root, index, error):
-    tree = SyntaxTreeNode(parse(index))
-    for table in tree.children:
+@dataclass
+class Row:
+    source: Path
+    line: int
+    cells: dict[str, SyntaxTreeNode]
+    table_line: int
+
+    def text(self, key):
+        cell = self.cells.get(key)
+        return cell.content.strip().strip("`") if cell else ""
+
+    def ids(self, key):
+        return (item.strip().strip("`") for item in self.text(key).split(","))
+
+    def urls(self, key):
+        cell = self.cells.get(key)
+        if not cell:
+            return []
+        return [node.attrGet("href") for node in cell.children if node.type == "link"]
+
+    def link(self, root, key):
+        urls = self.urls(key)
+        if len(urls) == 1 and (target := local_target(root, self.source, urls[0])):
+            return target[0]
+        return None
+
+    def require(self, error, *keys):
+        for key in keys:
+            value = self.text(key)
+            if not value or value in {"없음", "-"} or "{{" in value:
+                error(self.source, self.line, f"'{key}' 항목을 채워야 합니다.")
+
+
+def rows(path):
+    for table in SyntaxTreeNode(parse(path)).children:
         if table.type != "table":
             continue
-        header, *bodies = table.children
-        first_heading = header.children[0].children[0].children[0].content.strip()
-        if first_heading not in INDEX_HEADERS:
-            continue
+        head, *bodies = table.children
+        keys = [cell.children[0].content.strip() for cell in head.children[0].children]
         for body in bodies:
             for row in body.children:
-                first_cell = row.children[0].children[0]
-                urls = [node.attrGet("href") for node in first_cell.children if node.type == "link"]
-                line = row.map[0] + 1
-                if not urls and first_cell.content.lstrip().startswith("{{"):
-                    continue
-                if len(urls) != 1 or (link := local_target(root, index, urls[0])) is None:
-                    error(index, line, "문서 목록의 첫 칸에 로컬 문서 링크 하나가 필요합니다.")
-                    continue
-                yield line, link[0]
+                cells = (cell.children[0] for cell in row.children)
+                yield Row(path, row.map[0] + 1, dict(zip(keys, cells)), table.map[0] + 1)
+
+
+def index_entries(root, index, error):
+    for row in rows(index):
+        key = next(iter(row.cells))
+        if key not in INDEX_HEADERS:
+            continue
+        if not row.urls(key) and row.text(key).startswith("{{"):
+            continue
+        target = row.link(root, key)
+        if target is None:
+            error(index, row.line, "문서 목록의 첫 칸에 로컬 문서 링크 하나가 필요합니다.")
+        else:
+            yield row.line, target
 
 
 def check_indexes(root, markdown, html, error):
@@ -150,6 +188,129 @@ def check_indexes(root, markdown, html, error):
                     registered.add(target)
         for missing in sorted(required - registered):
             error(index, 1, f"문서 목록에 등록되지 않았습니다: {missing.relative_to(folder).as_posix()}")
+
+
+@dataclass
+class TraceEntry:
+    row: Row
+    adopted: bool
+    targets: set[str] | set[tuple[Path, str]]
+
+
+def scenario_links(root, row, error):
+    """A link's label identifies a scenario only within its destination spec."""
+    key = "관련 스펙 시나리오"
+    if row.text(key) in {"", "미작성"}:
+        return set()
+    links = set()
+    for node in row.cells[key].children:
+        if node.type == "text" and not node.content.strip(" ,"):
+            continue
+        if node.type != "link":
+            error(row.source, row.line, f"'{key}'에는 [시나리오 ID](스펙 경로) 링크를 씁니다.")
+            continue
+        target = local_target(root, row.source, node.attrGet("href"))
+        if not target or not target[0].is_relative_to(root / "docs/specs"):
+            error(row.source, row.line, f"스펙을 가리키지 않는 시나리오 링크: {node.attrGet('href')}")
+            continue
+        label = "".join(child.content for child in node.children).strip()
+        links.add((target[0], label))
+    return links
+
+
+def collect_traces(root, path, prd, entries, error):
+    status_key, value_key = ("문서 상태", "내용") if prd else ("상태", "값")
+    id_key, ref_key = ("ID", "관련 스펙 시나리오") if prd else ("시나리오 ID", "요구사항 ID")
+    header, records = {}, []
+    for row in rows(path):
+        field = row.text("항목")
+        if field in {status_key, "미채택 변경", "기존 채택 근거"}:
+            if field in header:
+                error(path, row.line, f"헤더 중복: {field}")
+            header[field] = row
+        elif (prd and ("요구사항" in row.cells or ref_key in row.cells)) or (
+                not prd and (id_key in row.cells or {"요구사항 ID", "기대 결과"} <= row.cells.keys())):
+            records.append(row)
+
+    status = header[status_key].text(value_key) if status_key in header else ""
+    if status in {"Retired", "Rejected", "Superseded"}:
+        return
+    if status not in {"Active", "Accepted", "Deprecated", "Draft", "Proposed"}:
+        error(path, header[status_key].line if status_key in header else 1,
+              f"'{status_key}' 헤더가 없거나 알 수 없는 상태입니다: {status}")
+        return
+    adopted = status in {"Active", "Accepted", "Deprecated"}
+    pending = set()
+    if row := header.get("미채택 변경"):
+        pending.update(row.ids(value_key))
+        if not adopted:
+            error(path, row.line, "초안 전체에는 '미채택 변경'을 쓰지 않습니다.")
+        evidence = header.get("기존 채택 근거")
+        proof = evidence.text(value_key) if evidence else ""
+        if proof in {"", "없음", "-"} or "{{" in proof:
+            error(path, row.line, "부분 채택에는 '기존 채택 근거'가 필요합니다.")
+
+    declared = set()
+    for row in records:
+        if id_key not in row.cells or ref_key not in row.cells:
+            error(path, row.table_line, f"'{id_key}'와 '{ref_key}' 열이 필요합니다.")
+            continue
+        ident = row.text(id_key)
+        if not ident or ident in {"없음", "-", "미작성"} or "{{" in ident or "," in ident:
+            error(path, row.line, f"유효한 '{id_key}' 하나가 필요합니다.")
+            continue
+        # Requirements are project-wide; two specs may use the same local ID.
+        key = ident if prd else (path, ident)
+        if key in entries:
+            first = entries[key].row
+            error(path, row.line, f"{'요구사항' if prd else '시나리오'} ID 중복: {ident} "
+                  f"(첫 정의: {first.source.relative_to(root).as_posix()}:{first.line})")
+            continue
+        declared.add(ident)
+        if prd:
+            targets = scenario_links(root, row, error)
+        else:
+            targets = set(row.ids(ref_key)) if row.text(ref_key) not in {"", "미작성"} else set()
+        entries[key] = TraceEntry(row, adopted and ident not in pending, targets)
+
+    for ident in pending - declared:
+        error(path, header["미채택 변경"].line, f"표에 없는 미채택 변경 ID: {ident}")
+    if adopted and not declared - pending:
+        error(path, 1, f"채택된 {'요구사항' if prd else '시나리오'} 행이 없습니다.")
+
+
+def check_traces(root, markdown, error):
+    requirements, scenarios = {}, {}
+    specs = root / "docs/specs"
+    for path in markdown:
+        if not is_project_doc(path):
+            continue
+        if path.is_relative_to(root / "docs/requirements"):
+            collect_traces(root, path, True, requirements, error)
+        elif path.is_relative_to(specs):
+            collect_traces(root, path, False, scenarios, error)
+
+    def name(key):
+        if isinstance(key, str):
+            return key
+        path, ident = key
+        return f"{path.relative_to(specs).as_posix()}:{ident}"
+
+    for source, target in ((requirements, scenarios), (scenarios, requirements)):
+        for key, entry in source.items():
+            linked = False
+            row = entry.row
+            for ref in entry.targets:
+                other = target.get(ref)
+                if other is None:
+                    error(row.source, row.line, f"{name(key)}: 없는 참조 대상: {name(ref)}")
+                elif key not in other.targets:
+                    error(row.source, row.line, f"역방향 연결 누락: {name(ref)} → {name(key)}")
+                elif other.adopted:
+                    linked = True
+            if entry.adopted and not linked:
+                error(row.source, row.line, f"채택된 연결 없음: {name(key)}")
+    return len(requirements), len(scenarios)
 
 
 def project_files(root):
@@ -177,12 +338,15 @@ def main(root):
             check_links(root, path, error)
         except (OSError, UnicodeError) as exc:
             error(path, 1, f"Markdown을 읽을 수 없습니다: {exc}")
-    # Indexes use the same parsed Markdown; an unreadable file is already diagnosed.
+    # Index and trace checks reuse the parsed documents.
+    trace_summary = "연결 검사 미실행"
     if not any(message.startswith("Markdown을 읽을 수 없습니다:") for _, _, message in errors):
         check_indexes(root, markdown, html, error)
+        requirements, scenarios = check_traces(root, markdown, error)
+        trace_summary = f"요구사항 {requirements}개, 시나리오 {scenarios}개"
     for path, line, message in sorted(errors):
         print(f"{path}:{line}: {message}", file=sys.stderr)
-    print(f"docs-check: Markdown {len(markdown)}개, 오류 {len(errors)}개")
+    print(f"docs-check: Markdown {len(markdown)}개, {trace_summary}, 오류 {len(errors)}개")
     return int(bool(errors))
 
 

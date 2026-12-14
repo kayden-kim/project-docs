@@ -1,0 +1,4 @@
+interface:
+  display_name: "Simplify"
+  short_description: "기존 구조의 복잡성을 진단하고 동작을 유지하는 단순화 방안을 비교·검증"
+  default_prompt: "$simplify 이 작업에서 반복해서 고쳐야 하는 곳과 그 원인을 찾아 줘. 유지·제거·통합의 영향과 검증 방법을 비교하고, 이번에는 파일을 수정하지 마."

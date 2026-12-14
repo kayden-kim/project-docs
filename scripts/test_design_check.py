@@ -40,6 +40,7 @@ DESIGN = """| 항목 | 값 |
 """
 SPEC = """| 항목 | 값 |
 | --- | --- |
+| 상태 | Draft |
 | HTML 시안 | [주문](../../design/mockups/shop/orders.html) |
 
 | 화면 ID | 페이지 템플릿 | 패턴 | 예외 | 선택 근거 |

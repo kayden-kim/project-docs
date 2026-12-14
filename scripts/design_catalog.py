@@ -17,10 +17,9 @@ import yaml
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
-from design_check import rows
 from design_compare import PAGES, render_comparison, script_data
 from design_sources import Sources, check_states, mockup_html, read_text, relative_url
-from docs_check import is_project_doc, local_target, parse, project_files
+from docs_check import is_project_doc, local_target, parse, project_files, rows
 
 
 TEMPLATE = Path(__file__).with_name("catalog.html")

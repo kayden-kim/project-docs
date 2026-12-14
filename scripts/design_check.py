@@ -8,63 +8,15 @@ import os
 import re
 import subprocess
 import sys
-from dataclasses import dataclass
 from datetime import date
 from functools import cached_property
 from html.parser import HTMLParser
 from pathlib import Path
 
-from markdown_it.tree import SyntaxTreeNode
-
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
-from docs_check import is_project_doc, local_target, parse, project_files
-
-
-@dataclass
-class Row:
-    source: Path
-    line: int
-    cells: dict[str, SyntaxTreeNode]
-    table_line: int
-
-    def text(self, key):
-        cell = self.cells.get(key)
-        return cell.content.strip().strip("`") if cell else ""
-
-    def ids(self, key):
-        return (item.strip().strip("`") for item in self.text(key).split(","))
-
-    def urls(self, key):
-        cell = self.cells.get(key)
-        if not cell:
-            return []
-        return [node.attrGet("href") for node in cell.children if node.type == "link"]
-
-    def link(self, root, key):
-        urls = self.urls(key)
-        if len(urls) == 1 and (target := local_target(root, self.source, urls[0])):
-            return target[0]
-        return None
-
-    def require(self, error, *keys):
-        for key in keys:
-            value = self.text(key)
-            if not value or value in {"없음", "-"} or "{{" in value:
-                error(self.source, self.line, f"'{key}' 항목을 채워야 합니다.")
-
-
-def rows(path):
-    for table in SyntaxTreeNode(parse(path)).children:
-        if table.type != "table":
-            continue
-        head, *bodies = table.children
-        keys = [cell.children[0].content.strip() for cell in head.children[0].children]
-        for body in bodies:
-            for row in body.children:
-                cells = (cell.children[0] for cell in row.children)
-                yield Row(path, row.map[0] + 1, dict(zip(keys, cells)), table.map[0] + 1)
+from docs_check import is_project_doc, local_target, project_files, rows
 
 
 def design_rules(root, path, error):

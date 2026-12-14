@@ -4,7 +4,7 @@ set windows-shell := ["cmd.exe", "/D", "/C"]
 default:
     @just --list
 
-# 로컬 Markdown 링크와 문서 목록 검사
+# 로컬 Markdown 링크·문서 목록과 요구사항·시나리오 연결 검사
 docs-check:
     @uv run --script scripts/docs_check.py
 

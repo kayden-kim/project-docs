@@ -164,7 +164,7 @@ class CatalogTests(unittest.TestCase):
         (self.folder / "tokens.json").write_text(
             '{"colors":{"action":"#002244"},"components":{"save":"{colors.action}"}}', encoding="utf-8")
         (self.folder / "theme.yaml").write_text('colors: {action: "#ffeedd"}', encoding="utf-8")
-        metadata = {row.text("항목"): row for row in design_catalog.rows(self.design)}
+        metadata = {row.text("항목"): row for row in docs_check.rows(self.design)}
         _, themes, _ = design_catalog.design_styles(Sources(self.root), self.design, metadata)
         self.assertEqual([(t["name"], t["tokens"]["components.save"]) for t in themes],
                          [("기본", "#002244"), ("어두움", "#ffeedd")])

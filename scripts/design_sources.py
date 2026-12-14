@@ -11,8 +11,8 @@ from pathlib import Path
 import re
 from urllib.parse import quote
 
-from design_check import Scenes, rows
-from docs_check import local_target
+from design_check import Scenes
+from docs_check import local_target, rows
 
 
 INCLUDE = re.compile(r"<!--\s*include:\s*(\S+?)(?:\s+(\{[^\r\n]*?\}))?\s*-->")
