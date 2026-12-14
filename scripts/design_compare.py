@@ -39,13 +39,14 @@ def published_data(folder):
 
 
 def visual(item):
-    # Navigation URLs differ because the two catalogs are in different directories.
-    return {k: v for k, v in item.items() if k != 'links'} if item else None
+    # Links depend on the output directory. Descriptions and state lists come from rules.
+    return (item["name"], item["html"], item.get("tokens")) if item else None
 
 
 def comparison(before, after):
     changes = []
     pages = []
+    missing_rules = False
 
     def change(page, key, label, old, new, theme=None):
         if old != new:
@@ -80,10 +81,21 @@ def comparison(before, after):
         for key, item in (old | new).items():
             entries.append({'id': key, 'name': item['name'], 'before': key in old, 'after': key in new})
             if before:
-                change(page, key, f"{label} · {item['name']}", visual(old.get(key)), visual(new.get(key)))
+                title = f"{label} · {item['name']}"
+                change(page, key, title, visual(old.get(key)), visual(new.get(key)))
+                if key not in old or key not in new:
+                    continue
+                if "rules" not in old[key]:
+                    missing_rules = True
+                    continue
+                prev, proposed = old[key]["rules"], new[key]["rules"]
+                fields = [{"name": name, "before": prev.get(name), "after": proposed.get(name)}
+                          for name in prev | proposed if prev.get(name) != proposed.get(name)]
+                if fields:
+                    changes.append({"name": title, "kind": "변경", "page": page, "id": key, "rules": fields})
         if entries or page in ('index', 'foundations'):
             pages.append({'id': page, 'name': label, 'items': entries})
-    return {'pages': pages, 'themes': choices, 'changes': changes}
+    return {'pages': pages, 'themes': choices, 'changes': changes, 'missingRules': missing_rules}
 
 
 def render_comparison(template, published, folder, data):

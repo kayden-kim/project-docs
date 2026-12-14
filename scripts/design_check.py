@@ -8,8 +8,10 @@ import os
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from datetime import date
 from functools import cached_property
+from hashlib import sha256
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -113,6 +115,13 @@ def check_spec(root, path, choices, exceptions, error):
     return mockup, scenes, used_exceptions
 
 
+@dataclass
+class Scene:
+    line: int
+    anchor: str
+    digest: bytes | None = None
+
+
 class Scenes(HTMLParser):
     def __init__(self, path, error):
         super().__init__()
@@ -121,6 +130,21 @@ class Scenes(HTMLParser):
         self.ids = set()
         self.anchors = {}
         self.frames = {}
+        self._open = {}
+        self._source = None
+
+    def snapshot(self, text):
+        # Only the checker needs source spans. The generator just collects anchors.
+        self._source = text
+        self._lines = [0]
+        self._lines.extend(m.end() for m in re.finditer("\n", text))
+        self.feed(text)
+        self.close()
+        return self.frames
+
+    def _position(self):
+        line, column = self.getpos()
+        return self._lines[line - 1] + column
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
@@ -131,29 +155,51 @@ class Scenes(HTMLParser):
                 self.error(self.path, line, f"HTML id 중복: {anchor}")
             self.ids.add(anchor)
         if "data-screen" not in values:
+            if tag in self._open:
+                self._open[tag].append(None)  # A nested element with the same tag.
             return
         frame = tuple((values.get(f"data-{key}") or "").strip()
                       for key in ("screen", "state", "region"))
-        self.frames[frame] = line
+        if frame in self.frames:
+            self.error(self.path, line, f"시안 장면 중복: {frame} (첫 위치 {self.frames[frame].line}행)")
+        scene = self.frames[frame] = Scene(line, anchor)
+        if self._source is not None:
+            if tag in {"area", "base", "br", "col", "embed", "hr", "img", "input",
+                       "link", "meta", "param", "source", "track", "wbr"}:
+                scene.digest = sha256(self.get_starttag_text().encode()).digest()
+            else:
+                self._open.setdefault(tag, []).append((scene, self._position()))
         if not anchor or any(char.isspace() for char in anchor):
             self.error(self.path, line, f"장면에 공백 없는 HTML id가 필요합니다: {frame}")
         else:
             self.anchors[anchor] = frame
 
+    def handle_endtag(self, tag):
+        if tag not in self._open:
+            return
+        entry = self._open[tag].pop()
+        if not self._open[tag]:
+            del self._open[tag]
+        if entry:
+            scene, start = entry
+            end = self._position()
+            # HTMLParser calls both handlers at the same position for <element />.
+            markup = self._source[start:end] if end != start else self.get_starttag_text()
+            scene.digest = sha256(markup.encode()).digest()
+
 
 def check_html(path, expected, error):
     parser = Scenes(path, error)
     try:
-        parser.feed(path.read_text(encoding="utf-8-sig"))
-        parser.close()
+        parser.snapshot(path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeError) as exc:
         error(path, 1, f"시안을 읽을 수 없습니다: {exc}")
-    for frame, line in parser.frames.items():
+    for frame, scene in parser.frames.items():
         if not all(frame[:2]) or "전체" in frame or frame[:2] not in expected:
-            error(path, line, f"스펙과 다른 시안 화면·상태: {frame[:2]}")
+            error(path, scene.line, f"스펙과 다른 시안 화면·상태: {frame[:2]}")
     for scene in expected - {frame[:2] for frame in parser.frames}:
         error(path, 1, f"시안에 빠진 화면·상태: {scene}")
-    return parser.frames.keys(), parser.anchors
+    return parser.frames, parser.anchors
 
 
 def check_shortcuts(root, row, target, anchors, matched, error):
@@ -293,16 +339,17 @@ class History:
         short = commit.decode()[:12]
         if kind != "blob":
             return "manual", f"커밋 {short}에 {path} 파일이 없습니다(경로가 옮겨졌을 수 있습니다)"
-        parser = Scenes(path, lambda *_: None)
+        problems = []
+        parser = Scenes(path, lambda _, line, message: problems.append(f"{line}행 {message}"))
         try:
-            parser.feed(content.decode("utf-8-sig"))
-            parser.close()
+            text = content.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+            frames = parser.snapshot(text)
         except UnicodeError:
             return "manual", f"커밋 {short}의 {path}를 UTF-8로 읽을 수 없습니다"
-        return "frames", set(parser.frames)
+        return "frames", (frames, f"커밋 {short}의 장면 식별 불가: {problems[0]}" if problems else None)
 
 
-def check_scope_history(root, row, target, scope, matched, history, error, notice):
+def check_scope_history(root, row, target, scope, matched, frames, history, error, notice):
     """Reject scenes approved now that the recorded version did not have, or require manual evidence."""
     path = target.relative_to(root).as_posix()
     urls = row.urls("시안 버전")
@@ -315,10 +362,23 @@ def check_scope_history(root, row, target, scope, matched, history, error, notic
         error(row.source, row.line, value)
         return
     if status == "frames":
-        if grown := sorted(matched - value):
+        recorded, problem = value
+        if grown := sorted(matched - recorded.keys()):
             error(row.source, row.line, f"채택 당시 시안({version})에 없던 장면을 채택 범위에 넣었습니다: "
                   + ", ".join(" / ".join(part or "-" for part in frame) for frame in grown))
-        return
+            return
+        for key in matched:
+            before, current = recorded[key], frames[key]
+            label = f"{path} ({version}) {' / '.join(part or '-' for part in key)}"
+            if before.anchor != current.anchor:
+                error(target, current.line, f"채택 장면 주소 변경: {label} #{before.anchor} → #{current.anchor}")
+            elif before.digest is None or current.digest is None:
+                notice(target, current.line, f"장면 검토 필요: {label} #{current.anchor}의 끝을 확인할 수 없습니다.")
+            elif before.digest != current.digest:
+                notice(target, current.line, f"장면 검토 필요: {label} #{current.anchor}의 HTML이 채택 당시와 다릅니다.")
+        if not problem:
+            return
+        value = problem
     label = f"수동 확인 필요: {path} 범위 {' / '.join(scope)}, 시안 버전 {version} ({value})"
     evidence = row.text("범위 대조 근거")
     if "{{" not in evidence and (row.urls("범위 대조 근거") or EVIDENCE.fullmatch(evidence)):
@@ -383,7 +443,7 @@ def check_index(root, design, status, owners, mockups, history, error, notice):
             else:
                 check_shortcuts(root, row, target, anchors, matched, error)
                 if versioned:
-                    check_scope_history(root, row, target, scope, matched, history, error, notice)
+                    check_scope_history(root, row, target, scope, matched, frames, history, error, notice)
             covered[target].update(matched)
         registered.add(target)
     for path, (frames, _) in mockups.items():

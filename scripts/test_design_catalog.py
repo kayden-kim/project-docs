@@ -7,6 +7,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 from html.parser import HTMLParser
 from io import StringIO
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -189,6 +190,46 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual({p: p.read_bytes() for p in self.folder.rglob("*") if p.is_file()}, before)
         self.run_catalog()
         self.assertEqual((self.published / "index.html").read_bytes(), before[self.published / "index.html"])
+
+    def test_same_specimens_show_rule_differences_without_visual_changes(self):
+        self.design.write_text(self.accepted, encoding="utf-8")
+        self.run_catalog()
+        proposal = self.root / ".work/tmp/design-proposal/docs/design"
+        (proposal / "components").mkdir(parents=True)
+        changed = self.accepted.replace("모든 화면 폭 | LAY-001 |", "넓은 화면 | LAY-001, LAY-002 |")
+        changed = changed.replace("필터가 셋 이상이면", "필터가 넷 이상이면")
+        (proposal / "DESIGN.md").write_text(changed, encoding="utf-8")
+        detail = (self.folder / "components/Input.md").read_text(encoding="utf-8")
+        (proposal / "components/Input.md").write_text(detail.replace("레이블은 항상 입력 위에", "레이블은 입력 옆에"),
+                                                       encoding="utf-8")
+        self.run_catalog(compare=True)
+        page = (self.root / ".work/tmp/design-catalog/compare.html").read_text(encoding="utf-8")
+        payload, _ = json.JSONDecoder().raw_decode(page.split("const data = ", 1)[1])
+        self.assertFalse(payload["missingRules"])
+        self.assertEqual(len(payload["changes"]), 2)
+        fields = {entry["id"]: {rule["name"]: rule for rule in entry["rules"]} for entry in payload["changes"]}
+        self.assertEqual(set(fields["PAT-001"]), {"적용 범위", "허용 배치", "전환 조건"})
+        self.assertEqual(fields["PAT-001"]["허용 배치"]["before"], "LAY-001")
+        self.assertEqual(fields["PAT-001"]["허용 배치"]["after"], "LAY-001, LAY-002")
+        self.assertIn("입력 옆에", fields["Input"]["용도"]["after"])
+        self.run_catalog(check=True)
+
+    def test_visual_and_rule_changes_are_independent_and_old_catalogs_are_identified(self):
+        self.design.write_text(self.accepted, encoding="utf-8")
+        self.run_catalog()
+        before = published_data(self.published)
+        after = published_data(self.published)
+        self.assertEqual(comparison(before, after)["changes"], [])
+        button = after["sections"]["components"][0]
+        button["html"] = "<button>발송</button>"
+        button["rules"]["지원 변형"] = "발송 전용"
+        result = comparison(before, after)
+        self.assertEqual([(c["id"], "rules" in c) for c in result["changes"]],
+                         [("Button", False), ("Button", True)])
+        del before["sections"]["components"][0]["rules"]
+        result = comparison(before, after)
+        self.assertTrue(result["missingRules"])
+        self.assertEqual([c["id"] for c in result["changes"]], ["Button"])
 
     def test_comparison_keeps_added_and_removed_items_distinct(self):
         self.design.write_text(self.accepted, encoding="utf-8")

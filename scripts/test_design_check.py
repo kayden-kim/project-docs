@@ -184,6 +184,55 @@ class DesignChecks(unittest.TestCase):
         self.put("docs/design/README.md", INDEX + PARTIAL.replace("| 검색 도구 |", "| 전체 |"))
         self.check("에 없던 장면을 채택 범위에 넣었습니다: SCR-001 / 정상 / 본문")
 
+    def test_approved_anchor_cannot_be_renamed_even_with_a_new_shortcut(self):
+        self.put(MOCKUP, HTML.replace('id="ready"', 'id="found"'))
+        self.put("docs/design/README.md", INDEX + PARTIAL.replace("#ready", "#found"))
+        self.check("채택 장면 주소 변경", "#ready → #found")
+        self.put(MOCKUP, HTML.replace('id="error"', 'id="failed"'))
+        self.put("docs/design/README.md", INDEX + PARTIAL.replace("#error", "#failed"))
+        self.assertIn("수동 확인 0개", self.check())
+
+    def test_ambiguous_history_does_not_allow_approval_to_expand(self):
+        old = HTML.splitlines()[0]
+        revision = self.snapshot({MOCKUP: old + old.replace('id="ready"', 'id="another"')})
+        index = INDEX + FULL.replace("COMMIT", revision)
+        self.put("docs/design/README.md", with_evidence(index, "DEC-9"))
+        self.check("에 없던 장면을 채택 범위에 넣었습니다: SCR-001 / 오류 / -")
+
+    def test_approval_requires_unambiguous_scene_even_with_different_ids(self):
+        self.put(MOCKUP, HTML + HTML.splitlines()[0].replace('id="ready"', 'id="copy"'))
+        self.check("시안 장면 중복", "검색 도구")
+
+    def test_only_changed_approved_markup_is_flagged_for_review(self):
+        original = HTML.replace(">검색<", '><section>조건</section>\n<button>검색</button><')
+        self.tag("orders-v2", self.snapshot({MOCKUP: original.replace("\n", "\r\n")}))
+        reordered = "<nav>목차</nav>\n" + original.replace("조회 실패", "실패한 조회")
+        self.put(MOCKUP, reordered)
+        self.assertIn("수동 확인 0개", self.check())
+        for changed in [original.replace("<button>검색</button>", ""),
+                        original.replace('id="ready"', 'class="compact" id="ready"')]:
+            self.put(MOCKUP, changed)
+            output = self.check()
+            self.assertIn("장면 검토 필요", output)
+            self.assertIn("#ready", output)
+            self.assertIn("수동 확인 1개, 오류 0개", output)
+            self.assertNotIn("#error", output)
+
+    def test_unclosed_scene_requires_review_instead_of_matching_a_partial_snapshot(self):
+        self.put(MOCKUP, HTML.replace("</section>", "</aside>", 1))
+        output = self.check()
+        self.assertIn("#ready의 끝을 확인할 수 없습니다", output)
+        self.assertIn("수동 확인 1개, 오류 0개", output)
+
+    def test_region_change_is_reported_for_the_correct_sibling(self):
+        both = HTML + '<input id="value" data-screen="SCR-001" data-state="정상" data-region="본문" value="1">'
+        self.put("docs/design/README.md", INDEX + FULL.replace("COMMIT", self.snapshot({MOCKUP: both})))
+        self.put(MOCKUP, both.replace('value="1"', 'value="2"'))
+        output = self.check()
+        self.assertIn("#value", output)
+        self.assertNotIn("#ready", output)
+        self.assertIn("수동 확인 1개, 오류 0개", output)
+
     def test_recorded_snapshot_rejects_a_new_screen_under_full_scope(self):
         self.put("docs/specs/shop/orders.md", SPEC.replace(
             "| [목록 검색](../../design/DESIGN.md) |\n",

@@ -56,6 +56,13 @@
     .change-link[aria-current] { border-inline-start-color: var(--accent); background: var(--selected); font-weight: 700; }
     .change-kind { flex: none; padding: 0 0.28rem; border: 1px solid var(--line); border-radius: 0.15rem; background: var(--paper); color: var(--muted); font-size: 0.75rem; font-weight: 650; text-decoration: none; }
     .changes-empty { padding-block: 0.55rem; color: var(--muted); font-size: 0.875rem; }
+    .changes h2 { font-size: 0.875rem; margin: 0 0 0.25rem; }
+    .rule-diff { width: 100%; table-layout: fixed; border-collapse: collapse; margin-bottom: 1.25rem; font-size: 0.875rem; }
+    .rule-diff caption { text-align: left; font-weight: 650; padding-bottom: 0.3rem; }
+    .rule-diff th, .rule-diff td { padding: 0.5rem; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+    .rule-diff thead { background: var(--muted-paper); }
+    .rule-diff th:first-child { width: 20%; }
+    .rule-diff td { white-space: pre-wrap; }
 
     .preview-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; margin-bottom: 0.65rem; }
     .preview-tools p, .scroll-hint { color: var(--muted); font-size: 0.8125rem; }
@@ -100,9 +107,24 @@
     </div>
     <details class="changes" id="changes" open hidden>
       <summary>변경 목록<span class="changes-count" id="changes-count"></span></summary>
-      <nav aria-label="변경 목록"><ul class="changes-list" id="changes-list"></ul></nav>
+      <nav aria-label="변경 목록">
+        <section id="visual-changes" hidden>
+          <h2>시각 변경</h2>
+          <ul class="changes-list" id="changes-list"></ul>
+        </section>
+        <section id="rule-changes" hidden>
+          <h2>적용 규칙 변경</h2>
+          <ul class="changes-list" id="rules-list"></ul>
+        </section>
+      </nav>
     </details>
+    <p class="changes-empty" id="missing-rules" hidden>채택본에 비교용 규칙이 없습니다. 채택 당시의 디자인 정의와 직접 대조하세요.</p>
     <p class="changes changes-empty" id="changes-empty" hidden>비교할 변경 항목이 없습니다.</p>
+    <table class="rule-diff" id="rule-diff" hidden>
+      <caption id="rule-caption"></caption>
+      <thead><tr><th scope="col">항목</th><th scope="col">채택본</th><th scope="col">제안본</th></tr></thead>
+      <tbody id="rule-rows"></tbody>
+    </table>
     <div class="preview-tools">
       <p id="preview-note">페이지와 테마는 위 비교 설정에서 바꾸세요.</p>
       <button type="button" id="restore-previews" aria-describedby="preview-note">두 화면 다시 맞추기</button>
@@ -266,17 +288,38 @@
       restore.disabled = panes.every(({ frame }) => !frame);
       updateScrollHint();
       const { page, item, theme, width } = selection;
-      status.textContent = `${reset ? '미리보기 위치 초기화. ' : ''}${page.name}${item ? ` · ${item.name}` : ''}, ${theme.name} 테마, ${width}px.${reasons}`;
+      const rules = byId('rule-diff').hidden ? '' : ` 적용 규칙 ${byId('rule-rows').rows.length}개 변경.`;
+      status.textContent = `${reset ? '미리보기 위치 초기화. ' : ''}${page.name}${item ? ` · ${item.name}` : ''}, ${theme.name} 테마, ${width}px.${rules}${reasons}`;
     }
 
     const changeLinks = data.changes.map(change => {
       const row = node('li');
       const link = node('a', null, 'change-link');
-      link.append(node('span', change.kind, 'change-kind'), node('span', change.name));
+      if (change.rules) {
+        link.append(node('span', `${change.name} · ${change.rules.map(field => field.name).join(', ')}`));
+        byId('rule-changes').hidden = false;
+        byId('rules-list').append(row);
+      } else {
+        link.append(node('span', change.kind, 'change-kind'), node('span', change.name));
+        byId('visual-changes').hidden = false;
+        byId('changes-list').append(row);
+      }
       row.append(link);
-      byId('changes-list').append(row);
       return { change, link };
     });
+
+    function renderRules(change) {
+      byId('rule-diff').hidden = !change;
+      if (!change) return;
+      byId('rule-caption').textContent = `${change.name} 적용 규칙`;
+      byId('rule-rows').replaceChildren(...change.rules.map(field => {
+        const row = node('tr');
+        const heading = node('th', field.name);
+        heading.scope = 'row';
+        row.append(heading, node('td', field.before ?? '항목 없음'), node('td', field.after ?? '항목 없음'));
+        return row;
+      }));
+    }
 
     function applySelection() {
       const next = readSelection();
@@ -295,13 +338,17 @@
       itemSelect.value = item?.id ?? '';
       themeSelect.value = theme.name;
       viewportSelect.value = width;
+      let rules;
       for (const { change, link } of changeLinks) {
         if (selection?.theme !== theme || selection?.width !== width) {
           link.href = comparisonHref(change.page, change.id, change.theme ?? theme.name, width);
         }
-        if (change.id && change.page === page.id && change.id === itemSelect.value) link.setAttribute('aria-current', 'location');
-        else link.removeAttribute('aria-current');
+        if (change.id && change.page === page.id && change.id === itemSelect.value) {
+          link.setAttribute('aria-current', 'location');
+          if (change.rules) rules = change;
+        } else link.removeAttribute('aria-current');
       }
+      if (selection?.item !== item) renderRules(rules);
       selection = next;
       renderPreviews();
     }
@@ -313,7 +360,8 @@
     for (const { id, name } of data.pages) pageSelect.append(option(id, name));
     for (const { name } of data.themes) themeSelect.append(option(name, name));
     byId('changes').hidden = !changeLinks.length;
-    byId('changes-empty').hidden = Boolean(changeLinks.length);
+    byId('missing-rules').hidden = !data.missingRules;
+    byId('changes-empty').hidden = Boolean(changeLinks.length) || data.missingRules;
     byId('changes-count').textContent = `${changeLinks.length}건`;
     pageSelect.addEventListener('change', () => selectComparison(''));
     itemSelect.addEventListener('change', () => selectComparison());

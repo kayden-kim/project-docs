@@ -192,6 +192,9 @@ def catalog(sources, design, folder, tables, metadata):
         if row.text("전환 조건") not in ("", "없음"):
             description += " · " + row.text("전환 조건")
         item = specimen(sources, folder, row, kind, description)
+        item["rules"] = {field: row.text(field) for field in
+                         ("적용 범위", "허용 배치", "기본 조합", "전환 조건", "피할 대안과 이유")
+                         if field in row.cells}
         examples[item["links"][0]["url"]] = (kind, item["id"])
         related(item, row, "대표 화면·원본")
         sections[kind].append(item)
@@ -204,6 +207,10 @@ def catalog(sources, design, folder, tables, metadata):
                 raise ValueError(f"{row.source.name}: 상세 정의 ID 불일치: {declared} / {item['id']}")
             item["links"].append({"name": "상세 정의", "url": relative_url(folder, sources.physical(row.source))})
         check_states(item, component)
+        item["rules"] = {field: component[field].text("기준") for field in
+                         ("용도", "지원 변형", "크기와 구성", "시각 상태", "상태별 스타일", "콘텐츠와 반응형", "접근성 표시")
+                         if field in component}
+        item["rules"]["필수 조합"] = ", ".join(sorted(item["pairs"]))
         if (usage := component.get("사용 토큰")) and usage.text("기준") != "없음":
             item["tokens"] = list(usage.ids("기준"))
             for key in item["tokens"]:
@@ -223,7 +230,7 @@ def catalog(sources, design, folder, tables, metadata):
 
 
 def render(template, data, page):
-    sections = {kind: items if kind == page else [dict(item, html="") for item in items]
+    sections = {kind: items if kind == page else [dict(item, html="", rules={}) for item in items]
                 for kind, items in data["sections"].items()}
     payload = dict(data, page=page, sections=sections)
     if page in ("index", "foundations"):
