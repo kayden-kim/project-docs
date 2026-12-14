@@ -152,7 +152,7 @@ def check_indexes(root, markdown, html, error):
             error(index, 1, f"문서 목록에 등록되지 않았습니다: {missing.relative_to(folder).as_posix()}")
 
 
-def main(root):
+def project_files(root):
     names = subprocess.check_output(
         ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=root,
     )
@@ -162,7 +162,11 @@ def main(root):
         suffix = path.suffix.lower()
         if suffix in {".md", ".html"} and path.is_file():
             (markdown if suffix == ".md" else html).append(path)
+    return markdown, html
 
+
+def main(root):
+    markdown, html = project_files(root)
     errors = set()
 
     def error(path, line, message):
