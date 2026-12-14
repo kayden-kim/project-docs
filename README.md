@@ -34,7 +34,7 @@
 | `.agents/skills/` | 대상 저장소에 복사하지 않는다. [스킬 설치](#스킬-설치)에 따라 사용자 디렉터리에 설치한다. |
 | `.gitignore`의 `/.work/` 항목 | [부수 파일 위치](AGENTS.md#부수-파일-위치)의 `.work/`가 Git에서 제외되도록 병합한다. |
 | 문서 검사(선택) | `scripts/docs_check.py`를 복사하고 루트 `justfile`의 `docs-check` 레시피를 병합한다. 기존 레시피와 셸 설정은 보존한다. |
-| 디자인 검사(선택) | 문서 검사와 함께 같은 버전의 `scripts/design_check.py`를 복사한다. `justfile`의 `design-check`와 `_design-docs`를 병합하고 [디자인 검사](#디자인-검사)에 따라 기존 검사를 연결한다. |
+| 디자인 검사·시각 카탈로그(선택) | 문서 검사와 함께 같은 버전의 `scripts/design_check.py`, `scripts/design_catalog.py`, `scripts/catalog.html`을 복사한다. `justfile`의 `design-catalog`, `design-check`, `_design-docs`, `_design-catalog`를 병합한다. 이미 생성·검사 도구가 있으면 [디자인 검사](#디자인-검사)에 따라 연결한다. |
 
 이 README, `.git`, `.agents/`, `.claude` 링크와 원본의 로컬 설정은 복사하지 않는다. 제품 README에는 제품 설명과 실행 방법을 쓴다. 시작 양식을 일부 빼면 그 양식을 가리키는 지침과 링크도 고친다.
 
@@ -115,12 +115,22 @@ AGENTS.md 「2. 구현 전 계획」에 따라 PRD·용어집·스펙·도메인
 | 산출물 | 역할 |
 | --- | --- |
 | 디자인 시스템 | 토큰, 시각 원칙, [제품에서 찾은 값과 문구의 공통 표기](docs/design/AGENTS.md#공통-표기), 참고 자료의 채택 요소, 컴포넌트 변형·상태와 예외 |
+| [시각 카탈로그](docs/design/AGENTS.md#시각-카탈로그) | F3에서 공통 스타일·컴포넌트·패턴·배치를 확인한다. 시안과 같은 토큰·표현 원본으로 생성하며 제품 코드를 바꾸지 않는다. |
 | 프런트엔드 컨벤션 | 토큰 원본·생성 관계, 스타일 적용·재사용, 미리보기와 검증 규칙 |
 | 화면 스펙 | 화면 동작과 수용 테스트. 단순 화면은 관련 스펙의 화면 절 사용 |
 | HTML 시안 | [공통 원본과 화면별 차이](docs/design/AGENTS.md#시안-원본과-재사용)로 작성한다. 화면을 정한 스펙마다 `docs/design/mockups/`에 단일 HTML을 둔다. [디자인 목록](docs/design/README.md)에서 원하는 화면·상태로 바로 이동한다. 동작 기준은 아니다. |
 | 실제 컴포넌트 미리보기 | 앱의 컴포넌트와 공통 스타일로 필요한 상태를 재현하는 실행 예시 |
 
 미리보기 방식과 시안·구현 검증의 구분은 프로젝트의 프런트엔드 컨벤션을 따른다. 기존 미리보기 환경이 있으면 재사용한다.
+
+### 시각 카탈로그 열기
+
+이 템플릿에서 먼저 보려면 `just design-catalog-example`을 실행하고 `.work/evals/design-catalog/index.html`을 연다. [가상 주문 관리 제품](scripts/catalog-example/DESIGN.md)의 예시이며 프로젝트의 기준이나 채택본이 아니다. 검토 후 해당 출력 폴더를 지워도 된다. `scripts/catalog-example/`과 이 예시 명령은 대상 프로젝트에 복사하지 않는다.
+
+1. [디자인 시스템 양식](docs/templates/DESIGN.template.md)을 복제해 프로젝트의 `docs/design/DESIGN.md`를 작성한다. [생성기 입력](docs/design/AGENTS.md#기본-생성기-입력)에 따라 토큰·스타일과 변형·상태별 예시 원본을 연결한다.
+2. 프로젝트 루트에서 `just design-catalog`를 실행한다. `Draft`이면 `.work/tmp/design-catalog/index.html`을 열어 지원 테마와 화면 폭에서 확인한다. 필요한 대표 화면 검토도 진행한다.
+3. 사용자가 공통 기준을 채택한 뒤 `Accepted`로 바꾸고 같은 명령으로 다시 생성한다. `docs/design/catalog/index.html`을 디자인 목록과 `DESIGN.md`에 연결한다. 다섯 HTML 파일은 브라우저에서 오프라인으로 열린다. 예를 들어 `components.html#Button`으로 버튼의 상태를 바로 비교할 수 있다.
+4. 원본을 변경하면 다시 생성하고 `just design-check`로 차이를 확인한다. F4에서는 같은 원본으로 화면별 시안을 만든다. F5에서는 실제 컴포넌트 미리보기와 사용 화면을 대조한다.
 
 ## 스킬과 에이전트 사용
 
@@ -206,12 +216,13 @@ Git 작업 트리의 루트에서 `just design-check`를 실행한다. [문서 �
 - 시안이 있는 스펙은 하위 경로까지 포함한 헤더 링크, 화면 상태 표, HTML의 `data-screen`·`data-state`를 대조한다. 영역별 채택은 `data-region`까지 확인한다.
 - HTML `id` 중복과 장면 ID 누락을 찾는다. 채택 전 장면을 포함해 모든 화면·상태가 디자인 목록에 있고 각 행의 바로가기가 해당 범위에 맞는지 검사한다.
 - 디자인 목록에서 스펙 연결, 범위 중복, `Accepted`의 근거 누락을 찾는다. 채택된 시안은 [결정일과 시안 버전](docs/design/AGENTS.md#시안-채택-범위)의 형식도 검사한다. `Draft`는 오류가 아니며 통과해도 구현 승인을 뜻하지 않는다.
+- `Accepted` 디자인은 [시각 카탈로그](#시각-카탈로그-열기)의 목록·기준 문서 링크와 다섯 파일을 원본에서 생성한 결과와 대조한다. 파일을 수정하지 않는다. `Draft`의 임시 카탈로그는 채택본과 대조하지 않는다.
 
-프로젝트의 기존 검사 타깃을 `design-check`의 의존 목록 끝에 붙인다. 예를 들어 `tokens-check`, `style-check`, `visual-check`가 실제로 있으면 `design-check: docs-check _design-docs tokens-check style-check visual-check`로 연결한다. 토큰 원본과 생성 결과의 차이, 직접 지정한 값과 공통 스타일 덮어쓰기, 화면 이미지 차이를 각 도구로 검사한다. 하나라도 실패하면 전체가 실패한다. 기존 검사가 없으면 빈 타깃을 만들지 않는다.
+프로젝트의 기존 검사 타깃을 `design-check`의 의존 목록 끝에 붙인다. 예를 들어 `tokens-check`, `style-check`, `visual-check`가 실제로 있으면 `design-check: docs-check _design-docs _design-catalog tokens-check style-check visual-check`로 연결한다. 자체 카탈로그를 쓰면 `_design-catalog`를 프로젝트의 대조 명령으로 바꾼다. 하나라도 실패하면 전체가 실패한다. 기존 검사가 없으면 빈 타깃을 만들지 않는다.
 
 검증 how-to에 자동 검사 범위와 수동 대조 방법을 구분한다. 결정 원문·버전의 존재와 고정 여부, `전체` 채택 후 추가된 상태, 실제 전환 조건과 예외 적용은 사람이 대조한다. 장면이 실제로 열리는지와 화면 품질은 [시각 검토](.agents/skills/frontend-workflow/references/frontend-workflow.md#시각-검토)에 따라 브라우저에서 확인한다.
 
-이 템플릿에서 검사기나 표 형식을 바꿨다면 `uv run --script scripts/test_design_check.py`로 임시 프로젝트의 전체·부분 채택, 범위 중복, 잘못된 참조와 예외를 검증한다.
+이 템플릿에서 검사기나 표 형식을 바꿨다면 `uv run --script scripts/test_design_check.py`로 임시 프로젝트의 전체·부분 채택, 범위 중복, 잘못된 참조와 예외를 검증한다. `uv run --script scripts/test_design_catalog.py`로 카탈로그의 초안 분리, 테마와 원본 변경 반영, 잘못된 입력을 검증한다.
 
 ## 시안 재현성 평가
 
@@ -259,6 +270,7 @@ Git 작업 트리의 루트에서 `just design-check`를 실행한다. [문서 �
 15. 파일명과 화면 ID를 모른다. 주문 목록의 조회 오류 시안과 지난번에 채택한 버전을 각각 어떻게 찾는가?
 16. 신규 제품 첫 디자인을 정한다. 지원 폭에 따라 검색 배치가 다르다. 브라우저에서 대표 화면을 확인할 수 없다면 어디서 멈추는가?
 17. 같은 패턴에 변형이 둘이다. 참고할 화면을 지정하지 않았다. 기본 조합과 전환 경계 양쪽에서 무엇을 선택하는가? 허용되지 않은 배치와 조합하려면 어떻게 하는가?
+18. 공통 버튼의 포커스 모양을 바꾼다. 구현 전 어디서 비교하고, 채택 후 어떤 원본으로 시안을 만들며, 실제 키보드 동작은 어디서 확인하는가?
 템플릿의 빈 목록과 자리표시자는 위 가정에 따라 판단하게 해 줘.
 각 에이전트는 읽은 순서, 작업 계획, 막힌 곳(심각도·위치·최소 수정), 한 줄 판정을 보고하게 해 줘.
 지적은 현재 문서와 대조해 확인한 것만 남겨 줘. 문서는 고치지 말고 결과만 보고해 줘.

@@ -24,6 +24,7 @@ class Row:
     source: Path
     line: int
     cells: dict[str, SyntaxTreeNode]
+    table_line: int
 
     def text(self, key):
         cell = self.cells.get(key)
@@ -60,7 +61,7 @@ def rows(path):
         for body in bodies:
             for row in body.children:
                 cells = (cell.children[0] for cell in row.children)
-                yield Row(path, row.map[0] + 1, dict(zip(keys, cells)))
+                yield Row(path, row.map[0] + 1, dict(zip(keys, cells)), table.map[0] + 1)
 
 
 def design_rules(root, path, error):

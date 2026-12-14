@@ -8,8 +8,19 @@ default:
 docs-check:
     @uv run --script scripts/docs_check.py
 
-# 디자인 선택과 시안·스펙·채택 범위 검사
-design-check: docs-check _design-docs
+# DESIGN.md와 표현 원본에서 구현 전 시각 카탈로그 생성
+design-catalog:
+    @uv run --script scripts/design_catalog.py
+
+# 템플릿에서만 사용하는 가상 제품 예시
+design-catalog-example:
+    @uv run --script scripts/design_catalog.py --example
+
+# 디자인 선택, 시안 채택 범위와 시각 카탈로그 대조
+design-check: docs-check _design-docs _design-catalog
 
 _design-docs:
     @uv run --script scripts/design_check.py
+
+_design-catalog:
+    @uv run --script scripts/design_catalog.py --check

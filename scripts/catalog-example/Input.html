@@ -1,0 +1,132 @@
+<div class="spec">
+  <section class="spec-section" aria-labelledby="in-states">
+    <div class="spec-head">
+      <h2 class="spec-title" id="in-states">상태 <code class="token">input</code></h2>
+      <p class="spec-note">hover·focus 칸은 고정 표시이며, 기본 칸에 포인터를 올리거나 Tab으로 이동해도 같은 표현이 나타난다.</p>
+    </div>
+    <div class="matrix">
+      <div class="cell">
+        <div class="field">
+          <label class="field-label" for="st-default">기본 <span class="field-flag">선택</span></label>
+          <input class="input" id="st-default" type="text" placeholder="예: 001234">
+        </div>
+      </div>
+      <div class="cell">
+        <div class="field">
+          <label class="field-label" for="st-hover">hover</label>
+          <input class="input is-hover" id="st-hover" type="text" placeholder="예: 001234">
+        </div>
+      </div>
+      <div class="cell">
+        <div class="field">
+          <label class="field-label" for="st-focus">focus-visible</label>
+          <input class="input is-focus" id="st-focus" type="text" placeholder="예: 001234">
+        </div>
+      </div>
+      <div class="cell">
+        <div class="field">
+          <label class="field-label" for="st-filled">입력됨</label>
+          <input class="input" id="st-filled" type="text" value="새벽마켓 예시점">
+        </div>
+      </div>
+      <div class="cell">
+        <div class="field">
+          <label class="field-label" for="st-readonly">읽기 전용</label>
+          <input class="input" id="st-readonly" type="text" value="001234" readonly>
+        </div>
+      </div>
+      <div class="cell">
+        <div class="field">
+          <label class="field-label" for="st-disabled">disabled</label>
+          <input class="input" id="st-disabled" type="text" value="출고 완료 뒤 수정 불가" disabled>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="spec-section" aria-labelledby="in-validation">
+    <div class="spec-head">
+      <h2 class="spec-title" id="in-validation">검증</h2>
+      <p class="spec-note">오류는 경계 색, 배경, 오류 문구와 모양 표시로 함께 알린다. 여러 오류는 입력 위의 요약에도 모은다.</p>
+    </div>
+
+    <div class="notice notice--danger" role="alert">
+      <p class="notice-title">입력값 2개를 확인해 주세요</p>
+      <ul class="notice-list">
+        <li>수령 연락처 형식이 올바르지 않습니다.</li>
+        <li>출고 수량은 1 이상이어야 합니다.</li>
+      </ul>
+    </div>
+
+    <div class="matrix">
+      <div class="cell">
+        <div class="field">
+          <label class="field-label" for="va-phone">수령 연락처 <span class="field-flag">필수</span></label>
+          <input class="input" id="va-phone" type="text" value="010-12" aria-invalid="true" aria-describedby="va-phone-msg">
+          <p class="field-msg field-msg--error" id="va-phone-msg">휴대전화 번호 형식이 올바르지 않습니다. 예: 010-0000-0000</p>
+        </div>
+      </div>
+      <div class="cell">
+        <div class="field">
+          <label class="field-label" for="va-qty">출고 수량 <span class="field-flag">필수</span></label>
+          <div class="input-group">
+            <input class="input" id="va-qty" type="text" inputmode="numeric" value="0" aria-invalid="true" aria-describedby="va-qty-msg">
+            <span class="input-affix">개</span>
+          </div>
+          <p class="field-msg field-msg--error" id="va-qty-msg">1 이상 9,999 이하의 정수를 입력하세요.</p>
+        </div>
+      </div>
+      <div class="cell">
+        <div class="field">
+          <label class="field-label" for="va-code">거래처 코드 <span class="field-flag">필수</span></label>
+          <input class="input is-valid" id="va-code" type="text" value="EX-0420" aria-describedby="va-code-msg">
+          <p class="field-msg field-msg--ok" id="va-code-msg">등록된 거래처 코드입니다.</p>
+        </div>
+      </div>
+      <div class="cell">
+        <div class="field">
+          <label class="field-label" for="va-error-focus">오류 상태에서 focus-visible</label>
+          <input class="input is-focus" id="va-error-focus" type="text" value="010-12" aria-invalid="true" aria-describedby="va-error-focus-msg">
+          <p class="field-msg field-msg--error" id="va-error-focus-msg">포커스 표시가 오류 표시보다 우선한다.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="spec-section" aria-labelledby="in-compose">
+    <div class="spec-head">
+      <h2 class="spec-title" id="in-compose">변형과 구성</h2>
+      <p class="spec-note">도움말, 단위 칸, 여러 줄 입력, 선택 상자를 같은 높이와 모서리로 맞춘다.</p>
+    </div>
+    <div class="matrix">
+      <div class="cell">
+        <div class="field">
+          <label class="field-label" for="co-weight">총 중량 <span class="field-flag">선택</span></label>
+          <div class="input-group">
+            <input class="input" id="co-weight" type="text" inputmode="decimal" value="12.5" aria-describedby="co-weight-hint">
+            <span class="input-affix">kg</span>
+          </div>
+          <p class="field-hint" id="co-weight-hint">소수 첫째 자리까지 입력할 수 있습니다.</p>
+        </div>
+      </div>
+      <div class="cell">
+        <div class="field">
+          <label class="field-label" for="co-status">처리 상태</label>
+          <select class="input" id="co-status">
+            <option>전체</option>
+            <option>접수 대기</option>
+            <option>출고 준비</option>
+            <option>배송 완료</option>
+          </select>
+        </div>
+      </div>
+      <div class="cell cell--wide">
+        <div class="field">
+          <label class="field-label" for="co-memo">요청 메모 <span class="field-flag">선택</span></label>
+          <textarea class="input" id="co-memo" aria-describedby="co-memo-hint" placeholder="예: 오전 중 도착 요청"></textarea>
+          <p class="field-hint" id="co-memo-hint">200자 이내로 입력합니다. 현재 0/200자.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>

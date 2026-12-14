@@ -1,0 +1,125 @@
+<div class="shell">
+  <header class="shell-bar">
+    <p class="shell-brand">가온 운영 콘솔</p>
+    <div class="shell-meta">
+      <span>한국 시간 기준</span>
+      <span>예시 운영자</span>
+    </div>
+  </header>
+
+  <div class="shell-body">
+    <nav class="shell-nav" aria-label="주 메뉴 예시">
+      <ul class="nav-list">
+        <li><button type="button" class="nav-item" aria-current="page">주문 목록</button></li>
+        <li><button type="button" class="nav-item">출고 관리</button></li>
+        <li><button type="button" class="nav-item">재고 현황</button></li>
+        <li><button type="button" class="nav-item">정산 내역</button></li>
+      </ul>
+    </nav>
+
+    <main class="shell-main">
+      <div class="page-head">
+        <div>
+          <h1 class="t-heading">주문 목록</h1>
+          <p class="t-caption t-muted">접수된 주문을 찾고 예외 건을 먼저 확인합니다.</p>
+        </div>
+        <button type="button" class="btn btn--primary">주문 등록</button>
+      </div>
+
+      <div class="panel">
+        <div class="search" role="search" aria-label="주문 검색 예시">
+          <div class="field search-term">
+            <label class="field-label" for="ly-term">검색어</label>
+            <input class="input" id="ly-term" type="search" placeholder="주문번호 또는 거래처 이름">
+          </div>
+          <div class="field search-filter">
+            <label class="field-label" for="ly-status">상태</label>
+            <select class="input" id="ly-status">
+              <option>전체</option>
+              <option>접수 대기</option>
+              <option>출고 준비</option>
+              <option>지연</option>
+            </select>
+          </div>
+          <div class="search-actions">
+            <button type="button" class="btn btn--primary">검색</button>
+            <button type="button" class="btn btn--quiet">초기화</button>
+          </div>
+        </div>
+        <div class="result-bar">
+          <p class="result-count" aria-live="polite">총 1,234건</p>
+          <p class="t-caption t-muted">접수 일시 최신순</p>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="table">
+          <caption class="sr-only">주문 목록 예시</caption>
+          <thead>
+            <tr>
+              <th scope="col">주문번호</th>
+              <th scope="col">거래처</th>
+              <th scope="col">상태</th>
+              <th scope="col" class="num">금액</th>
+              <th scope="col">접수 일시</th>
+              <th scope="col"><span class="sr-only">동작</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="id" data-label="주문번호">001234</td>
+              <td data-label="거래처">새벽마켓 예시점</td>
+              <td data-label="상태"><span class="badge badge--danger">지연</span></td>
+              <td class="num" data-label="금액">128,400원</td>
+              <td data-label="접수 일시">2026-03-05 00:05</td>
+              <td><button type="button" class="btn btn--compact" aria-label="주문 001234 상세 보기">상세</button></td>
+            </tr>
+            <tr>
+              <td class="id" data-label="주문번호">001233</td>
+              <td data-label="거래처">한결식자재 예시 유통</td>
+              <td data-label="상태"><span class="badge badge--warning">확인 필요</span></td>
+              <td class="num" data-label="금액">2,046,000원</td>
+              <td data-label="접수 일시">2026-03-04 22:40</td>
+              <td><button type="button" class="btn btn--compact" aria-label="주문 001233 상세 보기">상세</button></td>
+            </tr>
+            <tr>
+              <td class="id" data-label="주문번호">001232</td>
+              <td data-label="거래처">누리 예시 편의점 제12호점</td>
+              <td data-label="상태"><span class="badge badge--info">출고 준비</span></td>
+              <td class="num" data-label="금액">76,500원</td>
+              <td data-label="접수 일시">2026-03-04 18:12</td>
+              <td><button type="button" class="btn btn--compact" aria-label="주문 001232 상세 보기">상세</button></td>
+            </tr>
+            <tr>
+              <td class="id" data-label="주문번호">001231</td>
+              <td data-label="거래처">바람길 예시 상회</td>
+              <td data-label="상태"><span class="badge">접수 대기</span></td>
+              <td class="num" data-label="금액">0원</td>
+              <td data-label="접수 일시">2026-03-04 15:05</td>
+              <td><button type="button" class="btn btn--compact" aria-label="주문 001231 상세 보기">상세</button></td>
+            </tr>
+            <tr>
+              <td class="id" data-label="주문번호">001230</td>
+              <td data-label="거래처">다온 예시 물류센터</td>
+              <td data-label="상태"><span class="badge badge--success">배송 완료</span></td>
+              <td class="num" data-label="금액">1,312,900원</td>
+              <td data-label="접수 일시">2026-03-04 09:30</td>
+              <td><button type="button" class="btn btn--compact" aria-label="주문 001230 상세 보기">상세</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <nav class="pager" aria-label="쪽 이동 예시">
+        <p class="t-caption t-muted">1–5 / 1,234건</p>
+        <div class="pager-list">
+          <button type="button" class="btn btn--compact" disabled>이전</button>
+          <button type="button" class="btn btn--compact" aria-current="page" aria-label="1쪽, 현재 쪽">1</button>
+          <button type="button" class="btn btn--compact" aria-label="2쪽">2</button>
+          <button type="button" class="btn btn--compact" aria-label="3쪽">3</button>
+          <button type="button" class="btn btn--compact">다음</button>
+        </div>
+      </nav>
+    </main>
+  </div>
+</div>

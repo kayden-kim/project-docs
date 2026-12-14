@@ -1,0 +1,122 @@
+<div class="spec">
+  <section class="spec-section" aria-labelledby="pt-basic">
+    <div class="spec-head">
+      <h2 class="spec-title" id="pt-basic">기본 조합: 필터 둘 이하</h2>
+      <p class="spec-note">검색어, 상태 필터, 검색(주요), 초기화(텍스트)를 한 줄에 둔다. 폭이 좁으면 줄바꿈하고 순서는 유지한다.</p>
+    </div>
+    <div class="panel">
+      <div class="search" role="search" aria-label="주문 검색 예시">
+        <div class="field search-term">
+          <label class="field-label" for="pb-term">검색어</label>
+          <input class="input" id="pb-term" type="search" placeholder="주문번호 또는 거래처 이름" value="새벽">
+        </div>
+        <div class="field search-filter">
+          <label class="field-label" for="pb-status">상태</label>
+          <select class="input" id="pb-status">
+            <option>전체</option>
+            <option>접수 대기</option>
+            <option>출고 준비</option>
+            <option>지연</option>
+          </select>
+        </div>
+        <div class="search-actions">
+          <button type="button" class="btn btn--primary">검색</button>
+          <button type="button" class="btn btn--quiet">초기화</button>
+        </div>
+      </div>
+      <div class="result-bar">
+        <p class="result-count" aria-live="polite">총 1,234건</p>
+        <p class="spec-note">검색어 ‘새벽’ · 상태 전체</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="spec-section" aria-labelledby="pt-many">
+    <div class="spec-head">
+      <h2 class="spec-title" id="pt-many">변형: 필터 셋 이상</h2>
+      <p class="spec-note">필터만 상세 조건으로 접는다. 검색어, 검색 버튼, 결과 수의 위치는 그대로 두고 적용한 조건은 칩으로 남긴다.</p>
+    </div>
+    <div class="panel">
+      <div class="search" role="search" aria-label="주문 상세 검색 예시">
+        <div class="field search-term">
+          <label class="field-label" for="pm-term">검색어</label>
+          <input class="input" id="pm-term" type="search" placeholder="주문번호 또는 거래처 이름">
+        </div>
+        <div class="search-actions">
+          <button type="button" class="btn btn--primary">검색</button>
+          <button type="button" class="btn btn--quiet">초기화</button>
+        </div>
+      </div>
+      <details class="disclosure" open>
+        <summary class="disclosure-summary">상세 조건 (4)</summary>
+        <div class="filter-grid">
+          <div class="field">
+            <label class="field-label" for="pm-status">상태</label>
+            <select class="input" id="pm-status">
+              <option>지연</option>
+              <option>전체</option>
+              <option>접수 대기</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label" for="pm-from">접수일 시작</label>
+            <input class="input" id="pm-from" type="text" inputmode="numeric" value="2026-03-01">
+          </div>
+          <div class="field">
+            <label class="field-label" for="pm-to">접수일 종료</label>
+            <input class="input" id="pm-to" type="text" inputmode="numeric" value="2026-03-05">
+          </div>
+          <div class="field">
+            <label class="field-label" for="pm-site">담당 창고</label>
+            <select class="input" id="pm-site">
+              <option>예시 제1창고</option>
+              <option>예시 제2창고</option>
+            </select>
+          </div>
+        </div>
+      </details>
+      <ul class="chip-list" aria-label="적용한 조건">
+        <li class="chip">상태: 지연 <button type="button" class="chip-remove" aria-label="상태: 지연 조건 해제">×</button></li>
+        <li class="chip">2026-03-01 ~ 2026-03-05 <button type="button" class="chip-remove" aria-label="접수일 조건 해제">×</button></li>
+        <li class="chip">담당 창고: 예시 제1창고 <button type="button" class="chip-remove" aria-label="담당 창고 조건 해제">×</button></li>
+      </ul>
+      <div class="result-bar">
+        <p class="result-count" aria-live="polite">총 38건</p>
+        <p class="spec-note">조건 3개 적용</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="spec-section" aria-labelledby="pt-empty">
+    <div class="spec-head">
+      <h2 class="spec-title" id="pt-empty">결과 없음</h2>
+      <p class="spec-note">결과 수는 0건으로 표시하고 조건을 바꾸는 방법을 안내한다.</p>
+    </div>
+    <div class="panel">
+      <div class="search" role="search" aria-label="결과 없음 예시">
+        <div class="field search-term">
+          <label class="field-label" for="pe-term">검색어</label>
+          <input class="input" id="pe-term" type="search" value="없는거래처">
+        </div>
+        <div class="field search-filter">
+          <label class="field-label" for="pe-status">상태</label>
+          <select class="input" id="pe-status">
+            <option>전체</option>
+          </select>
+        </div>
+        <div class="search-actions">
+          <button type="button" class="btn btn--primary">검색</button>
+          <button type="button" class="btn btn--quiet">초기화</button>
+        </div>
+      </div>
+      <div class="result-bar">
+        <p class="result-count" aria-live="polite">총 0건</p>
+      </div>
+      <div class="empty">
+        <p class="t-label">조건에 맞는 주문이 없습니다.</p>
+        <p class="spec-note">검색어를 줄이거나 조건을 초기화해 다시 찾아보세요.</p>
+        <button type="button" class="btn btn--compact">조건 초기화</button>
+      </div>
+    </div>
+  </section>
+</div>

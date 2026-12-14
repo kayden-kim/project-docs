@@ -65,7 +65,7 @@
 | 3 | [스펙](docs/specs/AGENTS.md) | 업무 관계, 상태 전이, 불변식, 정상·오류·복구 시나리오 |
 | 4 | [계약](docs/contracts/AGENTS.md) | 구성요소 사이의 교환 형식 |
 | 5 | [ADR](docs/decisions/AGENTS.md#작성-규칙) | 작성 조건을 모두 만족하는 기술 선택 |
-| 6 | [DESIGN.md, HTML 시안](docs/design/AGENTS.md) | 화면이 있을 때. `frontend-workflow` 스킬로 확정·채택한다. |
+| 6 | [DESIGN.md, 시각 카탈로그, HTML 시안](docs/design/AGENTS.md) | 화면이 있을 때. `frontend-workflow` 스킬로 공통 디자인을 시각적으로 확인하고, 기준과 화면별 시안을 각각 채택받는다. |
 | 7 | 구조 문서 | 새 구성요소·진입점과 새 코드 타입의 계획. 도메인 모델은 3의 스펙을 먼저 채택받은 뒤 계획한다. 문서와 구조 시점은 아래 표를 따른다. |
 | 8 | 채택 | 남은 문서를 사용자에게 채택받고 상태를 갱신한다. 미결정 사항은 영향 범위와 함께 제시한다. |
 
