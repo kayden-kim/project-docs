@@ -1,0 +1,4 @@
+interface:
+  display_name: "Review Spec"
+  short_description: "요구사항과 스펙의 누락·충돌을 검토하고 구현 가능한 범위와 남은 결정을 구분"
+  default_prompt: "$review-spec 이 기능의 요구사항과 스펙을 검토해 줘. 진행할 수 있는 범위와 결정이 필요한 조건을 근거와 함께 알려 줘."
