@@ -9,6 +9,7 @@ from html.parser import HTMLParser
 from io import StringIO
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -18,6 +19,8 @@ if __name__ == "__main__":
 
 import design_catalog
 import docs_check
+from design_sources import Sources
+from design_compare import comparison, published_data
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,6 +44,7 @@ colors:
 | --- | --- |
 | 용도 | 선택 |
 | 시각 예시 | [선택](Select.html) |
+| 필수 조합 | primary:default |
 '''
 
 
@@ -79,11 +83,11 @@ class CatalogTests(unittest.TestCase):
             "| 시각 카탈로그 | 없음 |", f"| 시각 카탈로그 | {ENTRY} |")
         (self.folder / "README.md").write_text(ENTRY, encoding="utf-8")
 
-    def run_catalog(self, error=None, *, check=False):
+    def run_catalog(self, error=None, **options):
         docs_check.parse.cache_clear()
         output = StringIO()
         with redirect_stderr(output), redirect_stdout(output):
-            result = design_catalog.main(self.root, check=check)
+            result = design_catalog.main(self.root, **options)
         self.assertEqual(result, int(error is not None), output.getvalue())
         if error:
             self.assertIn(error, output.getvalue())
@@ -92,7 +96,8 @@ class CatalogTests(unittest.TestCase):
         self.design.write_text(MINIMAL, encoding="utf-8")
         (self.folder / "List.html").write_text("<main>목록</main>", encoding="utf-8")
         (self.folder / "Select.html").write_text(
-            '<button title="A &amp; B">선택 &lt;/script&gt;</button>', encoding="utf-8")
+            '<button data-variant="primary" data-state="default" title="A &amp; B">선택 &lt;/script&gt;</button>',
+            encoding="utf-8")
         self.run_catalog()
         preview = self.root / ".work/tmp/design-catalog/components.html"
         page = PageText()
@@ -121,7 +126,8 @@ class CatalogTests(unittest.TestCase):
         live = self.published / "components.html"
         approved = live.read_bytes()
         self.design.write_text(self.draft, encoding="utf-8")
-        (self.folder / "Button.html").write_text('<button disabled>승인 대기</button>', encoding="utf-8")
+        with (self.folder / "Button.html").open("a", encoding="utf-8") as button:
+            button.write('<button disabled>승인 대기</button>')
         self.run_catalog()
         preview = self.root / ".work/tmp/design-catalog/components.html"
         self.assertIn("승인 대기", preview.read_text(encoding="utf-8"))
@@ -159,16 +165,134 @@ class CatalogTests(unittest.TestCase):
             '{"colors":{"action":"#002244"},"components":{"save":"{colors.action}"}}', encoding="utf-8")
         (self.folder / "theme.yaml").write_text('colors: {action: "#ffeedd"}', encoding="utf-8")
         metadata = {row.text("항목"): row for row in design_catalog.rows(self.design)}
-        _, themes, _ = design_catalog.design_styles(self.root, self.design, metadata)
+        _, themes, _ = design_catalog.design_styles(Sources(self.root), self.design, metadata)
         self.assertEqual([(t["name"], t["tokens"]["components.save"]) for t in themes],
                          [("기본", "#002244"), ("어두움", "#ffeedd")])
 
-    def test_bad_token_or_missing_second_component_cannot_publish(self):
+    def test_preview_and_compare_never_change_approved_files(self):
+        self.design.write_text(self.accepted, encoding="utf-8")
+        self.run_catalog()
+        before = {p: p.read_bytes() for p in self.folder.rglob("*") if p.is_file()}
+        overlay = self.root / ".work/tmp/design-proposal/docs/design"
+        overlay.mkdir(parents=True)
+        (overlay / "DESIGN.md").write_text(self.accepted.replace("가온 운영 콘솔", "변경 검토"), encoding="utf-8")
+        (overlay / "dark.yaml").write_text('colors: {primary: "#123456"}', encoding="utf-8")
+        preview = self.root / ".work/tmp/design-catalog"
+        self.run_catalog(preview=True)
+        self.assertIn("변경 검토", (preview / "index.html").read_text(encoding="utf-8"))
+        (overlay / "shared.css").write_text("body{color:var(--colors-primary)}", encoding="utf-8")
+        self.run_catalog(compare=True)
+        summary = (preview / "compare.html").read_text(encoding="utf-8")
+        self.assertIn("다크 · colors.primary", summary)
+        self.assertIn("공통 표현 스타일", summary)
+        self.run_catalog(check=True)
+        self.assertEqual({p: p.read_bytes() for p in self.folder.rglob("*") if p.is_file()}, before)
+        self.run_catalog()
+        self.assertEqual((self.published / "index.html").read_bytes(), before[self.published / "index.html"])
+
+    def test_comparison_keeps_added_and_removed_items_distinct(self):
+        self.design.write_text(self.accepted, encoding="utf-8")
+        self.run_catalog()
+        before = published_data(self.published)
+        data = published_data(self.published)
+        data["sections"]["components"][0]["id"] = "Replacement"
+        data["themes"].pop()
+        result = comparison(before, data)
+        changed = {(entry["id"], entry["kind"]) for entry in result["changes"]}
+        self.assertIn(("Button", "삭제"), changed)
+        self.assertIn(("Replacement", "추가"), changed)
+        self.assertEqual(result["themes"][-1], {"name": "다크", "before": True, "after": False})
+
+    def test_split_definition_and_missing_explicit_state(self):
+        self.design.write_text(self.accepted, encoding="utf-8")
+        detail = self.folder / "components/Input.md"
+        definition = detail.read_text(encoding="utf-8")
+        self.run_catalog()
+        data = published_data(self.published)
+        inputs = next(c for c in data["sections"]["components"] if c["id"] == "Input")
+        self.assertTrue(any(link.get("url") == "../Input.html" for link in inputs["links"]))
+        detail.write_text(definition.replace("| 필수 조합 |", "| 필수 조합 | `regular:pending`,"), encoding="utf-8")
+        self.run_catalog("regular:pending", check=True)
+        detail.write_text(definition.replace("| 시각 예시 |", "| 상태 예시 |"), encoding="utf-8")
+        self.run_catalog("'시각 예시'")
+        detail.write_text(definition, encoding="utf-8")
+        self.design.write_text(self.accepted.replace("| Input |", "| Other |"), encoding="utf-8")
+        self.run_catalog("상세 정의 ID 불일치")
+
+    def test_non_cartesian_states_and_duplicate_component_id(self):
+        self.design.write_text(MINIMAL.replace("primary:default", "primary:default, danger:disabled"),
+                               encoding="utf-8")
+        (self.folder / "List.html").write_text("<main>목록</main>", encoding="utf-8")
+        select = self.folder / "Select.html"
+        select.write_text('<button data-variant="primary" data-state="default">확인</button>'
+                          '<button disabled data-variant="danger" data-state="disabled">취소</button>',
+                          encoding="utf-8")
+        self.run_catalog(compare=True)
+        preview = self.root / ".work/tmp/design-catalog"
+        self.assertIn("취소", (preview / "components.html").read_text(encoding="utf-8"))
+        self.assertFalse(self.published.exists())
+        self.design.write_text(MINIMAL + "\n| 항목 | 기준 |\n| --- | --- |\n| 용도 | 선택 반복 |\n"
+                               "| 시각 예시 | [선택](Select.html) |\n| 필수 조합 | primary:default |\n", encoding="utf-8")
+        self.run_catalog("중복")
+        self.design.write_text(MINIMAL, encoding="utf-8")
+        select.write_text('<button data-variant="primary" data-state="disabled">취소</button>', encoding="utf-8")
+        self.run_catalog("primary:default")
+
+    def test_nested_shared_markup_propagates_to_opted_in_screen_only(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        self.design.write_text(self.accepted, encoding="utf-8")
+        specs = self.root / "docs/specs/shop"
+        specs.mkdir(parents=True)
+        (specs / "orders.md").write_text(
+            "| 항목 | 값 |\n| --- | --- |\n"
+            "| HTML 시안 | [주문](../../design/mockups/shop/orders.html) |\n"
+            "| HTML 시안 원본 | [원본](../../design/orders.html) |\n", encoding="utf-8")
+        (specs / "manual.md").write_text(
+            "| 항목 | 값 |\n| --- | --- |\n"
+            "| HTML 시안 | [직접 작성](../../design/mockups/shop/manual.html) |\n", encoding="utf-8")
+        output = self.folder / "mockups/shop/orders.html"
+        output.parent.mkdir(parents=True)
+        manual = output.with_name("manual.html")
+        manual.write_text("<p>수동 시안</p>", encoding="utf-8")
+        with (self.folder / "orders.html").open("a", encoding="utf-8") as scenes:
+            scenes.write('<section id="failed" data-screen="SCR-001" data-state="오류">조회 오류</section>')
+        self.run_catalog()
+        self.run_catalog(mockups=True)
+        screen = output.read_text(encoding="utf-8")
+        self.assertIn('href="#ready"', screen)
+        self.assertIn('href="#failed"', screen)
+        self.run_catalog(check=True)
+        shared = self.folder / "parts/button.html"
+        shared.write_text(shared.read_text(encoding="utf-8").replace("[[label]]", "새 표현: [[label]]"),
+                          encoding="utf-8")
+        self.run_catalog("orders.html", check=True)
+        self.run_catalog()
+        self.run_catalog(mockups=True)
+        self.run_catalog(check=True)
+        for page in ("components", "patterns", "layouts"):
+            self.assertIn("새 표현", (self.published / (page + ".html")).read_text(encoding="utf-8"))
+        self.assertIn("새 표현", output.read_text(encoding="utf-8"))
+        self.assertEqual("<p>수동 시안</p>", manual.read_text(encoding="utf-8"))
+
+    def test_includes_are_relative_escape_values_and_reject_cycles(self):
+        nested = self.folder / "nested"
+        nested.mkdir()
+        target = nested / "child.html"
+        target.write_text("<b>[[name]]</b>", encoding="utf-8")
+        top = self.folder / "top.html"
+        top.write_text('<!-- include: nested/child.html {"name":"A & <B>"} -->', encoding="utf-8")
+        self.assertEqual(Sources(self.root).fragment(top), "<b>A &amp; &lt;B&gt;</b>")
+        top.write_text("<!-- include: nested/child.html -->", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "입력값 누락"):
+            Sources(self.root).fragment(top)
+        target.write_text("<!-- include: ../top.html -->", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "순환 참조"):
+            Sources(self.root).fragment(top)
+
+    def test_bad_token_or_source_cannot_publish(self):
         for old, new, error in [
             ("{colors.primary}", "{colors.missing}", "colors.missing"),
             ("{colors.primary}", "{components.button-primary.backgroundColor}", "순환 참조"),
-            ("| 시각 예시 | [입력](Input.html) |", "", "'시각 예시'"),
-            ("[입력](Input.html)", "[입력](Button.html)", "중복"),
             ("[버튼](Button.html)", "[버튼](catalog/components.html)", "생성한 파일"),
             ("[버튼](Button.html)", "[버튼](../../.work/tmp/design-catalog/components.html)", "임시 파일"),
             ("[버튼](Button.html)", "[버튼](../../../Button.html)", "저장소 안"),

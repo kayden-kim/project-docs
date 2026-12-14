@@ -110,7 +110,7 @@ button, input, select, textarea { font: inherit; color: inherit; margin: 0; }
 .cell--wide { grid-column: 1 / -1; }
 .cell > .field, .cell > .input-group { width: 100%; }
 
-/* 버튼 */
+/* 버튼. 보조 변형은 기본 .btn의 값을 그대로 쓰므로 .btn--secondary에는 따로 덮어쓰는 값이 없고, 예시 조각이 변형 이름과 클래스를 맞추는 데만 쓴다. */
 .btn {
   --btn-bg: var(--components-button-secondary-backgroundColor);
   --btn-fg: var(--components-button-secondary-textColor);

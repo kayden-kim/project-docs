@@ -2,12 +2,15 @@
 # requires-python = ">=3.11"
 # dependencies = ["markdown-it-py==4.0.0", "mdurl==0.1.2"]
 # ///
-"""Cross-check design decisions, per-screen selections and static HTML mockups."""
+"""Cross-check design decisions, per-screen selections, static HTML mockups and approved scope history."""
 
+import os
 import re
+import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import date
+from functools import cached_property
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -217,6 +220,161 @@ def check_shortcuts(root, row, target, anchors, matched, error):
         error(row.source, row.line, f"화면·상태 바로가기 누락: {scene}")
 
 
+# Exact Git tag names only: no revision syntax such as `..`, `@{`, `^`, `~` or `:`.
+TAG = re.compile(r"tag:(?![-./])(?!.*(?:\.\.|@\{|//|/\.|\.lock/))(?!.*(?:[/.]|\.lock)$)"
+                 r"[^\s~^:?*\[\\{}\x00-\x1f\x7f]+")
+EVIDENCE = re.compile(r"[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+(?:\s*,\s*[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)*")
+GIT_STATUS = {"missing", "ambiguous", "unavailable"}
+
+
+class History:
+    """Read recorded mockup revisions from local Git objects with a fixed number of processes."""
+
+    def __init__(self, root):
+        self.root = root
+        self.batch = None
+        self.commits, self.snapshots = {}, {}
+
+    def git(self, *args):
+        try:
+            done = subprocess.run(["git", *args], cwd=self.root, capture_output=True)
+        except OSError:
+            return None
+        return done.stdout if done.returncode == 0 else None
+
+    @cached_property
+    def prefix(self):
+        output = self.git("rev-parse", "--show-prefix")
+        return None if output is None else output.rstrip(b"\r\n")
+
+    @cached_property
+    def tags(self):
+        output = self.git("for-each-ref", "--format=%(objectname) %(refname)", "refs/tags/")
+        if output is None:
+            return None
+        return {ref: oid for oid, ref in (line.split(b" ", 1) for line in output.splitlines())}
+
+    def object(self, name):
+        """Return (type or status, object ID, content) from one shared `git cat-file --batch`."""
+        if self.batch is None:
+            try:
+                self.batch = subprocess.Popen(["git", "cat-file", "--batch"], cwd=self.root,
+                                              env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+                                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            except OSError:
+                self.batch = False
+        if not self.batch or b"\n" in name:
+            return "unavailable", b"", b""
+        try:
+            self.batch.stdin.write(name + b"\n")
+            self.batch.stdin.flush()
+            header = self.batch.stdout.readline().split()
+            if header and header[-1] in {b"missing", b"ambiguous"}:
+                return header[-1].decode(), b"", b""
+            oid, kind, size = header
+            content = self.batch.stdout.read(int(size))
+            self.batch.stdout.read(1)
+            return kind.decode(), oid, content
+        except (OSError, ValueError):
+            self.close()
+            return "unavailable", b"", b""
+
+    def close(self):
+        if self.batch:
+            try:
+                self.batch.stdin.close()
+            except OSError:
+                self.batch.kill()
+            self.batch.wait()
+            self.batch.stdout.close()
+        self.batch = False
+
+    def commit(self, version):
+        if version not in self.commits:
+            self.commits[version] = self.resolve(version)
+        return self.commits[version]
+
+    def resolve(self, version):
+        """Map `tag:<exact tag>` or a hexadecimal commit ID to ("commit", ID), ("manual", why) or ("error", why)."""
+        unreadable = ("manual", "로컬 Git 기록을 읽을 수 없습니다")
+        if version.startswith("tag:"):
+            if self.tags is None:
+                return unreadable
+            target = self.tags.get(b"refs/tags/" + version[4:].encode())
+            if not target:
+                return "manual", f"로컬 Git에 태그 {version[4:]}가 없습니다"
+            kind, oid, _ = self.object(target + b"^{commit}")
+            if kind == "commit":
+                return "commit", oid
+            if kind == "unavailable":
+                return unreadable
+            return "error", f"시안 버전 태그가 커밋을 가리키지 않습니다: {version}"
+        name = version.lower().encode()
+        kind, oid, _ = self.object(name + b"^{commit}")
+        if kind == "commit" and oid.startswith(name):
+            return "commit", oid
+        if kind == "unavailable":
+            return unreadable
+        if kind == "ambiguous":
+            return "error", f"시안 버전 해시가 여러 커밋과 겹칩니다. 더 긴 해시를 쓰세요: {version}"
+        bare, bare_oid, _ = self.object(name)
+        if bare not in GIT_STATUS and bare_oid.startswith(name):
+            return "error", f"시안 버전 해시가 커밋이 아닌 Git 개체입니다: {version}"
+        if kind == "commit":
+            return "error", f"시안 버전 해시와 같은 이름의 Git 참조가 있습니다. 전체 커밋 해시를 쓰세요: {version}"
+        return "manual", f"로컬 Git 기록에 커밋 {version}이 없습니다(얕은 복제일 수 있습니다)"
+
+    def frames(self, version, path):
+        """Return ("frames", scenes at the recorded revision) or a manual/error classification."""
+        status, value = self.commit(version)
+        if status != "commit":
+            return status, value
+        key = (value, path)
+        if key not in self.snapshots:
+            self.snapshots[key] = self.read_frames(value, path)
+        return self.snapshots[key]
+
+    def read_frames(self, commit, path):
+        if self.prefix is None:
+            return "manual", "로컬 Git 기록을 읽을 수 없습니다"
+        kind, _, content = self.object(commit + b":" + self.prefix + path.encode())
+        short = commit.decode()[:12]
+        if kind != "blob":
+            return "manual", f"커밋 {short}에 {path} 파일이 없습니다(경로가 옮겨졌을 수 있습니다)"
+        parser = Scenes(path, lambda *_: None)
+        try:
+            parser.feed(content.decode("utf-8-sig"))
+            parser.close()
+        except UnicodeError:
+            return "manual", f"커밋 {short}의 {path}를 UTF-8로 읽을 수 없습니다"
+        return "frames", set(parser.frames)
+
+
+def check_scope_history(root, row, target, scope, matched, history, error, notice):
+    """Reject scenes approved now that the recorded version did not have, or require manual evidence."""
+    path = target.relative_to(root).as_posix()
+    urls = row.urls("시안 버전")
+    version = urls[0] if urls else row.text("시안 버전")
+    if urls:
+        status, value = "manual", "고정 버전 링크는 자동으로 대조하지 않습니다"
+    else:
+        status, value = history.frames(version, path)
+    if status == "error":
+        error(row.source, row.line, value)
+        return
+    if status == "frames":
+        if grown := sorted(matched - value):
+            error(row.source, row.line, f"채택 당시 시안({version})에 없던 장면을 채택 범위에 넣었습니다: "
+                  + ", ".join(" / ".join(part or "-" for part in frame) for frame in grown))
+        return
+    label = f"수동 확인 필요: {path} 범위 {' / '.join(scope)}, 시안 버전 {version} ({value})"
+    evidence = row.text("범위 대조 근거")
+    if "{{" not in evidence and (row.urls("범위 대조 근거") or EVIDENCE.fullmatch(evidence)):
+        notice(row.source, row.line, f"{label}, 범위 대조 근거 {evidence}")
+    else:
+        error(row.source, row.line, f"{label}. '범위 대조 근거'에 결정 ID나 링크를 남겨야 합니다.")
+
+
 def check_mockup_decision(row, error):
     day = row.text("결정일")
     try:
@@ -228,13 +386,15 @@ def check_mockup_decision(row, error):
 
     version = row.text("시안 버전")
     urls = row.urls("시안 버전")
-    revision = re.fullmatch(r"[0-9a-fA-F]{7,40}|[0-9a-fA-F]{64}|tag:[^\s{}]+", version)
+    revision = re.fullmatch(r"[0-9a-fA-F]{7,40}|[0-9a-fA-F]{64}", version) or TAG.fullmatch(version)
     link = len(urls) == 1 and re.match(r"https?://[^/]+/.+", urls[0])
     if "{{" in version or not (revision or link):
         error(row.source, row.line, "시안 버전에 당시 커밋 해시, tag:태그 또는 고정 버전 링크가 필요합니다.")
+        return False
+    return True
 
 
-def check_index(root, design, status, owners, mockups, error):
+def check_index(root, design, status, owners, mockups, history, error, notice):
     index = design.parent / "README.md"
     registered = set()
     covered = {path: set() for path in mockups}
@@ -258,8 +418,7 @@ def check_index(root, design, status, owners, mockups, error):
             if scope != ("없음",) * 3 or row.text("대상 화면 스펙") != "없음":
                 error(index, row.line, "DESIGN.md의 대상 스펙과 범위에는 '없음'을 씁니다.")
         else:
-            if decision == "Accepted":
-                check_mockup_decision(row, error)
+            versioned = decision == "Accepted" and check_mockup_decision(row, error)
             if row.link(root, "대상 화면 스펙") != owners.get(target):
                 error(index, row.line, "시안을 연결한 스펙과 대상 화면 스펙이 다릅니다.")
             size = scope.index("전체") if "전체" in scope else len(scope)
@@ -271,6 +430,8 @@ def check_index(root, design, status, owners, mockups, error):
                 error(index, row.line, f"시안 채택 범위 중복: {scope}")
             else:
                 check_shortcuts(root, row, target, anchors, matched, error)
+                if versioned:
+                    check_scope_history(root, row, target, scope, matched, history, error, notice)
             covered[target].update(matched)
         registered.add(target)
     for path, (frames, _) in mockups.items():
@@ -286,10 +447,13 @@ def main(root):
     markdown, html = project_files(root)
     design = root / "docs/design/DESIGN.md"
     mockups = {path for path in html if path.is_relative_to(design.parent / "mockups")}
-    errors = set()
+    errors, notices = set(), set()
 
     def error(path, line, message):
         errors.add((path.relative_to(root).as_posix(), line, message))
+
+    def notice(path, line, message):
+        notices.add((path.relative_to(root).as_posix(), line, message))
 
     status, choices, exceptions = design_rules(root, design, error) if design in markdown else (None, {}, {})
     owners, scenes, used_exceptions = {}, {}, set()
@@ -314,10 +478,17 @@ def main(root):
         else:
             frames[path] = check_html(path, scenes[owners[path]], error)
     if design in markdown or mockups:
-        check_index(root, design, status, owners, frames, error)
+        history = History(root)
+        try:
+            check_index(root, design, status, owners, frames, history, error, notice)
+        finally:
+            history.close()
+    for path, line, message in sorted(notices):
+        print(f"{path}:{line}: {message}")
     for path, line, message in sorted(errors):
         print(f"{path}:{line}: {message}", file=sys.stderr)
-    print(f"design-check: 현행 선택 {len(choices)}개, 시안 {len(mockups)}개, 오류 {len(errors)}개")
+    print(f"design-check: 현행 선택 {len(choices)}개, 시안 {len(mockups)}개, "
+          f"수동 확인 {len(notices)}개, 오류 {len(errors)}개")
     return int(bool(errors))
 
 

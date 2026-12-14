@@ -160,7 +160,11 @@ components:
 
 ## Components
 
-첫 화면에 필요한 컴포넌트부터 아래 표로 작성한다. `Button`은 이름의 예시다.
+첫 화면에 필요한 컴포넌트부터 아래 표로 작성한다. `Button`은 이름의 예시다. [상세 정의를 분리](../design/AGENTS.md#컴포넌트-상세-정의)한 컴포넌트만 다음 목록에 넣고 본문 표는 옮긴다. 분리하지 않으면 목록을 지운다.
+
+| 컴포넌트 | 상세 정의 |
+| --- | --- |
+| {{ID}} | {{`components/<ID>.md` 링크}} |
 
 ### {{컴포넌트 이름: 예를 들어 Button}}
 
@@ -168,6 +172,7 @@ components:
 | --- | --- |
 | 용도 | {{주요·보조·위험한 행동 등}} |
 | 시각 예시 | {{컴포넌트 이름으로 변형·상태를 비교하는 표현 원본 링크. 예: `[버튼](Button.html)`}} |
+| 필수 조합 | {{지원하는 변형:상태만 쉼표로 구분. 예: `primary:default, primary:focus-visible, danger:disabled`. 예시 요소에 `data-variant`와 `data-state`로 표시}} |
 | 사용 토큰 | {{비교할 토큰 경로를 쉼표로 구분. 예: `components.button-primary.height`, `colors.focus`}} |
 | 사용 화면 | {{해당 화면의 시안·사용처 링크 또는 없음}} |
 | 지원 변형 | {{변형별 사용 조건과 허용 조합}} |

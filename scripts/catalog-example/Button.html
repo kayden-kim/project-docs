@@ -2,15 +2,9 @@
   <section class="spec-section" aria-labelledby="btn-primary">
     <div class="spec-head">
       <h2 class="spec-title" id="btn-primary">주요 <code class="token">button-primary</code></h2>
-      <p class="spec-note">한 영역에서 가장 중요한 행동 하나에만 쓴다. hover·눌림·focus 칸은 고정 표시이며, 기본 칸에 포인터를 올리거나 Tab으로 이동해도 같은 표현이 나타난다.</p>
+      <p class="spec-note">한 영역에서 가장 중요한 행동 하나에만 쓴다. hover·눌림·focus 칸은 고정 표시이며, 기본 칸에 포인터를 올리거나 Tab으로 이동해도 같은 표현이 나타난다. 기본 칸은 목록 검색과 주문 목록이 쓰는 버튼과 같은 조각이다.</p>
     </div>
-    <div class="matrix">
-      <div class="cell"><span class="cell-label">기본</span><button type="button" class="btn btn--primary">접수 확인</button></div>
-      <div class="cell"><span class="cell-label">hover</span><button type="button" class="btn btn--primary is-hover">접수 확인</button></div>
-      <div class="cell"><span class="cell-label">눌림</span><button type="button" class="btn btn--primary is-pressed">접수 확인</button></div>
-      <div class="cell"><span class="cell-label">focus-visible</span><button type="button" class="btn btn--primary is-focus">접수 확인</button></div>
-      <div class="cell"><span class="cell-label">disabled</span><button type="button" class="btn btn--primary" disabled>접수 확인</button></div>
-    </div>
+    <!-- include: parts/button-matrix.html {"variant":"primary","label":"접수 확인"} -->
   </section>
 
   <section class="spec-section" aria-labelledby="btn-secondary">
@@ -18,13 +12,7 @@
       <h2 class="spec-title" id="btn-secondary">보조 <code class="token">button-secondary</code></h2>
       <p class="spec-note">주요 행동 옆에서 되돌아가거나 다른 길을 고르는 행동에 쓴다.</p>
     </div>
-    <div class="matrix">
-      <div class="cell"><span class="cell-label">기본</span><button type="button" class="btn">초안 저장</button></div>
-      <div class="cell"><span class="cell-label">hover</span><button type="button" class="btn is-hover">초안 저장</button></div>
-      <div class="cell"><span class="cell-label">눌림</span><button type="button" class="btn is-pressed">초안 저장</button></div>
-      <div class="cell"><span class="cell-label">focus-visible</span><button type="button" class="btn is-focus">초안 저장</button></div>
-      <div class="cell"><span class="cell-label">disabled</span><button type="button" class="btn" disabled>초안 저장</button></div>
-    </div>
+    <!-- include: parts/button-matrix.html {"variant":"secondary","label":"초안 저장"} -->
   </section>
 
   <section class="spec-section" aria-labelledby="btn-danger">
@@ -32,13 +20,7 @@
       <h2 class="spec-title" id="btn-danger">위험 <code class="token">button-danger</code></h2>
       <p class="spec-note">되돌리기 어려운 행동에만 쓴다. 문구에 행동 대상이 드러나야 한다.</p>
     </div>
-    <div class="matrix">
-      <div class="cell"><span class="cell-label">기본</span><button type="button" class="btn btn--danger">주문 취소</button></div>
-      <div class="cell"><span class="cell-label">hover</span><button type="button" class="btn btn--danger is-hover">주문 취소</button></div>
-      <div class="cell"><span class="cell-label">눌림</span><button type="button" class="btn btn--danger is-pressed">주문 취소</button></div>
-      <div class="cell"><span class="cell-label">focus-visible</span><button type="button" class="btn btn--danger is-focus">주문 취소</button></div>
-      <div class="cell"><span class="cell-label">disabled</span><button type="button" class="btn btn--danger" disabled>주문 취소</button></div>
-    </div>
+    <!-- include: parts/button-matrix.html {"variant":"danger","label":"주문 취소"} -->
   </section>
 
   <section class="spec-section" aria-labelledby="btn-quiet">
@@ -46,26 +28,18 @@
       <h2 class="spec-title" id="btn-quiet">텍스트 <code class="token">button-quiet</code></h2>
       <p class="spec-note">검색 초기화처럼 비중이 낮은 행동에 쓴다. 배경과 테두리가 없어 hover 때 표면이 나타난다.</p>
     </div>
-    <div class="matrix">
-      <div class="cell"><span class="cell-label">기본</span><button type="button" class="btn btn--quiet">조건 초기화</button></div>
-      <div class="cell"><span class="cell-label">hover</span><button type="button" class="btn btn--quiet is-hover">조건 초기화</button></div>
-      <div class="cell"><span class="cell-label">눌림</span><button type="button" class="btn btn--quiet is-pressed">조건 초기화</button></div>
-      <div class="cell"><span class="cell-label">focus-visible</span><button type="button" class="btn btn--quiet is-focus">조건 초기화</button></div>
-      <div class="cell"><span class="cell-label">disabled</span><button type="button" class="btn btn--quiet" disabled>조건 초기화</button></div>
-    </div>
+    <!-- include: parts/button-matrix.html {"variant":"quiet","label":"조건 초기화"} -->
   </section>
 
   <section class="spec-section" aria-labelledby="btn-size">
     <div class="spec-head">
       <h2 class="spec-title" id="btn-size">크기와 선택 상태 <code class="token">button-compact</code></h2>
-      <p class="spec-note">표 안의 행 동작과 쪽 이동처럼 좁은 자리에 작은 크기를 쓴다.</p>
+      <p class="spec-note">표 안의 행 동작과 쪽 이동처럼 좁은 자리에 작은 크기를 쓴다. 현재 쪽 표시는 작은 크기에만 둔다.</p>
     </div>
+    <!-- include: parts/button-matrix.html {"variant":"compact","label":"상세"} -->
     <div class="matrix">
-      <div class="cell"><span class="cell-label">기본 크기</span><button type="button" class="btn btn--primary">출고 지시</button></div>
-      <div class="cell"><span class="cell-label">작은 크기</span><button type="button" class="btn btn--compact">상세</button></div>
-      <div class="cell"><span class="cell-label">작은 크기 · focus-visible</span><button type="button" class="btn btn--compact is-focus">상세</button></div>
-      <div class="cell"><span class="cell-label">작은 크기 · disabled</span><button type="button" class="btn btn--compact" disabled>이전</button></div>
-      <div class="cell"><span class="cell-label">현재 쪽</span><button type="button" class="btn btn--compact" aria-current="page">2</button></div>
+      <div class="cell"><span class="cell-label">기본 크기</span><!-- include: parts/button.html {"variant":"primary","label":"출고 지시"} --></div>
+      <div class="cell"><span class="cell-label">현재 쪽</span><!-- include: parts/button-current.html {"variant":"compact","label":"2","name":"2쪽, 현재 쪽"} --></div>
     </div>
   </section>
 
@@ -75,7 +49,7 @@
       <p class="spec-note">문구가 길면 줄바꿈하고 높이가 늘어난다. 좁은 화면에서는 전체 폭 버튼을 쓸 수 있다.</p>
     </div>
     <div class="matrix">
-      <div class="cell"><span class="cell-label">긴 문구</span><button type="button" class="btn btn--primary">배송 지연 사유를 확인하고 담당 창고에 재배정 요청 보내기</button></div>
+      <div class="cell"><span class="cell-label">긴 문구</span><!-- include: parts/button.html {"variant":"primary","label":"배송 지연 사유를 확인하고 담당 창고에 재배정 요청 보내기"} --></div>
       <div class="cell"><span class="cell-label">전체 폭</span><button type="button" class="btn btn--block">선택한 주문 묶음 보기</button></div>
     </div>
   </section>

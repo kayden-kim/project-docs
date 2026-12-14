@@ -46,7 +46,9 @@
 | `just verify-scope <범위>` | 명시한 범위의 검사만 실행한다. 알 수 없는 범위는 실패한다. | 범위별 검사 기준이 있는 저장소 |
 | `just test`, `just test-unit`, `just test-integration`, `just test-e2e` | 테스트만 실행한다. 테스트에 필요한 빌드는 할 수 있지만 다른 검증이나 배포용 빌드는 묶지 않는다. | 해당 테스트가 있는 저장소 |
 | `just fmt-check`, `just lint`, `just typecheck`, `just docs-check` | 각각 서식, 린트, 타입, 문서를 검사한다. 소스나 설정의 자동 수정은 `just fmt`, `just lint-fix` 등으로 분리한다. | 해당 검사 도구가 있는 저장소 |
-| `just design-catalog` | 디자인 정의와 표현 원본에서 [시각 카탈로그](../design/AGENTS.md#시각-카탈로그)를 생성한다. 초안은 채택본과 분리한다. | 시각 카탈로그 생성 절차가 있는 저장소 |
+| `just design-preview`, `just design-compare` | 각각 검토용 사본을 반영한 미리보기와 채택본 비교 화면을 만든다. 정식 원본과 채택본은 수정하지 않는다. | [제안본 검토](../design/AGENTS.md#생성과-검토) 절차가 있는 저장소 |
+| `just design-catalog` | 정식 디자인 정의와 표현 원본에서 [시각 카탈로그](../design/AGENTS.md#시각-카탈로그)를 생성한다. 초안은 채택본과 분리한다. | 시각 카탈로그 생성 절차가 있는 저장소 |
+| `just design-mockups` | 스펙에 원본을 연결한 시안만 다시 만든다. 채택 기록은 변경하지 않는다. | [공통 원본 조합](../design/AGENTS.md#기본-생성기로-조합하기)을 쓰는 저장소 |
 | `just design-check` | 디자인 선택·예외, 시각 카탈로그, 시안·스펙·채택 범위의 연결을 검사한다. 생성물을 수정하지 않는다. 프로젝트의 토큰·스타일·화면 검사도 연결할 수 있다. 사용자 결정과 실제 화면은 별도로 확인한다. | 디자인 검사 범위와 절차가 정해진 저장소 |
 | `just scenarios-check`, `just report-scenarios`, `just coverage` | 각각 시나리오 연결 검사, 시나리오 보고서 생성, 코드 커버리지 측정에 쓴다. `coverage`는 시나리오 커버리지 보고에 쓰지 않는다. | 해당 검사나 보고가 있는 저장소 |
 | `just doctor`, `just setup`, `just dev`, `just build` | 각각 도구·환경 진단, 개발 의존성 설치, 로컬 실행, 빌드에 쓴다. `doctor`는 환경을 바꾸지 않는다. | 반복해서 쓰는 절차가 있는 저장소 |

@@ -129,6 +129,15 @@
       .controls select { min-height: 2rem; }
       .token-line { grid-template-columns: minmax(0, 1fr); gap: 0; }
     }
+    /* Comparison frames share the navigation, theme and viewport of the parent. */
+    .compare .topbar, .compare .sidebar, .compare .skip-link, .compare .preview-tools,
+    .compare .entry-links, .compare .entry-tokens { display: none; }
+    .compare .shell { display: block; max-width: none; padding: 0; }
+    .compare main { padding: 0; }
+    .compare .intro, .compare .overview-row, .compare .chapter { padding: 1rem; }
+    .compare .preview { border: 0; margin: 0; }
+    .compare .preview iframe { max-width: none; }
+    .compare main a { color: inherit; pointer-events: none; text-decoration: none; }
   </style>
 </head>
 <body>
@@ -171,6 +180,8 @@
     ];
     const framePolicy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'";
     const compact = matchMedia('(max-width: 46rem)');
+    const comparing = new URLSearchParams(location.search).get('compare') === '1';
+    document.documentElement.classList.toggle('compare', comparing);
     const main = document.querySelector('main');
     const nav = document.querySelector('nav');
     const toc = document.getElementById('catalog.toc');
@@ -216,7 +227,7 @@
 
     function catalogLink(label, page, id) {
       const link = node('a', label);
-      link.href = pageHref(page, id);
+      if (!comparing) link.href = pageHref(page, id);
       return link;
     }
 
@@ -544,6 +555,12 @@
       if (!entries.length) main.append(node('p', '정의된 항목이 없습니다.', 'empty'));
       // Escape raw-text end tags in shared CSS, not markup in the sandboxed fragment.
       const css = data.css.replace(/<(?=\/style)/gi, '\\3c ');
+      if (comparing && location.hash) {
+        const item = entries.find(entry => entry.id === location.hash.slice(1));
+        if (item) main.append(makePreview(item, false, css));
+        else main.append(node('p', '비교할 항목이 없습니다.', 'empty'));
+        return;
+      }
       for (const item of entries) {
         const section = chapter(item.id, item.name, true);
         if (item.description) section.append(node('p', item.description, 'description'));
@@ -557,7 +574,7 @@
           references.append(li);
         }
         if (references.childElementCount) section.append(references);
-        if (item.html) section.append(makePreview(item, data.page !== 'components', css));
+        if (item.html) section.append(makePreview(item, !comparing && data.page !== 'components', css));
         if (data.page === 'components' && item.tokens?.length) section.append(usageTokens(item.tokens));
         main.append(section);
       }
@@ -565,15 +582,17 @@
 
     function renderMain() {
       main.replaceChildren();
-      renderIntro();
+      if (!comparing || !location.hash) renderIntro();
       if (data.page === 'index') renderIndex();
       else if (data.page === 'foundations') renderFoundations();
       else renderEntries();
     }
 
     document.title = `${pages[data.page].label} | ${data.name} 디자인 카탈로그`;
-    renderHeader();
-    renderNav();
+    if (!comparing) {
+      renderHeader();
+      renderNav();
+    }
     renderMain();
     toc.open = !compact.matches;
     compact.addEventListener('change', ({ matches }) => { toc.open = !matches; });
@@ -584,7 +603,7 @@
     addEventListener('hashchange', updateCurrentAnchor);
     addEventListener('popstate', () => showTheme(themeFromLocation()));
     // On a direct open, the browser may have looked for the target before rendering.
-    if (location.hash) requestAnimationFrame(() => document.getElementById(location.hash.slice(1))?.scrollIntoView());
+    if (!comparing && location.hash) requestAnimationFrame(() => document.getElementById(location.hash.slice(1))?.scrollIntoView());
   </script>
 </body>
 </html>

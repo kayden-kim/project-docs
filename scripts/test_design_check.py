@@ -6,6 +6,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -20,6 +21,8 @@ import docs_check
 
 
 ROOT = Path(__file__).resolve().parents[1]
+GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "design-check", "GIT_AUTHOR_EMAIL": "design-check@example.org",
+           "GIT_COMMITTER_NAME": "design-check", "GIT_COMMITTER_EMAIL": "design-check@example.org"}
 DESIGN = """| 항목 | 값 |
 | --- | --- |
 | 상태 | Accepted |
@@ -60,7 +63,17 @@ ERROR = "[조회 오류](mockups/shop/orders.html#error)"
 PARTIAL = f"""| [주문](mockups/shop/orders.html) | 주문 목록: {READY} | Accepted | [주문](../specs/shop/orders.md) | SCR-001 | 정상 | 검색 도구 | DEC-2 | 2024-02-29 | tag:orders-v2 |
 | [주문](mockups/shop/orders.html) | 주문 목록: {ERROR} | Draft | [주문](../specs/shop/orders.md) | SCR-001 | 오류 | 전체 | 없음 | 없음 | 없음 |
 """
-FULL = f"| [주문](mockups/shop/orders.html) | 주문 목록: {READY} · {ERROR} | Accepted | [주문](../specs/shop/orders.md) | 전체 | 전체 | 전체 | DEC-4 | 2026-03-01 | a1bcdef |\n"
+# COMMIT becomes the abbreviated hash of this test's recorded snapshot (`self.full`).
+FULL = f"| [주문](mockups/shop/orders.html) | 주문 목록: {READY} · {ERROR} | Accepted | [주문](../specs/shop/orders.md) | 전체 | 전체 | 전체 | DEC-4 | 2026-03-01 | COMMIT |\n"
+MOCKUP = "docs/design/mockups/shop/orders.html"
+
+
+def with_evidence(table, *values):
+    """Append the optional `범위 대조 근거` column; rows after the DESIGN.md row take values in order."""
+    head, rule, design, *rest = table.splitlines()
+    lines = [f"{head} 범위 대조 근거 |", f"{rule} --- |", f"{design} 없음 |"]
+    lines += [f"{line} {value} |" for line, value in zip(rest, values, strict=True)]
+    return "\n".join(lines) + "\n"
 
 
 class DesignChecks(unittest.TestCase):
@@ -79,12 +92,34 @@ class DesignChecks(unittest.TestCase):
         self.put("docs/specs/shop/orders.md", SPEC)
         self.put("docs/design/DESIGN.md", DESIGN)
         self.put("docs/design/README.md", INDEX + PARTIAL)
-        self.put("docs/design/mockups/shop/orders.html", HTML)
+        self.put(MOCKUP, HTML)
+        self.commit = self.snapshot({MOCKUP: HTML})
+        self.tag("orders-v2", self.commit)
+        self.full = FULL.replace("COMMIT", self.commit[:7])
 
     def put(self, path, text):
         file = self.root / path
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(text, encoding="utf-8")
+
+    def git(self, *args, data=None, **env):
+        done = subprocess.run(["git", *args], cwd=self.repo, input=data, capture_output=True, check=True,
+                              env={**GIT_ENV, **env})
+        return done.stdout.decode().strip()
+
+    def snapshot(self, files):
+        """Write a commit object holding files under this test's project directory; HEAD and branches stay unchanged."""
+        index = self.repo / ".git" / "snapshot-index"
+        index.unlink(missing_ok=True)
+        for path, text in files.items():
+            blob = self.git("hash-object", "-w", "--stdin", data=text.encode())
+            self.git("update-index", "--add", "--cacheinfo", f"100644,{blob},{self.root.name}/{path}",
+                     GIT_INDEX_FILE=str(index))
+        tree = self.git("write-tree", GIT_INDEX_FILE=str(index))
+        return self.git("commit-tree", tree, "-m", "snapshot")
+
+    def tag(self, name, target, annotated=True):
+        self.git("tag", "-f", *(["-a", "-m", name] if annotated else []), name, target)
 
     def check(self, *errors, checker=design_check):
         docs_check.parse.cache_clear()
@@ -95,10 +130,11 @@ class DesignChecks(unittest.TestCase):
         self.assertEqual(result, int(bool(errors)), output.getvalue())
         for message in errors:
             self.assertIn(message, output.getvalue())
+        return output.getvalue()
 
     def test_full_and_disjoint_partial_decisions(self):
         self.check()
-        self.put("docs/design/README.md", INDEX + FULL)
+        self.put("docs/design/README.md", INDEX + self.full)
         self.check()
 
     def test_pattern_layout_and_required_selection_rules(self):
@@ -123,11 +159,76 @@ class DesignChecks(unittest.TestCase):
 
     def test_approval_needs_a_calendar_date_and_version(self):
         for day, version in [("2026-02-29", "main"), ("20260301", "tag:"), ("없음", "없음"),
-                             ("", "[현재](mockups/shop/orders.html)")]:
+                             ("", "[현재](mockups/shop/orders.html)"), ("2026-03-01", "tag:orders..v2"),
+                             ("2026-03-01", "tag:orders-v2~1"), ("2026-03-01", "tag:-orders"),
+                             ("2026-03-01", "tag:orders/"), ("2026-03-01", "tag:orders.lock")]:
             with self.subTest(day=day, version=version):
-                self.put("docs/design/README.md", INDEX + FULL.replace("2026-03-01", day).replace("a1bcdef", version))
-                self.check("결정일", "시안 버전")
-        self.put("docs/design/README.md", INDEX + FULL.replace("a1bcdef", "[v2](https://example.org/orders/v2)"))
+                self.put("docs/design/README.md", INDEX + self.full.replace("2026-03-01", day)
+                         .replace(self.commit[:7], version))
+                self.check("결정일" if day != "2026-03-01" else "시안 버전", "시안 버전")
+
+    def test_recorded_snapshot_rejects_newly_approved_frames(self):
+        index = INDEX + self.full.replace(self.commit[:7], self.snapshot({MOCKUP: HTML.splitlines()[0]})[:7])
+        self.put("docs/design/README.md", index)
+        self.check("에 없던 장면을 채택 범위에 넣었습니다: SCR-001 / 오류 / -")
+        self.put("docs/design/README.md", with_evidence(index, "DEC-9"))
+        self.check("에 없던 장면을 채택 범위에 넣었습니다: SCR-001 / 오류 / -")
+
+        self.tag("orders-v2", self.snapshot({MOCKUP: HTML.replace(' data-region="검색 도구"', "")}))
+        self.put("docs/design/README.md", INDEX + PARTIAL)
+        self.check("(tag:orders-v2)에 없던 장면을 채택 범위에 넣었습니다: SCR-001 / 정상 / 검색 도구")
+
+        self.tag("orders-v2", self.commit)
+        self.put(MOCKUP, HTML + '<section id="body" data-screen="SCR-001" data-state="정상" data-region="본문"></section>')
+        self.put("docs/design/README.md", INDEX + PARTIAL.replace("| 검색 도구 |", "| 전체 |"))
+        self.check("에 없던 장면을 채택 범위에 넣었습니다: SCR-001 / 정상 / 본문")
+
+    def test_recorded_snapshot_rejects_a_new_screen_under_full_scope(self):
+        self.put("docs/specs/shop/orders.md", SPEC.replace(
+            "| [목록 검색](../../design/DESIGN.md) |\n",
+            "| [목록 검색](../../design/DESIGN.md) |\n| SCR-002 | LAY-001 | 없음 | 없음 | [목록](../../design/DESIGN.md) |\n")
+            + "| SCR-002 | 정상 | 조회 성공 |\n")
+        self.put(MOCKUP, HTML + '<section id="other" data-screen="SCR-002" data-state="정상"></section>')
+        self.put("docs/design/README.md", INDEX + self.full.replace(ERROR, f"{ERROR} · [반품](mockups/shop/orders.html#other)"))
+        self.check(f"채택 당시 시안({self.commit[:7]})에 없던 장면을 채택 범위에 넣었습니다: SCR-002 / 정상 / -")
+
+    def test_recorded_snapshot_allows_old_unchanged_subset_and_new_draft_state(self):
+        extra = '<section id="load" data-screen="SCR-001" data-state="로딩"></section>'
+        older = self.snapshot({MOCKUP: HTML + extra, "docs/design/mockups/shop/other.html": extra})
+        self.put("docs/design/README.md", INDEX + self.full.replace(self.commit[:7], older))
+        self.check()
+        self.tag("orders-v2", self.snapshot({MOCKUP: HTML.splitlines()[0]}), annotated=False)
+        self.put("docs/design/README.md", INDEX + PARTIAL)
+        self.check()
+
+    def test_unavailable_history_needs_recorded_manual_evidence(self):
+        moved = self.snapshot({"docs/design/mockups/orders.html": HTML})[:7]
+        for version, reason in [("0000000000", "커밋 0000000000이 없습니다"), ("tag:orders-gone", "태그 orders-gone가 없습니다"),
+                                (moved, f"{MOCKUP} 파일이 없습니다"),
+                                ("[v2](https://example.org/orders/v2)", "고정 버전 링크")]:
+            with self.subTest(version=version):
+                index = INDEX + self.full.replace(self.commit[:7], version)
+                self.put("docs/design/README.md", index)
+                self.check(f"수동 확인 필요: {MOCKUP} 범위 전체 / 전체 / 전체, 시안 버전", reason, "'범위 대조 근거'")
+                self.put("docs/design/README.md", with_evidence(index, "없음"))
+                self.check("수동 확인 필요", "'범위 대조 근거'")
+                for evidence in ["DEC-7", "[검토](https://example.org/reviews/7)"]:
+                    self.put("docs/design/README.md", with_evidence(index, evidence))
+                    output = self.check()
+                    self.assertIn(f"수동 확인 필요: {MOCKUP}", output)
+                    self.assertIn("수동 확인 1개, 오류 0개", output)
+
+    def test_recorded_hash_must_name_a_local_commit(self):
+        blob = self.git("hash-object", "-w", "--stdin", data=b"not a mockup")
+        self.tag("orders-blob", blob, annotated=False)
+        self.git("update-ref", "refs/heads/facade0", self.commit)
+        self.addCleanup(self.git, "update-ref", "-d", "refs/heads/facade0")
+        for version, message in [(blob[:10], "커밋이 아닌 Git 개체"), ("tag:orders-blob", "커밋을 가리키지 않습니다"),
+                                 ("facade0", "같은 이름의 Git 참조")]:
+            with self.subTest(version=version):
+                self.put("docs/design/README.md", with_evidence(INDEX + self.full.replace(self.commit[:7], version), "DEC-7"))
+                self.check(message)
+        self.put("docs/design/README.md", INDEX + self.full.replace(self.commit[:7], self.commit.upper()))
         self.check()
 
     def test_same_spec_names_in_different_directories_keep_distinct_mockups(self):
@@ -135,7 +236,8 @@ class DesignChecks(unittest.TestCase):
         admin = SPEC.replace("shop/", "admin/").replace("DESIGN-EX-001", "없음")
         self.put("docs/specs/admin/orders.md", admin)
         self.put("docs/design/mockups/admin/orders.html", HTML)
-        self.put("docs/design/README.md", INDEX + PARTIAL + FULL.replace("shop/", "admin/"))
+        both = self.snapshot({MOCKUP: HTML, "docs/design/mockups/admin/orders.html": HTML})
+        self.put("docs/design/README.md", INDEX + PARTIAL + self.full.replace(self.commit[:7], both[:7]).replace("shop/", "admin/"))
         self.check(checker=docs_check)
         self.check()
         self.put("docs/specs/admin/orders.md", admin.replace("mockups/admin/", "mockups/"))
@@ -143,7 +245,7 @@ class DesignChecks(unittest.TestCase):
 
     def test_shortcut_cannot_target_a_missing_or_non_scene_id(self):
         self.put("docs/design/mockups/shop/orders.html", '<nav id="menu"></nav>' + HTML)
-        self.put("docs/design/README.md", INDEX + FULL.replace("#ready", "#gone").replace("#error", "#menu"))
+        self.put("docs/design/README.md", INDEX + self.full.replace("#ready", "#gone").replace("#error", "#menu"))
         self.check("시안 장면을 찾을 수 없는 바로가기: mockups/shop/orders.html#gone",
                    "시안 장면을 찾을 수 없는 바로가기: mockups/shop/orders.html#menu")
 
@@ -152,7 +254,7 @@ class DesignChecks(unittest.TestCase):
         self.check("목록 행의 범위와 다른 장면 바로가기", "화면·상태 바로가기 누락")
 
     def test_full_approval_still_needs_a_link_per_state(self):
-        self.put("docs/design/README.md", INDEX + FULL.replace(ERROR, READY))
+        self.put("docs/design/README.md", INDEX + self.full.replace(ERROR, READY))
         self.check("화면·상태 바로가기 누락: ('SCR-001', '오류')")
 
     def test_duplicate_and_missing_scene_anchors(self):
@@ -160,7 +262,7 @@ class DesignChecks(unittest.TestCase):
         self.check("HTML id 중복: ready", "장면에 공백 없는 HTML id가 필요합니다")
 
     def test_file_approval_cannot_overlap_a_draft_state(self):
-        self.put("docs/design/README.md", INDEX + FULL + PARTIAL)
+        self.put("docs/design/README.md", INDEX + self.full + PARTIAL)
         self.check(checker=docs_check)
         self.check("docs/design/README.md:5:", "시안 채택 범위 중복")
 

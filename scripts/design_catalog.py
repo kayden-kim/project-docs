@@ -6,7 +6,6 @@
 
 import argparse
 import json
-import os
 import re
 import sys
 from itertools import groupby
@@ -19,15 +18,12 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
 from design_check import rows
-from docs_check import local_target, parse
+from design_compare import PAGES, render_comparison, script_data
+from design_sources import Sources, check_states, mockup_html, read_text, relative_url
+from docs_check import is_project_doc, local_target, parse, project_files
 
 
-PAGES = ("index", "foundations", "components", "patterns", "layouts")
 TEMPLATE = Path(__file__).with_name("catalog.html")
-
-
-def read_text(path):
-    return path.read_text(encoding="utf-8-sig")
 
 
 def flat_tokens(mapping, prefix=""):
@@ -79,50 +75,32 @@ def links(row, key):
                 yield label, node.attrGet("href")
 
 
-def source(root, design, url, extensions):
-    target = local_target(root, design, url)
-    if not target or not target[0].is_relative_to(root) or target[0].suffix.lower() not in extensions:
-        raise ValueError(f"저장소 안의 원본 파일을 연결하세요: {url}")
-    path = target[0]
-    if any(path.is_relative_to(folder) for folder in
-           (design.parent / "catalog", design.parent / "mockups", root / ".work")):
-        raise ValueError(f"생성한 파일이나 임시 파일을 원본으로 쓸 수 없습니다: {url}")
-    return path
-
-
 def one_link(row, column):
     entries = list(links(row, column))
     if len(entries) != 1:
-        raise ValueError(f"DESIGN.md:{row.line}: '{column}'에 원본 링크 하나가 필요합니다.")
+        raise ValueError(f"{row.source.name}:{row.line}: '{column}'에 원본 링크 하나가 필요합니다.")
     return entries[0]
 
 
-def relative_url(folder, path):
-    return quote(Path(os.path.relpath(path, folder)).as_posix())
-
-
-def specimen(root, design, folder, row, kind, description):
+def specimen(sources, folder, row, kind, description):
     component = kind == "components"
     label, url = one_link(row, "기준" if component else "시각 예시")
-    path = source(root, design, url, {".html"})
+    path = sources.source(row.source, url, {".html"})
     key = path.stem if component else row.text("선택 ID")
     if not re.fullmatch(r"[A-Za-z0-9_-]+", key):
-        raise ValueError(f"DESIGN.md:{row.line}: 장면 ID에 쓸 수 없는 이름: {key}")
-    body = read_text(path).strip()
-    if not body or re.search(r"<(?:script|style|link|iframe|base|meta|html|body)\b", body, re.I):
-        raise ValueError(f"{url}: 스크립트와 스타일을 제외한 본문 HTML 조각이 필요합니다.")
-    related = [{"name": "표현 원본", "url": relative_url(folder, path)}]
+        raise ValueError(f"{row.source.name}:{row.line}: 장면 ID에 쓸 수 없는 이름: {key}")
+    related = [{"name": "표현 원본", "url": relative_url(folder, sources.physical(path))}]
     return {"id": key, "name": label if component else row.text("이름"),
-            "description": description, "links": related, "html": body}
+            "description": description, "links": related, "html": sources.fragment(path)}
 
 
-def design_styles(root, design, metadata):
+def design_styles(sources, design, metadata):
     def token_file(url):
-        path = source(root, design, url, {".yaml", ".yml", ".json"})
-        content = read_text(path)
+        path = sources.source(design, url, {".yaml", ".yml", ".json"})
+        content = read_text(sources.physical(path))
         return json.loads(content) if path.suffix.lower() == ".json" else yaml.safe_load(content)
 
-    text = read_text(design)
+    text = read_text(sources.physical(design))
     front = re.match(r"---\n(.*?)\n---(?:\n|$)", text, re.S)
     header = yaml.safe_load(front[1]) if front else {}
     if not isinstance(header, dict):
@@ -149,53 +127,89 @@ def design_styles(root, design, metadata):
     css = ""
     if (row := metadata.get("공통 표현 스타일")) and row.text("값") != "없음":
         _, url = one_link(row, "값")
-        css = read_text(source(root, design, url, {".css"}))
+        css = read_text(sources.physical(sources.source(design, url, {".css"})))
     return header.get("name") or raw.get("name") or "디자인 시스템", themes, css
 
 
-def catalog(root, design, folder, tables, metadata):
+def component_tables(tables):
+    for line, table in groupby(tables, key=lambda r: r.table_line):
+        component = {}
+        for row in table:
+            if "기준" in row.cells and "항목" in row.cells:
+                field = row.text("항목")
+                if field in component:
+                    raise ValueError(f"{row.source.name}:{row.line}: 중복 항목: {field}")
+                component[field] = row
+        if not component.keys() & {"용도", "시각 예시", "필수 조합"}:
+            continue
+        if not {"용도", "시각 예시"} <= component.keys():
+            raise ValueError(f"{row.source.name}:{line}: 컴포넌트마다 '용도'와 '시각 예시'가 필요합니다.")
+        yield component
+
+
+def definitions(sources, design, tables):
+    for component in component_tables(tables):
+        yield None, component
+    for row in tables:
+        if "상세 정의" not in row.cells or "컴포넌트" not in row.cells:
+            continue
+        _, url = one_link(row, "상세 정의")
+        path = sources.source(design, url, {".md"})
+        if not path.is_relative_to(design.parent / "components"):
+            raise ValueError(f"{url}: 상세 정의를 components/ 아래에 두세요.")
+        if row.text("컴포넌트") != path.stem:
+            raise ValueError(f"{url}: 상세 정의 ID 불일치: {row.text('컴포넌트')} / {path.stem}")
+        details = list(component_tables(sources.table_rows(path)))
+        if len(details) != 1:
+            raise ValueError(f"{url}: 상세 정의에는 컴포넌트 표 하나가 필요합니다.")
+        yield row.text("컴포넌트"), details[0]
+
+
+def catalog(sources, design, folder, tables, metadata):
+    root = sources.root
     examples = {}
 
     def related(item, row, column):
         for label, url in links(row, column):
-            target = local_target(root, design, url)
+            target = local_target(root, row.source, url)
             if target and target[0].is_relative_to(root):
                 path, fragment = target
-                url = relative_url(folder, path) + ("#" + quote(fragment) if fragment else "")
+                url = relative_url(folder, sources.physical(path)) + ("#" + quote(fragment) if fragment else "")
                 if row.text("항목") == "사용 화면" and url in examples:
                     page, key = examples[url]
                     item["links"].append({"name": label, "page": page, "id": key})
                     continue
             elif not url.startswith(("https://", "http://")):
-                raise ValueError(f"DESIGN.md:{row.line}: 지원하지 않는 링크: {url}")
+                raise ValueError(f"{row.source.name}:{row.line}: 지원하지 않는 링크: {url}")
             item["links"].append({"name": label, "url": url})
 
-    name, themes, css = design_styles(root, design, metadata)
-    sections = {kind: [] for kind in PAGES[2:]}
-    for line, table in groupby(tables, key=lambda r: r.table_line):
-        component = {}
-        for row in table:
-            if "선택 ID" in row.cells:
-                kind = "patterns" if row.text("선택 ID").startswith("PAT-") else "layouts"
-                description = row.text("기본 조합")
-                if row.text("전환 조건") not in ("", "없음"):
-                    description += " · " + row.text("전환 조건")
-                item = specimen(root, design, folder, row, kind, description)
-                examples[item["links"][0]["url"]] = (kind, item["id"])
-                related(item, row, "대표 화면·원본")
-                sections[kind].append(item)
-            elif "기준" in row.cells and "항목" in row.cells:
-                component[row.text("항목")] = row
-        if not component.keys() & {"용도", "시각 예시"}:
+    name, themes, css = design_styles(sources, design, metadata)
+    sections = {"components": [], "patterns": [], "layouts": []}
+    for row in tables:
+        if "선택 ID" not in row.cells:
             continue
-        if not {"용도", "시각 예시"} <= component.keys():
-            raise ValueError(f"DESIGN.md:{line}: 컴포넌트마다 '용도'와 '시각 예시'가 필요합니다.")
-        item = specimen(root, design, folder, component["시각 예시"], "components", component["용도"].text("기준"))
+        kind = "patterns" if row.text("선택 ID").startswith("PAT-") else "layouts"
+        description = row.text("기본 조합")
+        if row.text("전환 조건") not in ("", "없음"):
+            description += " · " + row.text("전환 조건")
+        item = specimen(sources, folder, row, kind, description)
+        examples[item["links"][0]["url"]] = (kind, item["id"])
+        related(item, row, "대표 화면·원본")
+        sections[kind].append(item)
+
+    for declared, component in definitions(sources, design, tables):
+        row = component["시각 예시"]
+        item = specimen(sources, folder, row, "components", component["용도"].text("기준"))
+        if declared is not None:
+            if declared != item["id"]:
+                raise ValueError(f"{row.source.name}: 상세 정의 ID 불일치: {declared} / {item['id']}")
+            item["links"].append({"name": "상세 정의", "url": relative_url(folder, sources.physical(row.source))})
+        check_states(item, component)
         if (usage := component.get("사용 토큰")) and usage.text("기준") != "없음":
             item["tokens"] = list(usage.ids("기준"))
             for key in item["tokens"]:
                 if key not in themes[0]["tokens"]:
-                    raise ValueError(f"DESIGN.md:{usage.line}: 등록되지 않은 사용 토큰: {key}")
+                    raise ValueError(f"{usage.source.name}:{usage.line}: 등록되지 않은 사용 토큰: {key}")
         for field in ("사용 화면", "관련 동작", "구현과 API", "실행 예시"):
             if field in component:
                 related(item, component[field], "기준")
@@ -206,7 +220,7 @@ def catalog(root, design, folder, tables, metadata):
         if len({item['id'] for item in items}) != len(items):
             raise ValueError(f"{kind} 장면 ID가 중복됩니다.")
     return {"name": name, "status": metadata["상태"].text("값"),
-            "design": relative_url(folder, design), "themes": themes, "css": css, "sections": sections}
+            "design": relative_url(folder, sources.physical(design)), "themes": themes, "css": css, "sections": sections}
 
 
 def render(template, data, page):
@@ -215,8 +229,7 @@ def render(template, data, page):
     payload = dict(data, page=page, sections=sections)
     if page in ("index", "foundations"):
         payload["css"] = ""
-    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
-    return template.replace("__CATALOG_DATA__", encoded)
+    return template.replace("__CATALOG_DATA__", script_data(payload))
 
 
 def registered(root, index, entry):
@@ -229,27 +242,72 @@ def registered(root, index, entry):
     return False
 
 
-def main(root, check=False, example=False):
+def mockup_outputs(sources, design, data):
+    specs = sources.root / "docs/specs"
+    if not specs.exists():
+        return
+    for path in project_files(sources.root)[0]:
+        if not path.is_relative_to(specs) or not is_project_doc(path):
+            continue
+        fields = {row.text("항목"): row for row in rows(path) if "값" in row.cells}
+        source = fields.get("HTML 시안 원본")
+        if not source or source.text("값") == "없음":
+            continue  # Hand-authored or managed by the project's own generator.
+        output = design.parent / "mockups" / path.relative_to(specs).with_suffix(".html")
+        target = fields.get("HTML 시안")
+        if not target or target.link(sources.root, "값") != output:
+            raise ValueError(f"{path.name}: 'HTML 시안'에 {output.relative_to(sources.root)}을 연결하세요.")
+        _, url = one_link(source, "값")
+        original = sources.source(path, url, {".html"})
+        body = sources.fragment(original)
+        yield output, mockup_html(body, data["themes"], data["css"], path.stem)
+
+
+def emit(outputs, check, command):
+    for path in outputs:
+        if path.resolve() != path or (path.exists() and (not path.is_file() or path.stat().st_nlink > 1)):
+            raise ValueError(f"카탈로그 출력 경로에 연결 파일이나 다른 디렉터리가 있습니다: {path}")
+    for path, html in outputs.items():
+        if path.is_file() and read_text(path) == html:
+            continue
+        if check:
+            raise ValueError(f"{path.name} 누락 또는 원본과 불일치. just {command}로 다시 생성하세요.")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(html, encoding="utf-8", newline="\n")
+
+
+def main(root, check=False, example=False, preview=False, compare=False, mockups=False):
     design = root / ("scripts/catalog-example/DESIGN.md" if example else "docs/design/DESIGN.md")
     published = design.parent / "catalog"
     if check and not design.exists() and not published.exists():
         print("design-catalog: 프로젝트 디자인 없음")
         return 0
+    proposal = preview or compare
+    sources = Sources(root, preview=proposal)
     try:
-        tables = list(rows(design))
+        tables = list(sources.table_rows(design))
         metadata = {row.text("항목"): row for row in tables if "값" in row.cells}
         status = metadata.get("상태")
         if not status or status.text("값") not in ("Draft", "Accepted"):
             raise ValueError("DESIGN.md에 Draft 또는 Accepted 상태를 지정하세요.")
-        draft = status.text("값") == "Draft"
+        draft = status.text("값") == "Draft" or proposal
         if draft and check:
             print("design-catalog: Draft, 채택본 대조 대상 아님")
             return 0
+        if draft and mockups:
+            raise ValueError("화면별 시안은 DESIGN.md 채택 후에 생성하세요.")
         folder = root / ".work/tmp/design-catalog" if draft else published
         if example:
             folder = root / ".work/evals/design-catalog"
-        data = catalog(root, design, folder, tables, metadata)
-        template = read_text(TEMPLATE)
+        data = catalog(sources, design, folder, tables, metadata)
+        if draft:
+            data["status"] = "Draft"
+        if mockups or check:
+            screens = dict(mockup_outputs(sources, design, data))
+            emit(screens, check, "design-mockups")
+            if mockups:
+                print(f"design-mockups: 시안 원본이 연결된 스펙 {len(screens)}개 생성")
+                return 0
         if check:
             entry = folder / "index.html"
             if not registered(root, design.parent / "README.md", entry):
@@ -257,25 +315,20 @@ def main(root, check=False, example=False):
             link = metadata.get("시각 카탈로그")
             if not link or link.link(root, "값") != entry:
                 raise ValueError("DESIGN.md의 '시각 카탈로그'에 catalog/index.html을 연결하세요.")
-        outputs = [folder / (page + ".html") for page in PAGES]
-        # Validate the whole destination before writing even the first page.
-        for output in outputs:
-            if output.resolve() != output or (output.exists() and
-                                               (not output.is_file() or output.stat().st_nlink > 1)):
-                raise ValueError(f"카탈로그 출력 경로에 연결 파일이나 다른 디렉터리가 있습니다: {output}")
-        if not check:
-            folder.mkdir(parents=True, exist_ok=True)
-        for output in outputs:
-            html = render(template, data, output.stem)
-            if output.is_file() and read_text(output) == html:
-                continue
-            if check:
-                raise ValueError(f"{output.name} 누락 또는 원본과 불일치. just design-catalog로 다시 생성하세요.")
-            output.write_text(html, encoding="utf-8", newline="\n")
+        template = read_text(TEMPLATE)
+        outputs = {folder / (page + ".html"): render(template, data, page) for page in PAGES}
+        if compare:
+            viewer = read_text(TEMPLATE.with_name("catalog_compare.html"))
+            outputs[folder / "compare.html"] = render_comparison(viewer, published, folder, data)
+        if example:
+            body = sources.fragment(design.with_name("orders.html"))
+            outputs[folder / "orders.html"] = mockup_html(body, data["themes"], data["css"], "주문 목록")
+        emit(outputs, check, "design-catalog")
     except (OSError, ValueError, yaml.YAMLError) as exc:
         print(f"design-catalog: {exc}", file=sys.stderr)
         return 1
-    print(f"design-catalog: {status.text('값')} {len(PAGES)}개 {'대조' if check else '생성'} · {folder / 'index.html'}")
+    entry = folder / ("compare.html" if compare else "index.html")
+    print(f"design-catalog: {data['status']} {len(outputs)}개 {'대조' if check else '생성'} · {entry}")
     return 0
 
 
@@ -284,4 +337,7 @@ if __name__ == "__main__":
     mode = args.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="채택본의 누락과 차이만 검사")
     mode.add_argument("--example", action="store_true", help="템플릿의 가상 제품 예시 생성")
+    mode.add_argument("--preview", action="store_true", help="채택 상태와 무관하게 변경안만 임시 생성")
+    mode.add_argument("--compare", action="store_true", help="변경안 생성 후 채택본과 나란히 보기")
+    mode.add_argument("--mockups", action="store_true", help="시안 원본을 연결한 스펙의 HTML 생성")
     sys.exit(main(Path(__file__).resolve().parents[1], **vars(args.parse_args())))

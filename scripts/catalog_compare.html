@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self' file:; base-uri 'none'; form-action 'none'">
+  <title>디자인 카탈로그 비교</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #fff;
+      --muted-paper: #f5f6f5;
+      --ink: #202522;
+      --muted: #525c56;
+      --line: #d9dfdb;
+      --control-line: #858f88;
+      --accent: #23544a;
+      --selected: #edf3ef;
+      --focus: #126956;
+      --gutter: clamp(1rem, 3vw, 3rem);
+      --preview-height: clamp(22rem, 62vh, 46rem);
+      font: 100%/1.6 system-ui, "Malgun Gothic", sans-serif;
+      background: var(--paper);
+      color: var(--ink);
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; word-break: keep-all; overflow-wrap: anywhere; }
+    h1, h2, p, ul { margin: 0; }
+    a { color: var(--accent); text-underline-offset: 0.2em; }
+    a:hover { text-decoration-thickness: 2px; }
+    :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+    .sr-only, .skip-link:not(:focus) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .skip-link:focus { position: fixed; z-index: 2; inset: 0.5rem auto auto 0.5rem; padding: 0.5rem 0.75rem; background: var(--paper); }
+
+    .topbar { border-bottom: 1px solid var(--line); }
+    .topbar-inner, main { max-width: 142rem; margin-inline: auto; padding-inline: var(--gutter); }
+    .topbar-inner { padding-block: 1rem; }
+    h1 { font-size: clamp(1.25rem, 2.4vw, 1.65rem); line-height: 1.3; letter-spacing: -0.03em; }
+    main { padding-block: 1.25rem 2.5rem; }
+    .controls { display: grid; grid-template-columns: repeat(4, minmax(0, 13rem)); gap: 0.75rem 1rem; }
+    .controls label { display: grid; min-width: 0; gap: 0.3rem; color: var(--muted); font-size: 0.8125rem; font-weight: 650; }
+    select, button { min-height: 2.5rem; border: 1px solid var(--control-line); border-radius: 0.25rem; background: var(--paper); color: var(--ink); font: inherit; }
+    select { width: 100%; padding: 0.3rem 0.45rem; font-size: 0.9375rem; font-weight: 400; }
+    select:disabled, button:disabled { background: var(--muted-paper); color: var(--muted); }
+    button { padding: 0.35rem 0.7rem; font-size: 0.875rem; font-weight: 650; }
+    button:not(:disabled) { cursor: pointer; }
+    button:not(:disabled):hover { background: var(--muted-paper); }
+
+    .changes { margin-block: 1.25rem; border-block: 1px solid var(--line); }
+    .changes summary { width: fit-content; padding-block: 0.55rem; cursor: pointer; font-size: 0.875rem; font-weight: 650; }
+    .changes-count { margin-inline-start: 0.45rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .changes-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); gap: 0.15rem 1rem; max-height: 10rem; overflow: auto; list-style: none; padding: 0 0.25rem 0.55rem; }
+    .change-link { display: flex; align-items: baseline; gap: 0.55rem; min-height: 2.25rem; padding: 0.35rem 0.45rem; border-inline-start: 2px solid transparent; border-radius: 0.2rem; font-size: 0.875rem; }
+    .change-link:hover { background: var(--muted-paper); }
+    .change-link:focus-visible { outline-offset: -2px; }
+    .change-link[aria-current] { border-inline-start-color: var(--accent); background: var(--selected); font-weight: 700; }
+    .change-kind { flex: none; padding: 0 0.28rem; border: 1px solid var(--line); border-radius: 0.15rem; background: var(--paper); color: var(--muted); font-size: 0.75rem; font-weight: 650; text-decoration: none; }
+    .changes-empty { padding-block: 0.55rem; color: var(--muted); font-size: 0.875rem; }
+
+    .preview-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; margin-bottom: 0.65rem; }
+    .preview-tools p, .scroll-hint { color: var(--muted); font-size: 0.8125rem; }
+    .scroll-hint { margin-bottom: 0.65rem; }
+    .previews { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+    .pane { min-width: 0; display: grid; grid-template-rows: subgrid; grid-row: span 2; gap: 0; border: 1px solid var(--line); border-radius: 0.3rem; }
+    .pane-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.3rem 0.75rem; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--line); }
+    .pane-heading h2 { display: flex; align-items: center; gap: 0.5rem; font-size: 0.9375rem; font-weight: 700; }
+    .pane-heading h2::before { content: ""; width: 0.55rem; height: 0.55rem; flex: none; border: 1px solid var(--muted); }
+    #before-heading::before { border-radius: 50%; border-color: var(--accent); background: var(--accent); }
+    .pane-heading a { font-size: 0.8125rem; }
+    .preview-scroll { min-width: 0; overflow: auto; border-radius: 0 0 0.3rem 0.3rem; background: var(--muted-paper); }
+    .preview-scroll:focus-visible { outline-offset: -3px; }
+    .preview-scroll iframe { display: block; width: var(--preview-width); height: var(--preview-height); margin-inline: auto; border: 0; background: var(--paper); }
+    .preview-scroll iframe:focus-visible { outline-offset: -3px; }
+    .unavailable { display: grid; min-height: var(--preview-height); place-content: center; gap: 0.25rem; padding: 1.2rem; text-align: center; }
+    .unavailable p { max-width: 34ch; color: var(--muted); font-size: 0.875rem; }
+
+    @media (max-width: 55rem) {
+      .previews { grid-template-columns: minmax(0, 1fr); }
+      .unavailable { min-height: 8rem; }
+    }
+    @media (max-width: 37rem) { .controls { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#compare-main">본문 바로가기</a>
+  <header class="topbar">
+    <div class="topbar-inner"><h1>디자인 카탈로그 비교</h1></div>
+  </header>
+  <main id="compare-main" tabindex="-1">
+    <div class="controls" role="group" aria-label="비교 설정">
+      <label for="page">페이지<select id="page"></select></label>
+      <label for="item">항목<select id="item"></select></label>
+      <label for="theme">테마<select id="theme"></select></label>
+      <label for="viewport">미리보기 폭
+        <select id="viewport">
+          <option value="390">모바일 (390px)</option>
+          <option value="1024">데스크톱 (1024px)</option>
+        </select>
+      </label>
+    </div>
+    <details class="changes" id="changes" open hidden>
+      <summary>변경 목록<span class="changes-count" id="changes-count"></span></summary>
+      <nav aria-label="변경 목록"><ul class="changes-list" id="changes-list"></ul></nav>
+    </details>
+    <p class="changes changes-empty" id="changes-empty" hidden>비교할 변경 항목이 없습니다.</p>
+    <div class="preview-tools">
+      <p id="preview-note">페이지와 테마는 위 비교 설정에서 바꾸세요.</p>
+      <button type="button" id="restore-previews" aria-describedby="preview-note">두 화면 다시 맞추기</button>
+    </div>
+    <p class="scroll-hint" id="scroll-hint" hidden>선택한 폭이 패널보다 넓습니다. 가로로 스크롤할 수 있습니다.</p>
+    <p class="sr-only" id="comparison-status" role="status"></p>
+    <div class="previews" id="previews">
+      <section class="pane" aria-labelledby="before-heading">
+        <div class="pane-heading">
+          <h2 id="before-heading">채택본</h2>
+          <a id="before-open" target="_blank" rel="noopener" aria-label="채택본을 새 탭에서 열기" hidden>새 탭에서 열기</a>
+        </div>
+        <div class="preview-scroll" id="before-preview" role="region" aria-label="채택본 미리보기"></div>
+      </section>
+      <section class="pane" aria-labelledby="after-heading">
+        <div class="pane-heading">
+          <h2 id="after-heading">제안본</h2>
+          <a id="after-open" target="_blank" rel="noopener" aria-label="제안본을 새 탭에서 열기" hidden>새 탭에서 열기</a>
+        </div>
+        <div class="preview-scroll" id="after-preview" role="region" aria-label="제안본 미리보기"></div>
+      </section>
+    </div>
+    <noscript>미리보기를 비교하려면 브라우저에서 JavaScript를 사용 설정하세요.</noscript>
+  </main>
+  <script>
+    // The generator inserts script-safe JSON here.
+    const data = __COMPARE_DATA__;
+    const byId = id => document.getElementById(id);
+    const pageSelect = byId('page');
+    const itemSelect = byId('item');
+    const themeSelect = byId('theme');
+    const viewportSelect = byId('viewport');
+    const restore = byId('restore-previews');
+    const status = byId('comparison-status');
+    const previews = byId('previews');
+    const scrollHint = byId('scroll-hint');
+    const panes = ['before', 'after'].map(side => ({
+      side,
+      base: data[side],
+      name: byId(`${side}-heading`).textContent,
+      region: byId(`${side}-preview`),
+      link: byId(`${side}-open`),
+      frame: null,
+      reason: '',
+    }));
+    let selection;
+
+    function node(tag, text, className) {
+      const element = document.createElement(tag);
+      if (text) element.textContent = text;
+      if (className) element.className = className;
+      return element;
+    }
+
+    function option(value, label) {
+      const entry = node('option', label);
+      entry.value = value;
+      return entry;
+    }
+
+    function readSelection() {
+      const params = new URLSearchParams(location.hash.slice(1));
+      const pageId = params.get('page');
+      const itemId = params.get('item');
+      const themeName = params.get('theme');
+      const page = data.pages.find(({ id }) => id === pageId) ?? data.pages[0];
+      const item = page.items.find(({ id }) => id === itemId);
+      const theme = data.themes.find(({ name }) => name === themeName) ?? data.themes[0];
+      const width = params.get('width') === '1024' ? '1024' : '390';
+      return { page, item, theme, width };
+    }
+
+    function comparisonHref(page, id, theme, width) {
+      const params = new URLSearchParams({ page });
+      if (id) params.set('item', id);
+      if (theme !== '기본') params.set('theme', theme);
+      if (width !== '390') params.set('width', width);
+      return `#${params}`;
+    }
+
+    function catalogHref(base, { page, item, theme }, embedded = false) {
+      const params = new URLSearchParams();
+      if (embedded) params.set('compare', '1');
+      if (theme.name !== '기본') params.set('theme', theme.name);
+      const anchor = item ? `#${encodeURIComponent(item.id)}` : '';
+      return `${base}${encodeURIComponent(page.id)}.html${params.size ? `?${params}` : ''}${anchor}`;
+    }
+
+    function unavailableReason({ side, base, name }, { page, item, theme }) {
+      if (!base) return `${name} 카탈로그가 아직 생성되지 않았습니다.`;
+      if (page[side] === false) return `${name}에 ‘${page.name}’ 페이지가 없습니다.`;
+      if (item?.[side] === false) return `${name}의 ‘${page.name}’ 페이지에 ‘${item.name}’ 항목이 없습니다.`;
+      if (theme[side] === false) return `${name}에서 ‘${theme.name}’ 테마를 제공하지 않습니다.`;
+      return '';
+    }
+
+    function loadPane(pane, href) {
+      const frame = node('iframe');
+      frame.id = `${pane.side}-frame`;
+      frame.title = `${pane.name} · ${selection.item?.name ?? selection.page.name} 미리보기`;
+      // Catalog scripts render the specimens and measure their own nested frames.
+      // Keep page scrolling available, but block top navigation, forms and pop-ups.
+      frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+      let loaded = false;
+      frame.addEventListener('load', () => {
+        if (pane.frame !== frame) return;
+        if (loaded) {
+          // A full-page navigation inside the preview would invalidate the comparison.
+          // Same-document anchors do not fire load; the reset button covers those.
+          loadPane(pane, href);
+          status.textContent = `${pane.name}을 비교 설정에 맞춰 다시 열었습니다.`;
+        }
+        loaded = true;
+      });
+      frame.src = href;
+      pane.frame = frame;
+      pane.region.replaceChildren(frame);
+      pane.region.scrollLeft = 0;
+    }
+
+    function renderPane(pane, reset) {
+      const reason = unavailableReason(pane, selection);
+      if (reason) {
+        if (pane.reason !== reason) {
+          const empty = node('div', null, 'unavailable');
+          empty.append(node('strong', '미리보기 없음'), node('p', reason));
+          pane.region.replaceChildren(empty);
+          pane.frame = null;
+          pane.link.hidden = true;
+          pane.link.removeAttribute('href');
+        }
+      } else {
+        const href = catalogHref(pane.base, selection);
+        if (reset || pane.link.getAttribute('href') !== href) {
+          pane.link.href = href;
+          pane.link.hidden = false;
+          loadPane(pane, catalogHref(pane.base, selection, true));
+        }
+      }
+      pane.reason = reason;
+    }
+
+    function updateScrollHint() {
+      let anyOverflow = false;
+      for (const { region, frame } of panes) {
+        const overflow = frame && frame.offsetWidth > region.clientWidth;
+        if (overflow) region.tabIndex = 0;
+        else region.removeAttribute('tabindex');
+        anyOverflow ||= Boolean(overflow);
+      }
+      scrollHint.hidden = !anyOverflow;
+    }
+
+    function renderPreviews(reset = false) {
+      previews.style.setProperty('--preview-width', `${selection.width}px`);
+      let reasons = '';
+      for (const pane of panes) {
+        renderPane(pane, reset);
+        if (pane.reason) reasons += ` ${pane.reason}`;
+      }
+      restore.disabled = panes.every(({ frame }) => !frame);
+      updateScrollHint();
+      const { page, item, theme, width } = selection;
+      status.textContent = `${reset ? '미리보기 위치 초기화. ' : ''}${page.name}${item ? ` · ${item.name}` : ''}, ${theme.name} 테마, ${width}px.${reasons}`;
+    }
+
+    const changeLinks = data.changes.map(change => {
+      const row = node('li');
+      const link = node('a', null, 'change-link');
+      link.append(node('span', change.kind, 'change-kind'), node('span', change.name));
+      row.append(link);
+      byId('changes-list').append(row);
+      return { change, link };
+    });
+
+    function applySelection() {
+      const next = readSelection();
+      const { page, item, theme, width } = next;
+      if (selection?.page !== page) {
+        itemSelect.replaceChildren(option('', '페이지 전체'));
+        for (const entry of page.items) {
+          itemSelect.append(option(entry.id, entry.name));
+        }
+        itemSelect.disabled = !page.items.length;
+      }
+      if (selection?.width !== width) {
+        for (const { region } of panes) region.scrollLeft = 0;
+      }
+      pageSelect.value = page.id;
+      itemSelect.value = item?.id ?? '';
+      themeSelect.value = theme.name;
+      viewportSelect.value = width;
+      for (const { change, link } of changeLinks) {
+        if (selection?.theme !== theme || selection?.width !== width) {
+          link.href = comparisonHref(change.page, change.id, change.theme ?? theme.name, width);
+        }
+        if (change.id && change.page === page.id && change.id === itemSelect.value) link.setAttribute('aria-current', 'location');
+        else link.removeAttribute('aria-current');
+      }
+      selection = next;
+      renderPreviews();
+    }
+
+    function selectComparison(id = itemSelect.value) {
+      location.hash = comparisonHref(pageSelect.value, id, themeSelect.value, viewportSelect.value);
+    }
+
+    for (const { id, name } of data.pages) pageSelect.append(option(id, name));
+    for (const { name } of data.themes) themeSelect.append(option(name, name));
+    byId('changes').hidden = !changeLinks.length;
+    byId('changes-empty').hidden = Boolean(changeLinks.length);
+    byId('changes-count').textContent = `${changeLinks.length}건`;
+    pageSelect.addEventListener('change', () => selectComparison(''));
+    itemSelect.addEventListener('change', () => selectComparison());
+    themeSelect.addEventListener('change', () => selectComparison());
+    viewportSelect.addEventListener('change', () => selectComparison());
+    restore.addEventListener('click', () => renderPreviews(true));
+    addEventListener('resize', updateScrollHint);
+    addEventListener('hashchange', applySelection);
+    // Keep the comparison conditions when using the keyboard skip link.
+    document.querySelector('.skip-link').addEventListener('click', event => {
+      event.preventDefault();
+      byId('compare-main').focus();
+    });
+    applySelection();
+  </script>
+</body>
+</html>

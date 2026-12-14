@@ -132,7 +132,7 @@ components:
 | 선택 ID | 이름 | 적용 범위 | 허용 배치 | 기본 조합 | 전환 조건 | 피할 대안과 이유 | 대표 화면·원본 | 시각 예시 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | LAY-001 | 목록형 | 운영자가 주문·출고 목록을 찾고 훑는 화면. 모든 화면 폭 | 없음 | 상단 바와 주 메뉴를 공통 경계로 고정하고 본문에 제목, 검색, 표, 쪽 이동을 순서대로 둔다. | 본문이 좁아지면 주 메뉴가 본문 위로 올라가고, 표는 행별 카드로 바뀐다. | 목록 위에 카드형 요약을 여러 줄 쌓는 배치. 한 화면에 보이는 행 수가 줄어든다. | 미구현 | [예시](LAY-001.html) |
-| PAT-001 | 목록 검색 | 운영자가 주문 목록을 조건으로 좁히는 작업. 모든 화면 폭 | LAY-001 | 검색어, 상태 필터, 검색(주요), 초기화(텍스트)를 한 줄에 두고 그 아래에 결과 수를 둔다. | 필터가 셋 이상이면 필터만 상세 조건으로 접는다. 적용한 조건은 칩으로 남긴다. 결과가 0건이면 안내와 초기화를 함께 보인다. | 필터를 검색 결과 아래나 별도 화면으로 옮기는 구성. 조건과 결과의 거리가 멀어진다. | 미구현 | [예시](PAT-001.html) |
+| PAT-001 | 목록 검색 | 운영자가 주문 목록을 조건으로 좁히는 작업. 모든 화면 폭 | LAY-001 | 검색어, 상태 필터, 검색(주요), 초기화(텍스트)를 한 줄에 두고 그 아래에 결과 수를 둔다. | 필터가 셋 이상이면 필터만 상세 조건으로 접어 두고(기본은 접힌 상태) 사용자가 펼친다. 적용한 조건은 칩으로 남긴다. 결과가 0건이면 안내와 초기화를 함께 보인다. | 필터를 검색 결과 아래나 별도 화면으로 옮기는 구성. 조건과 결과의 거리가 멀어진다. | 미구현 | [예시](PAT-001.html) |
 
 목록 검색은 검색 위치와 결과 수를 유지한다. 같은 조건을 두 곳에 중복하지 않는다.
 
@@ -211,6 +211,8 @@ components:
 
 ## Components
 
+컴포넌트 정의는 두 방식으로 쓴다. 버튼은 이 문서에 표를 직접 두고, 입력은 `components/` 아래 별도 문서로 분리해 아래 표에 ID와 링크만 남긴다. 분리한 문서도 같은 `항목 | 기준` 표 하나를 쓴다. 두 방식 모두 `필수 조합`에 쓴 변형:상태 짝을 시각 예시의 실제 요소에 `data-variant`와 `data-state`로 표시한다. 모든 변형과 상태의 곱이 아니라 지원하는 짝만 적는다.
+
 ### Button
 
 | 항목 | 기준 |
@@ -218,10 +220,11 @@ components:
 | 용도 | 주요·보조·위험·텍스트 행동을 구분해 보인다. 한 영역에 주요 버튼은 하나만 둔다. |
 | 시각 예시 | [버튼](Button.html) |
 | 사용 토큰 | `components.button-primary.backgroundColor`, `components.button-primary.height`, `components.button-compact.height`, `colors.focus` |
-| 사용 화면 | [주문 목록에서 보기](LAY-001.html) |
-| 지원 변형 | 주요(`button-primary`), 보조(`button-secondary`), 위험(`button-danger`), 텍스트(`button-quiet`), 작은 크기(`button-compact`). 위험 버튼은 되돌리기 어려운 행동에만 쓴다. |
+| 사용 화면 | [목록 검색에서 보기](PAT-001.html), [주문 목록에서 보기](LAY-001.html) |
+| 지원 변형 | 주요(표식 `primary`, 토큰 `button-primary`), 보조(`secondary`, `button-secondary`), 위험(`danger`, `button-danger`), 텍스트(`quiet`, `button-quiet`), 작은 크기(`compact`, `button-compact`). 위험 버튼은 되돌리기 어려운 행동에만 쓴다. |
 | 크기와 구성 | 기본은 `button-primary.height`, 작은 크기는 `button-compact.height`. 좌우 안쪽 여백은 각 변형의 `padding` 토큰이다. 텍스트 레이블만 쓴다. |
-| 시각 상태 | 기본, hover, 눌림, focus-visible, disabled, 현재 선택(쪽 이동) |
+| 시각 상태 | 기본(`default`), hover(`hover`), 눌림(`pressed`), focus-visible(`focus-visible`), disabled(`disabled`), 현재 선택(`current`). 현재 선택은 쪽 이동의 작은 크기에만 쓴다. |
+| 필수 조합 | `primary:default`, `primary:hover`, `primary:pressed`, `primary:focus-visible`, `primary:disabled`, `secondary:default`, `secondary:hover`, `secondary:pressed`, `secondary:focus-visible`, `secondary:disabled`, `danger:default`, `danger:hover`, `danger:pressed`, `danger:focus-visible`, `danger:disabled`, `quiet:default`, `quiet:hover`, `quiet:pressed`, `quiet:focus-visible`, `quiet:disabled`, `compact:default`, `compact:hover`, `compact:pressed`, `compact:focus-visible`, `compact:disabled`, `compact:current` |
 | 상태별 스타일 | hover는 `*-hover` 색, 눌림은 `*-pressed` 색을 쓴다. disabled는 `colors.disabled-bg`와 점선 경계로 나타낸다. 시각 예시에서 상태를 나란히 확인한다. |
 | 콘텐츠와 반응형 | 긴 문구는 줄바꿈하고 높이가 늘어난다. 좁은 폭에서는 전체 폭 버튼을 쓸 수 있다. |
 | 접근성 표시 | 포커스는 `colors.focus` 외곽선으로 표시한다. 비활성은 색과 점선 경계로 구분한다. |
@@ -229,23 +232,11 @@ components:
 | 구현과 API | 미구현 |
 | 실행 예시 | 미구현 |
 
-### Input
+### 분리한 상세 정의
 
-| 항목 | 기준 |
+| 컴포넌트 | 상세 정의 |
 | --- | --- |
-| 용도 | 운영자가 한 줄 값과 짧은 메모를 입력한다. 레이블은 항상 입력 위에 보인다. |
-| 시각 예시 | [입력](Input.html) |
-| 사용 토큰 | `components.input.height`, `components.input.padding`, `colors.danger`, `colors.focus` |
-| 사용 화면 | [목록 검색에서 보기](PAT-001.html) |
-| 지원 변형 | 한 줄 입력, 단위 칸이 붙은 입력, 여러 줄 입력, 선택 상자 |
-| 크기와 구성 | 높이는 `input.height`, 좌우 안쪽 여백은 `input.padding`. 레이블, 입력, 도움말·오류 문구 순서로 쌓는다. |
-| 시각 상태 | 기본, hover, focus-visible, 입력됨, 읽기 전용, disabled, 오류, 확인됨 |
-| 상태별 스타일 | 오류는 `colors.danger` 경계와 `colors.danger-surface` 배경에 오류 문구를 붙인다. 확인됨은 `colors.success` 경계와 확인 문구를 붙인다. |
-| 콘텐츠와 반응형 | 레이블과 문구는 줄바꿈하고 입력은 칸 폭을 채운다. 필수 입력은 레이블 옆에 ‘필수’ 글자를 둔다. |
-| 접근성 표시 | 오류 입력에는 `aria-invalid`와 오류 문구 연결을 둔다. 오류 문구 앞에는 모양 표시를 둔다. 여러 오류는 입력 위의 요약에서도 알린다. |
-| 관련 동작 | 없음. 시연용이다. |
-| 구현과 API | 미구현 |
-| 실행 예시 | 미구현 |
+| Input | [입력](components/Input.md) |
 
 ## Do's and Don'ts
 
