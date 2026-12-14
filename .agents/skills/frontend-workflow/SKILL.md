@@ -3,7 +3,7 @@ name: frontend-workflow
 description: >-
   프로젝트의 화면 스펙과 디자인 기준에 따라 프런트엔드를 설계·구현·검토한다.
   참고 디자인 탐색, 시각 카탈로그와 대표 화면 검토, DESIGN.md 채택, HTML 시안, 구현·병합 대조에 쓴다.
-  디자인·구조가 그대로인 UI 문구만 다루면 anti-ai-slop을 쓴다.
+  아이콘 전환·배치·컴포넌트·상호작용 변경도 포함한다. 문구 표현만 다루면 anti-ai-slop을 쓴다.
 ---
 
 # Frontend Workflow
@@ -12,14 +12,16 @@ description: >-
 
 ## 시작점
 
-아래 프로젝트 경로는 작업 중인 저장소 기준이다. `docs/README.md`의 「프로젝트 작업 안내」에서 적용할 스펙·컨벤션과 실행 방법을 찾는다. `docs/design/AGENTS.md`의 「기존 디자인 선택」부터 확인한다. 시각 방향·정보 구조·문구는 `anti-ai-slop`의 품질 기준을 함께 적용한다.
+**표현만 바꾸고 의미·디자인·구조·동작을 유지하면** `anti-ai-slop`과 프로젝트의 문구 변경 검사만 적용한다. F1~F5를 시작하지 않는다. 텍스트를 아이콘으로 대체하거나 배치·컴포넌트·상호작용을 바꾸면 화면 작업이다.
+
+화면 작업은 `docs/README.md`의 「프로젝트 작업 안내」에서 스펙·컨벤션·검증 방법을 찾고 `docs/design/AGENTS.md`의 「기존 디자인 선택」부터 확인한다. 이 스킬은 진행 순서·채택 범위·검증을 맡는다. `anti-ai-slop`의 품질 기준을 읽고 F3·F4·F5 중 해당 단계의 검토에 함께 적용한다.
 
 | 요청 | [상세 절차](references/frontend-workflow.md)에서 읽을 부분 |
 | --- | --- |
 | 기준이 없거나 적용 범위가 불명확함 | [문서와 산출물의 역할](references/frontend-workflow.md#1-문서와-산출물의-역할), [작업 기준 연결](references/frontend-workflow.md#3-작업-기준-연결) |
 | 첫 디자인 또는 공통 기준 변경 | [동작 문서부터 공통 기준 채택까지 F1~F3](references/frontend-workflow.md#4-디자인-탐색과-대표-화면) |
 | 공통 컴포넌트의 모양 확인 | 구현 전 [시각 카탈로그](references/frontend-workflow.md#시각-카탈로그-확인-f3), 구현 후 [실제 미리보기](references/frontend-workflow.md#컴포넌트-미리보기-준비) |
-| 기존 기준으로 화면·상태 추가 | [시안 F4와 구현 F5](references/frontend-workflow.md#5-공통-기준과-구현) |
-| UI·접근성·병합 결과 검토 | [통과 기준](references/frontend-workflow.md#6-검증-환경과-통과-기준)과 [검증 증거](references/frontend-workflow.md#7-검증-증거와-완료-보고) |
+| 기존 기준으로 화면·상태·영역 추가 또는 변경 | [시안 F4와 구현 F5](references/frontend-workflow.md#5-공통-기준과-구현) |
+| UI·접근성·병합 결과 검토 | [구현과 대조 F5](references/frontend-workflow.md#구현과-대조-f5), [통과 기준](references/frontend-workflow.md#6-검증-환경과-통과-기준)과 [검증 증거](references/frontend-workflow.md#7-검증-증거와-완료-보고) |
 
 프로젝트의 채택된 기준과 실제 명령이 공유 스킬보다 우선한다. 예전 프로젝트에 선택 ID나 범위별 목록이 없으면 기존 기준·시안·결정 기록으로 범위를 찾는다. ID와 승인을 추정하거나 일괄 전환하지 않는다. 근거가 없는 부분만 [보류](references/frontend-workflow.md#8-중단과-복구)한다.

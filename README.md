@@ -146,15 +146,17 @@ $simplify {{기능}}을 바꿀 때 같은 판단을 여러 곳에서 고치는 �
 
 | 스킬 | 사용할 작업 |
 | --- | --- |
-| [frontend-workflow](.agents/skills/frontend-workflow/SKILL.md) | 프로젝트 기준에 따른 프런트엔드 디자인 탐색·구현·검토 |
+| [frontend-workflow](.agents/skills/frontend-workflow/SKILL.md) | 화면 작업의 진행 순서·채택 범위·검증. 공통 디자인(F3)·시안(F4)·구현(F5)을 검토할 때 `anti-ai-slop`의 품질 기준 적용 |
 | [artifact-design](.agents/skills/artifact-design/SKILL.md) | 글과 시각 자료를 연결하는 단일 HTML 아티팩트 설계·제작 |
 | [explain](.agents/skills/explain/SKILL.md) | 독자의 질문에 맞춰 코드의 동작과 설계 이유를 근거와 함께 설명 |
-| [anti-ai-slop](.agents/skills/anti-ai-slop/SKILL.md) | 제품 UI 품질과 [여러 화면의 문구 점검](.agents/skills/anti-ai-slop/references/review-ux-copy.md). 요청한 경우만 수정 |
+| [anti-ai-slop](.agents/skills/anti-ai-slop/SKILL.md) | 정보 구조·조작·표현의 품질 판단과 문구 개선. 여러 화면이나 공유 문구는 [사용처와 원본](.agents/skills/anti-ai-slop/references/review-ux-copy.md) 추적 |
 | [simplify](.agents/skills/simplify/SKILL.md) | 기존 코드·설계·문서의 복잡성 진단, 대안 설계 또는 동작을 유지하는 단순화 실행 |
+
+예를 들어 같은 버튼에서 ‘저장하기’를 ‘저장’으로 다듬기만 하면 `anti-ai-slop`과 [문구 변경 검사](docs/templates/frontend.template.md#문구-변경-검사)를 적용한다. 텍스트 대신 아이콘만 보이게 바꾸면 화면 작업이므로 `frontend-workflow`에서 해당 화면의 변형과 채택 범위를 확인한다.
 
 사용 예:
 
-- `$frontend-workflow 설정 화면을 채택된 디자인 기준에 따라 구현해 줘.`
+- `$frontend-workflow 설정 화면을 채택된 디자인 기준에 따라 구현하고 검증해 줘.`
 - `$anti-ai-slop 앱 전체의 문구를 검토하고 개선안만 알려 줘.`
 - `$explain 예약 확인 메일이 발송되지 않았어. 예약을 다시 시도해도 되는지 코드에서 근거를 찾아 설명해 줘.`
 - `$simplify 채택된 설계 안에서 예약 처리의 중복을 없애고 실패 후 상태까지 비교해 줘.`
