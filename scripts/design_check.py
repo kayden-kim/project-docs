@@ -7,6 +7,7 @@
 import re
 import sys
 from dataclasses import dataclass
+from datetime import date
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -27,6 +28,9 @@ class Row:
     def text(self, key):
         cell = self.cells.get(key)
         return cell.content.strip().strip("`") if cell else ""
+
+    def ids(self, key):
+        return (item.strip().strip("`") for item in self.text(key).split(","))
 
     def urls(self, key):
         cell = self.cells.get(key)
@@ -60,7 +64,8 @@ def rows(path):
 
 
 def design_rules(root, path, error):
-    choices, exceptions, retired = set(), {}, set()
+    choices, exceptions, retired = {}, {}, set()
+    pattern_lines = {}
     status = None
     for row in rows(path):
         if row.text("항목") == "상태":
@@ -69,8 +74,15 @@ def design_rules(root, path, error):
             key = row.text("선택 ID")
             if not re.fullmatch(r"(?:LAY|PAT)-[0-9]{3,}", key) or key in choices:
                 error(path, row.line, f"선택 ID 형식 오류 또는 중복: {key}")
-            choices.add(key)
             row.require(error, "이름", "적용 범위", "대표 화면·원본")
+            if key.startswith("PAT-"):
+                row.require(error, "허용 배치", "기본 조합")
+                if row.text("전환 조건") != "없음":
+                    row.require(error, "전환 조건")
+                pattern_lines[key] = row.line
+                choices[key] = set(row.ids("허용 배치"))
+            else:
+                choices[key] = None
         elif "이전 ID" in row.cells and "대체 ID" in row.cells:
             retired.add(row.text("이전 ID"))
         elif "예외 기준" in row.cells:
@@ -81,7 +93,11 @@ def design_rules(root, path, error):
             exceptions[key] = (row.link(root, "대상 스펙"), row.text("화면 ID"), row.line)
     if status == "Accepted" and not any(key.startswith("LAY-") for key in choices):
         error(path, 1, "채택된 디자인에 현행 페이지 템플릿 ID가 없습니다.")
-    for key in retired & choices:
+    for pattern, line in pattern_lines.items():
+        for layout in choices[pattern]:
+            if not layout.startswith("LAY-") or layout not in choices:
+                error(path, line, f"{pattern}의 허용 배치가 현행 페이지 템플릿이 아닙니다: {layout}")
+    for key in retired & choices.keys():
         error(path, 1, f"이전 ID를 현행 기준으로 재사용했습니다: {key}")
     return status, choices, exceptions
 
@@ -94,9 +110,9 @@ def check_spec(root, path, choices, exceptions, error):
             if mockup:
                 error(path, row.line, "한 스펙에는 시안 하나만 연결합니다.")
             mockup = row.link(root, "값")
-            expected = root / "docs/design/mockups" / path.with_suffix(".html").name
-            if mockup != expected:
-                error(path, row.line, f"HTML 시안은 {expected.name} 파일을 링크해야 합니다.")
+            relative = path.relative_to(root / "docs/specs").with_suffix(".html")
+            if mockup != root / "docs/design/mockups" / relative:
+                error(path, row.line, f"HTML 시안은 mockups/{relative.as_posix()} 파일을 링크해야 합니다.")
         if "화면 ID" not in row.cells:
             continue
         screen = row.text("화면 ID")
@@ -128,11 +144,12 @@ def check_spec(root, path, choices, exceptions, error):
         for key in ("패턴", "예외"):
             if row.text(key) == "없음":
                 continue
-            for item in row.text(key).split(","):
-                ref = item.strip().strip("`")
+            for ref in row.ids(key):
                 if key == "패턴":
                     if not ref.startswith("PAT-") or ref not in choices:
                         error(path, row.line, f"현행 패턴이 아닙니다: {ref}")
+                    elif layout not in choices[ref]:
+                        error(path, row.line, f"{ref}에 허용되지 않은 배치: {layout}")
                 elif ref not in exceptions or exceptions[ref][:2] != (path, screen):
                     error(path, row.line, f"이 스펙·화면에 허용되지 않은 예외: {ref}")
                 else:
@@ -199,6 +216,23 @@ def check_shortcuts(root, row, target, anchors, matched, error):
         error(row.source, row.line, f"화면·상태 바로가기 누락: {scene}")
 
 
+def check_mockup_decision(row, error):
+    day = row.text("결정일")
+    try:
+        valid_day = date.fromisoformat(day).isoformat() == day
+    except ValueError:
+        valid_day = False
+    if not valid_day:
+        error(row.source, row.line, "결정일은 유효한 날짜(YYYY-MM-DD)여야 합니다.")
+
+    version = row.text("시안 버전")
+    urls = row.urls("시안 버전")
+    revision = re.fullmatch(r"[0-9a-fA-F]{7,40}|[0-9a-fA-F]{64}|tag:[^\s{}]+", version)
+    link = len(urls) == 1 and re.match(r"https?://[^/]+/.+", urls[0])
+    if "{{" in version or not (revision or link):
+        error(row.source, row.line, "시안 버전에 당시 커밋 해시, tag:태그 또는 고정 버전 링크가 필요합니다.")
+
+
 def check_index(root, design, status, owners, mockups, error):
     index = design.parent / "README.md"
     registered = set()
@@ -223,6 +257,8 @@ def check_index(root, design, status, owners, mockups, error):
             if scope != ("없음",) * 3 or row.text("대상 화면 스펙") != "없음":
                 error(index, row.line, "DESIGN.md의 대상 스펙과 범위에는 '없음'을 씁니다.")
         else:
+            if decision == "Accepted":
+                check_mockup_decision(row, error)
             if row.link(root, "대상 화면 스펙") != owners.get(target):
                 error(index, row.line, "시안을 연결한 스펙과 대상 화면 스펙이 다릅니다.")
             size = scope.index("전체") if "전체" in scope else len(scope)
@@ -236,6 +272,11 @@ def check_index(root, design, status, owners, mockups, error):
                 check_shortcuts(root, row, target, anchors, matched, error)
             covered[target].update(matched)
         registered.add(target)
+    for path, (frames, _) in mockups.items():
+        missing = {frame[:2] for frame in frames}
+        missing.difference_update(frame[:2] for frame in covered[path])
+        for screen, state in missing:
+            error(index, 1, f"목록에 없는 시안 장면: {path.relative_to(design.parent).as_posix()} {screen} / {state}")
     for path in (set(mockups) | {design}) - registered:
         error(index, 1, f"디자인 목록에 등록해야 합니다: {path.name}")
 
@@ -249,7 +290,7 @@ def main(root):
     def error(path, line, message):
         errors.add((path.relative_to(root).as_posix(), line, message))
 
-    status, choices, exceptions = design_rules(root, design, error) if design in markdown else (None, set(), {})
+    status, choices, exceptions = design_rules(root, design, error) if design in markdown else (None, {}, {})
     owners, scenes, used_exceptions = {}, {}, set()
     for path in markdown:
         if not path.is_relative_to(root / "docs/specs") or not is_project_doc(path):
