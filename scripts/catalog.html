@@ -83,6 +83,7 @@
 
     .preview { min-width: 0; margin: 1.25rem 0 0; border: 1px solid var(--line); border-radius: calc(var(--radius) * 1.4); background: var(--muted-paper); overflow: clip; }
     .preview-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.9rem; padding: 0.625rem 1rem; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 0.8125rem; background: var(--paper); }
+    .preview-tools input { width: 7rem; }
     .preview-tools output { color: inherit; font-size: inherit; font-variant-numeric: tabular-nums; }
     .preview-scroll { min-width: 0; overflow: auto; }
     .preview-scroll:focus-visible { outline-offset: -2px; }
@@ -119,6 +120,19 @@
 </head>
 <body>
   <a class="skip-link" href="#catalog.main">본문 바로가기</a>
+  <datalist id="catalog.widths">
+    <option value="390" label="모바일"></option>
+    <option value="1024" label="데스크톱"></option>
+  </datalist>
+  <template id="catalog.tools">
+    <div class="preview-tools">
+      <label>미리보기 폭(px)
+        <input type="number" min="1" max="8192" inputmode="numeric" list="catalog.widths" placeholder="자동">
+      </label>
+      <button type="button" disabled>화면에 맞춤</button>
+      <output></output>
+    </div>
+  </template>
   <header class="topbar">
     <div class="topbar-inner">
       <a class="brand" href="index.html"><strong></strong><span>디자인 카탈로그</span></a>
@@ -467,21 +481,23 @@
 
       let widthOutput;
       if (widths) {
-        const toolbar = node('div', null, 'preview-tools');
-        const label = node('label', '미리보기 폭');
-        const select = node('select');
-        for (const [text, value] of [['화면에 맞춤', ''], ['모바일 (390px)', '390px'], ['데스크톱 (1024px)', '1024px']]) {
-          const option = node('option', text);
-          option.value = value;
-          select.append(option);
-        }
-        select.addEventListener('change', () => {
-          frame.style.width = select.value;
+        const toolbar = document.getElementById('catalog.tools').content.cloneNode(true);
+        const input = toolbar.querySelector('input');
+        const fit = toolbar.querySelector('button');
+        widthOutput = toolbar.querySelector('output');
+        const applyWidth = () => {
+          if (!input.reportValidity()) return;
+          frame.style.width = input.value ? `${input.valueAsNumber}px` : '';
+          fit.disabled = !input.value;
           scroll.scrollLeft = 0;
+          updateWidth();
+        };
+        input.addEventListener('change', applyWidth);
+        fit.addEventListener('click', () => {
+          input.value = '';
+          applyWidth();
+          input.focus();
         });
-        label.append(select);
-        widthOutput = node('output');
-        toolbar.append(label, widthOutput);
         preview.prepend(toolbar);
         scroll.setAttribute('role', 'region');
         scroll.setAttribute('aria-label', `${item.name} 미리보기 영역`);
@@ -491,7 +507,7 @@
         if (widthOutput) {
           const width = frame.offsetWidth;
           const overflows = width > scroll.clientWidth;
-          const text = overflows ? `${width}px · 가로 스크롤` : `${width}px`;
+          const text = !frame.style.width ? `${width}px` : overflows ? '가로 스크롤' : '';
           if (widthOutput.textContent !== text) widthOutput.textContent = text;
           if (overflows) scroll.tabIndex = 0;
           else scroll.removeAttribute('tabindex');
@@ -602,7 +618,7 @@
           addLink(link);
         }
         if (references.childElementCount) section.append(references);
-        if (item.html) section.append(makePreview(item, !comparing && data.page !== 'components', previewDocument));
+        if (item.html) section.append(makePreview(item, !comparing, previewDocument));
         if (data.page === 'components' && item.tokens?.length) section.append(usageTokens(item.tokens));
         main.append(section);
       }

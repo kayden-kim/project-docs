@@ -14,6 +14,7 @@ from itertools import groupby
 from pathlib import Path
 from urllib.parse import quote
 
+from markdown_it.tree import SyntaxTreeNode
 import yaml
 
 if __name__ == "__main__":
@@ -22,10 +23,14 @@ if __name__ == "__main__":
 from design_check import History, previous_design
 from design_compare import PAGES, checked_page, render_comparison, script_data
 from design_sources import Sources, check_states, mockup_html, read_text, relative_url
-from docs_check import is_project_doc, local_target, parse, project_files, rows
+from docs_check import MARKDOWN, is_project_doc, local_target, parse, project_files, rows
 
 
 TEMPLATE = Path(__file__).with_name("catalog.html")
+FRONT_MATTER = re.compile(r"---\n(.*?)\n---(?:\n|$)", re.S)
+SELECTION_RULES = ("적용 범위", "허용 배치", "기본 조합", "전환 조건", "피할 대안과 이유")
+COMPONENT_RULES = ("용도", "지원 변형", "크기와 구성", "시각 상태", "상태별 스타일", "콘텐츠와 반응형", "접근성 표시")
+NOTATION, EXCEPTIONS = "공통 표기", "디자인 예외"
 
 
 def flat_tokens(mapping, prefix=""):
@@ -66,12 +71,16 @@ def resolve(tokens):
     return values
 
 
+def plain(node):
+    return "".join(child.content for child in node.walk() if child.type in ("text", "code_inline"))
+
+
 def links(row, key):
     cell = row.cells.get(key)
     if cell:
         for node in cell.children:
             if node.type == "link":
-                label = "".join(child.content for child in node.walk() if child.type in ("text", "code_inline"))
+                label = plain(node)
                 if not label.strip():
                     raise ValueError(f"DESIGN.md:{row.line}: 링크에 표시할 이름이 필요합니다.")
                 yield label, node.attrGet("href")
@@ -103,7 +112,7 @@ def design_styles(sources, design, metadata):
         return json.loads(content) if path.suffix.lower() == ".json" else yaml.safe_load(content)
 
     text = sources.read(design)
-    front = re.match(r"---\n(.*?)\n---(?:\n|$)", text, re.S)
+    front = FRONT_MATTER.match(text)
     header = yaml.safe_load(front[1]) if front else {}
     if not isinstance(header, dict):
         raise ValueError("DESIGN.md의 YAML 헤더를 확인하세요.")
@@ -195,9 +204,7 @@ def catalog(sources, design, folder, tables, metadata):
         if row.text("전환 조건") not in ("", "없음"):
             description += " · " + row.text("전환 조건")
         item = specimen(sources, folder, row, kind, description)
-        item["rules"] = {field: row.text(field) for field in
-                         ("적용 범위", "허용 배치", "기본 조합", "전환 조건", "피할 대안과 이유")
-                         if field in row.cells}
+        item["rules"] = {field: row.text(field) for field in SELECTION_RULES if field in row.cells}
         examples[item["links"][0]["url"]] = (kind, item["id"])
         related(item, row, "대표 화면·원본")
         sections[kind].append(item)
@@ -210,9 +217,7 @@ def catalog(sources, design, folder, tables, metadata):
                 raise ValueError(f"{row.source.name}: 상세 정의 ID 불일치: {declared} / {item['id']}")
             item["links"].append({"name": "상세 정의", "url": relative_url(folder, row.source)})
         check_states(item, component)
-        item["rules"] = {field: component[field].text("기준") for field in
-                         ("용도", "지원 변형", "크기와 구성", "시각 상태", "상태별 스타일", "콘텐츠와 반응형", "접근성 표시")
-                         if field in component}
+        item["rules"] = {field: component[field].text("기준") for field in COMPONENT_RULES if field in component}
         item["rules"]["필수 조합"] = ", ".join(sorted(item["pairs"]))
         if (usage := component.get("사용 토큰")) and usage.text("기준") != "없음":
             item["tokens"] = list(usage.ids("기준"))
@@ -230,6 +235,87 @@ def catalog(sources, design, folder, tables, metadata):
             raise ValueError(f"{kind} 장면 ID가 중복됩니다.")
     return {"name": name, "status": metadata["상태"].text("값"),
             "design": relative_url(folder, design), "themes": themes, "css": css, "sections": sections}
+
+
+def document_rules(sources, design, tables, metadata):
+    """Split the definition into notation and exception rules and the source the catalog does not compare."""
+    rules = {NOTATION: {}, EXCEPTIONS: {}}
+    rest = []
+
+    def add(group, name, value):
+        key, count = name, 1
+        while key in rules[group]:
+            count += 1
+            key = f"{name} ({count})"
+        rules[group][key] = value
+
+    def table(node, notation):
+        head, *bodies = node.children
+        keys = [cell.children[0].content.strip() for cell in head.children[0].children]
+        entries = [dict(zip(keys, (cell.children[0] for cell in row.children)))
+                   for body in bodies for row in body.children]
+        if "예외 기준" in keys or notation:
+            # Name a row by its first column; keep that cell too when only its link target can change.
+            group = EXCEPTIONS if "예외 기준" in keys else NOTATION
+            for cells in entries:
+                first = cells[keys[0]]
+                linked = any(child.type == "link" for child in first.children)
+                value = "\n".join(f"{key}: {cell.content.strip()}" for key, cell in cells.items()
+                                  if key != keys[0] or linked)
+                add(group, plain(first).strip(), value)
+            return
+        columns, fields = set(), set()
+        if "선택 ID" in keys:
+            columns = {"이름", "시각 예시", *SELECTION_RULES}
+        elif {"항목", "기준"} <= set(keys):
+            items = {cells["항목"].content.strip() for cells in entries}
+            if items & {"용도", "시각 예시", "필수 조합"}:
+                fields = {"시각 예시", "필수 조합", "사용 토큰", *COMPONENT_RULES}
+        elif {"항목", "값"} <= set(keys):
+            fields = {"상태", "이전 채택 커밋"}
+        rest.append(" | ".join(keys))
+        for cells in entries:
+            if "항목" not in cells or cells["항목"].content.strip() not in fields:
+                rest.append(" | ".join(f"{key}: {cell.content.strip()}" for key, cell in cells.items()
+                                       if key not in columns))
+
+    def project(text):
+        lines = text.split("\n")
+        notation = None
+        for node in SyntaxTreeNode(MARKDOWN.parse(text)).children:
+            start, end = node.map
+            if node.type == "heading":
+                # Headings only group content; the content below them is compared.
+                level = int(node.tag[1:])
+                if notation is None or level <= notation:
+                    notation = level if plain(node.children[0]).strip() == NOTATION else None
+            elif node.type == "table":
+                table(node, notation is not None)
+            elif node.type == "bullet_list" and notation is not None:
+                for item in node.children:
+                    simple = [child.type for child in item.children] == ["paragraph"]
+                    name, colon, value = item.children[0].children[0].content.partition(":") if simple else ("",) * 3
+                    if colon and name.strip():
+                        add(NOTATION, name.strip(), value.strip())
+                    else:
+                        first, last = item.map
+                        rest.append("\n".join(line.strip() for line in lines[first:last] if line.strip()))
+            else:
+                rest.append("\n".join(line.strip() for line in lines[start:end] if line.strip()))
+
+    text = sources.read(design)
+    if front := FRONT_MATTER.match(text):
+        # Tokens are compared per theme. Only the rest of the header is compared as source.
+        inline = metadata["토큰 원본"].text("값") == "이 문서의 YAML"
+        rest.append(json.dumps({key: value for key, value in yaml.safe_load(front[1]).items()
+                                if key == "version" or not (inline or key == "name")},
+                               ensure_ascii=False, default=str))
+        text = text[front.end():]
+    project(text)
+    for row in tables:
+        if "상세 정의" in row.cells and "컴포넌트" in row.cells:
+            project(sources.read(sources.source(design, one_link(row, "상세 정의")[1], {".md"})))
+    return {"rules": rules, "source": rest}
 
 
 def page_data(data, page):
@@ -257,7 +343,9 @@ def accepted_catalog(design, root, ref, pinned):
             raise ValueError("비교 기준이 DESIGN.md의 이전 채택 커밋과 다릅니다.")
         sources = Sources(root, partial(history.text_at, commit))
         folder = design.parent / "catalog"
-        data = catalog(sources, design, folder, *design_tables(sources, design))
+        tables, metadata = design_tables(sources, design)
+        data = catalog(sources, design, folder, tables, metadata)
+        document = document_rules(sources, design, tables, metadata)
         for page in PAGES:
             text = sources.read(folder / (page + ".html"))
             items = checked_page(page, text, page_data(data, page))
@@ -269,7 +357,7 @@ def accepted_catalog(design, root, ref, pinned):
     for items in data["sections"].values():
         for item in items:
             item["links"] = [link for link in item["links"] if "page" in link]
-    return commit.decode(), data
+    return commit.decode(), data, document
 
 
 def registered(root, index, entry):
@@ -364,10 +452,11 @@ def main(root, check=False, example=False, compare=None, mockups=False):
         outputs = {folder / (page + ".html"): render(template, data, page) for page in PAGES}
         if compare is not None:
             pinned = previous_design(tables) if draft else "없음"
-            commit, before = accepted_catalog(design, root, compare, pinned)
+            commit, before, document = accepted_catalog(design, root, compare, pinned)
             viewer = read_text(TEMPLATE.with_name("catalog_compare.html")).replace("__CATALOG_STYLES__", styles)
             outputs.update({review / "before" / (page + ".html"): render(template, before, page) for page in PAGES})
-            outputs[entry] = render_comparison(viewer, commit, before, data)
+            outputs[entry] = render_comparison(viewer, commit, before, data,
+                                               (document, document_rules(sources, design, tables, metadata)))
             print(f"design-compare: 기준 커밋 {commit}")
         if example:
             body = sources.fragment(design.with_name("orders.html"))

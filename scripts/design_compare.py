@@ -85,8 +85,20 @@ def comparison(before, after):
     return {'pages': pages, 'themes': choices, 'changes': changes, 'missingRules': missing_rules}
 
 
-def render_comparison(template, commit, before, after):
-    summary = comparison(before, after)
+def document_changes(before, after):
+    # Rules are compared from the definitions themselves, so older catalogs need no stored copy.
+    groups = []
+    for group, prev in before['rules'].items():
+        proposed = after['rules'][group]
+        rules = [{'name': name, 'before': prev.get(name), 'after': proposed.get(name)}
+                 for name in prev | proposed if prev.get(name) != proposed.get(name)]
+        if rules:
+            groups.append({'name': group, 'rules': rules})
+    return {'documentRules': groups, 'reviewSource': before['source'] != after['source']}
+
+
+def render_comparison(template, commit, before, after, documents):
+    summary = comparison(before, after) | document_changes(*documents)
     summary['commit'] = commit
     summary['status'] = after['status']
     return template.replace('__COMPARE_DATA__', script_data(summary))

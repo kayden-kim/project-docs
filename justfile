@@ -24,6 +24,10 @@ design-catalog:
 design-catalog-example:
     @uv run --script scripts/design_catalog.py --example
 
+# 템플릿의 예시와 Git 비교 화면을 실제 브라우저에서 검사
+design-catalog-browser:
+    @uv run --script scripts/test_catalog_browser.py
+
 # 디자인 선택, 시안 채택 범위와 시각 카탈로그 대조
 design-check: docs-check _design-docs _design-catalog
 

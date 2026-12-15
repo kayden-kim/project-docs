@@ -68,7 +68,7 @@ class PageText(HTMLParser):
             self.visible.append(data)
 
 
-class CatalogTests(unittest.TestCase):
+class CatalogProject(unittest.TestCase):
     def setUp(self):
         tmp = ROOT / ".work/tmp"
         tmp.mkdir(parents=True, exist_ok=True)
@@ -110,6 +110,70 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(result, int(error is not None), output.getvalue())
         if error:
             self.assertIn(error, output.getvalue())
+
+
+class CatalogTests(CatalogProject):
+    def compare_draft(self, text, base):
+        self.design.write_text(text.replace("| 상태 | Accepted |", f"| 상태 | Draft |\n| 이전 채택 커밋 | {base} |"),
+                               encoding="utf-8")
+        self.run_catalog(compare=base)
+        page = (self.review / "compare.html").read_text(encoding="utf-8")
+        return json.JSONDecoder().raw_decode(page.split("const data = ", 1)[1])[0]
+
+    def test_notation_and_exceptions_come_from_definitions_and_other_source_edits_are_flagged(self):
+        exception = ("\n### 예외\n\n| ID | 대상 스펙 | 화면 ID | 대상과 범위 | 예외 기준 | 이유·채택 근거 | 재검토 조건 |\n"
+                     "| --- | --- | --- | --- | --- | --- | --- |\n"
+                     "| DESIGN-EX-001 | [주문](../specs/orders.md) | SCR-001 | 요약 표 | 넓은 표 | 결정 D-1 | 표 개편 시 |\n")
+        self.design.write_text(self.accepted, encoding="utf-8")
+        self.run_catalog()
+        base = self.snapshot()
+
+        def summary(text):
+            payload = self.compare_draft(text, base)
+            self.assertEqual(payload["changes"], [])
+            return payload["documentRules"], payload["reviewSource"]
+
+        self.assertEqual(summary(self.accepted), ([], False))
+        notation = (self.accepted.replace("`128400` → `128,400원`", "`128400` → `128,400 원`")
+                    .replace("| 주문번호 |", "| 주문 번호 |")
+                    .replace("- 표시 시간대: `Asia/Seoul`. 상단 바에 ‘한국 시간 기준’을 표시한다.\n", ""))
+        groups, review = summary(notation)
+        self.assertFalse(review)
+        self.assertEqual([group["name"] for group in groups], ["공통 표기"])
+        rules = {rule["name"]: rule for rule in groups[0]["rules"]}
+        self.assertEqual({name: (rule["before"] is None, rule["after"] is None) for name, rule in rules.items()},
+                         {"표시 시간대": (False, True), "금액 (주문 목록)": (False, False),
+                          "주문번호": (False, True), "주문 번호": (True, False)})
+        self.assertEqual(rules["표시 시간대"]["before"], "`Asia/Seoul`. 상단 바에 ‘한국 시간 기준’을 표시한다.")
+        self.assertEqual(rules["금액 (주문 목록)"]["after"],
+                         "기본 표기와 전환 조건: 세 자리마다 `,`를 넣고 `원`을 붙인다.\n"
+                         "입력 → 화면 표시 예시: `128400` → `128,400 원`")
+        # The base predates the exception table: adding the section is an exception change only.
+        groups, review = summary(self.accepted + exception)
+        self.assertFalse(review)
+        self.assertEqual([(g["name"], [(r["name"], r["before"]) for r in g["rules"]]) for g in groups],
+                         [("디자인 예외", [("DESIGN-EX-001", None)])])
+        self.assertIn("대상 스펙: [주문](../specs/orders.md)", groups[0]["rules"][0]["after"])
+
+        self.design.write_text(self.accepted + exception, encoding="utf-8")
+        base = self.snapshot()
+        moved = exception.replace("orders.md", "returns.md")
+        groups, review = summary(self.accepted + moved)
+        self.assertFalse(review)
+        [rule] = groups[0]["rules"]
+        self.assertIn("orders.md", rule["before"])
+        self.assertIn("returns.md", rule["after"])
+        self.assertEqual(summary(self.accepted + exception), ([], False))
+        usage = self.accepted.replace("[목록 검색에서 보기](PAT-001.html), [주문 목록에서 보기](LAY-001.html)",
+                                      "[주문 목록에서 보기](LAY-001.html)")
+        motion = ("\n### 모션\n\n| 대상 | 목적 | 토큰·사용 조건 | 움직임 감소 설정에서의 표현 |\n| --- | --- | --- | --- |\n"
+                  "| Button | 눌림 확인 | 짧은 전환 | 사용하지 않음 |\n")
+        for text in (usage + exception, self.accepted + exception + motion):
+            self.assertEqual(summary(text), ([], True))
+        detail = self.folder / "components/Input.md"
+        definition = detail.read_text(encoding="utf-8")
+        detail.write_text(definition.replace("[목록 검색에서 보기](../PAT-001.html), ", ""), encoding="utf-8")
+        self.assertEqual(summary(self.accepted + exception), ([], True))
 
     def test_draft_without_product_code_or_patterns_keeps_examples_inside_the_viewer(self):
         self.design.write_text(MINIMAL.replace("| 상태 | Draft |", f"| 상태 | Draft |\n| 시각 카탈로그 | {ENTRY} |"),

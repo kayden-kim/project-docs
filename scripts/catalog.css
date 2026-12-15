@@ -57,16 +57,17 @@ a:hover { text-decoration-color: currentColor; }
   border-radius: 0.125rem; background: currentColor;
   box-shadow: 0.72rem 0 currentColor, 0 0.72rem currentColor, 0.72rem 0.72rem var(--ring);
 }
-select, button, .controls > a, .pane-heading a {
+select, input[type="number"], button, .controls > a, .pane-heading a {
   min-height: 2.25rem; border: 1px solid var(--control-line); border-radius: var(--control-radius);
   color: var(--ink); background: var(--paper); box-shadow: var(--shadow);
   font: 500 0.875rem/1.4 system-ui, 'Malgun Gothic', sans-serif; cursor: pointer;
 }
-select { min-width: 0; padding: 0.375rem 0.625rem; }
+select, input[type="number"] { min-width: 0; padding: 0.375rem 0.625rem; }
+input[type="number"] { cursor: text; font-variant-numeric: tabular-nums; }
 button, .controls > a, .pane-heading a:not([hidden]) { display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; padding: 0.375rem 0.875rem; text-decoration: none; }
 select:enabled:hover, button:enabled:hover, .controls > a:hover, .pane-heading a:hover { background: var(--selected); }
 select:disabled, button:disabled { cursor: not-allowed; opacity: 0.55; }
-:is(select, button, .controls > a, .pane-heading a):focus-visible {
+:is(select, input[type="number"], button, .controls > a, .pane-heading a):focus-visible {
   border-color: var(--ring); outline: 3px solid color-mix(in srgb, var(--ring) 40%, transparent); outline-offset: 0;
 }
 @media (forced-colors: active) { :focus-visible { outline: 2px solid Highlight !important; } }

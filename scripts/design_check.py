@@ -60,10 +60,11 @@ def design_rules(root, path, error):
     return status, choices, exceptions
 
 
-def check_spec(root, path, choices, exceptions, error):
-    scenes, selected, used_exceptions = set(), {}, set()
+def read_spec(root, path, error, text=None):
+    """Collect the linked mockup, screen states and per-screen selections of a spec file or revision."""
+    scenes, selected = set(), {}
     mockup = None
-    for row in rows(path):
+    for row in rows(path, text=text):
         if row.text("항목") == "HTML 시안" and row.text("값") != "없음":
             if mockup:
                 error(path, row.line, "한 스펙에는 시안 하나만 연결합니다.")
@@ -83,7 +84,12 @@ def check_spec(root, path, choices, exceptions, error):
             if screen in selected:
                 error(path, row.line, f"디자인 선택 중복: {screen}")
             selected[screen] = row
+    return mockup, scenes, selected
 
+
+def check_spec(root, path, choices, exceptions, error):
+    mockup, scenes, selected = read_spec(root, path, error)
+    used_exceptions = set()
     screens = {screen for screen, _ in scenes}
     if mockup:
         if not scenes:
@@ -115,11 +121,28 @@ def check_spec(root, path, choices, exceptions, error):
     return mockup, scenes, used_exceptions
 
 
+VOID = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input",
+                  "link", "meta", "param", "source", "track", "wbr"})
+DOCUMENT = frozenset({"html", "head", "body"})  # Their content (e.g. the scene contents list) is not a shell.
+PRESENTATION = frozenset({"style", "script"})  # Shared CSS and generated theme tokens.
+# design_sources adds these rules once a mockup has a contents list or theme switcher; they style no scene.
+TOOLS_CSS = re.compile(r"\.mockup-tools\b[^{}]*\{[^{}]*\}")
+
+
 @dataclass
 class Scene:
     line: int
     anchor: str
     digest: bytes | None = None
+    shell: bytes | None = None  # Start tags and outside-scene content of enclosing elements.
+
+
+@dataclass(eq=False)
+class Element:
+    tag: str
+    start: str
+    scene: bool
+    shell: object = None
 
 
 class Scenes(HTMLParser):
@@ -130,17 +153,65 @@ class Scenes(HTMLParser):
         self.ids = set()
         self.anchors = {}
         self.frames = {}
+        self.style = None
         self._open = {}
         self._source = None
 
     def snapshot(self, text):
-        # Only the checker needs source spans. The generator just collects anchors.
+        # Only the checker needs source spans and context. The generator just collects anchors.
         self._source = text
         self._lines = [0]
         self._lines.extend(m.end() for m in re.finditer("\n", text))
+        self._stack, self._scenes, self._style = [], [], sha256()
         self.feed(text)
         self.close()
+        for scene, ancestors in self._scenes:
+            scene.shell = sha256(b"\0".join(element.start.encode() + (element.shell.digest() if element.shell else b"")
+                                            for element in ancestors)).digest()
+        self.style = self._style.digest()
         return self.frames
+
+    def _shell(self, token):
+        """Add a token to each enclosing element up to the innermost scene, so sibling scenes stay out."""
+        for element in reversed(self._stack):
+            if element.shell:
+                element.shell.update(token.encode() + b"\0")
+            if element.scene:
+                break
+
+    def _enter(self, tag, scene):
+        ancestors = list(self._stack)
+        start = self.get_starttag_text()
+        if tag == "link":
+            self._style.update(start.encode() + b"\0")
+        if not scene:
+            self._shell(start)
+        if tag not in VOID:
+            self._stack.append(Element(tag, start, scene, None if tag in DOCUMENT else sha256()))
+        return ancestors
+
+    def _leave(self, tag):
+        if tag in VOID:
+            return
+        for depth in range(len(self._stack) - 1, -1, -1):
+            if self._stack[depth].tag == tag:
+                scene = self._stack[depth].scene
+                del self._stack[depth:]
+                if scene:
+                    return
+                break
+        self._shell(f"</{tag}>")
+
+    def handle_data(self, data):
+        if self._source is None:
+            return
+        if self._stack and self._stack[-1].tag in PRESENTATION:
+            tag = self._stack[-1].tag
+            if tag == "style":
+                data = " ".join(TOOLS_CSS.sub("", data).split())
+            self._style.update(tag.encode() + b"\0" + data.encode() + b"\0")
+        elif text := " ".join(data.split()):
+            self._shell(text)
 
     def _position(self):
         line, column = self.getpos()
@@ -149,6 +220,7 @@ class Scenes(HTMLParser):
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
         line = self.getpos()[0]
+        ancestors = self._enter(tag, "data-screen" in values) if self._source is not None else None
         anchor = values.get("id")
         if anchor:
             if anchor in self.ids:
@@ -164,8 +236,8 @@ class Scenes(HTMLParser):
             self.error(self.path, line, f"시안 장면 중복: {frame} (첫 위치 {self.frames[frame].line}행)")
         scene = self.frames[frame] = Scene(line, anchor)
         if self._source is not None:
-            if tag in {"area", "base", "br", "col", "embed", "hr", "img", "input",
-                       "link", "meta", "param", "source", "track", "wbr"}:
+            self._scenes.append((scene, ancestors))
+            if tag in VOID:
                 scene.digest = sha256(self.get_starttag_text().encode()).digest()
             else:
                 self._open.setdefault(tag, []).append((scene, self._position()))
@@ -175,6 +247,8 @@ class Scenes(HTMLParser):
             self.anchors[anchor] = frame
 
     def handle_endtag(self, tag):
+        if self._source is not None:
+            self._leave(tag)
         if tag not in self._open:
             return
         entry = self._open[tag].pop()
@@ -199,7 +273,43 @@ def check_html(path, expected, error):
             error(path, scene.line, f"스펙과 다른 시안 화면·상태: {frame[:2]}")
     for scene in expected - {frame[:2] for frame in parser.frames}:
         error(path, 1, f"시안에 빠진 화면·상태: {scene}")
-    return parser.frames, parser.anchors
+    return parser
+
+
+def adopted_scenes(root, mockup, spec, commit, current, history, error, notice):
+    """Return the spec states a kept mockup was adopted with; later spec edits wait for the new design."""
+    short = commit.decode()[:12]
+    problems = []
+    try:
+        text = history.text_at(commit, spec)
+    except ValueError as exc:
+        problems.append(str(exc))
+    else:
+        linked, before, _ = read_spec(root, spec, lambda _, line, message: problems.append(f"{line}행 {message}"), text)
+        if linked != mockup:
+            problems.append(f"HTML 시안이 {mockup.relative_to(root).as_posix()}가 아닙니다.")
+        elif not before:
+            problems.append("화면 상태 표가 없습니다.")
+    if problems:
+        error(spec, 1, f"이전 채택 커밋 {short}의 스펙으로 기존 시안을 대조할 수 없습니다: {problems[0]}")
+        return current
+    added, removed = sorted(current - before), sorted(before - current)
+    renamed = []
+    for screen in sorted({name for name, _ in added} & {name for name, _ in removed}):
+        new = [scene for scene in added if scene[0] == screen]
+        old = [scene for scene in removed if scene[0] == screen]
+        if len(new) == len(old) == 1:
+            renamed.append(f"{screen} / {old[0][1]} → {new[0][1]}")
+            added.remove(new[0])
+            removed.remove(old[0])
+    parts = [f"{label} {', '.join(items)}" for label, items in (
+        ("추가", [" / ".join(scene) for scene in added]), ("삭제", [" / ".join(scene) for scene in removed]),
+        ("이름 변경(추정)", renamed)) if items]
+    if parts:
+        notice(mockup, 1, f"채택 후 시안 갱신 필요: {spec.relative_to(root).as_posix()}의 화면 상태가 "
+               f"이전 채택 커밋 {short}와 다릅니다({'; '.join(parts)}). DESIGN.md 채택 전에는 기존 시안을 "
+               "당시 스펙 상태로 대조하며, 바뀐 상태는 구현이나 새 시안 승인의 근거가 아닙니다.")
+    return before
 
 
 def check_shortcuts(root, row, target, anchors, matched, error):
@@ -367,10 +477,10 @@ class History:
             frames = parser.snapshot(text)
         except UnicodeError:
             return "manual", f"커밋 {short}의 {path}를 UTF-8로 읽을 수 없습니다"
-        return "frames", (frames, f"커밋 {short}의 장면 식별 불가: {problems[0]}" if problems else None)
+        return "frames", (frames, parser.style, f"커밋 {short}의 장면 식별 불가: {problems[0]}" if problems else None)
 
 
-def check_scope_history(root, row, target, scope, matched, frames, history, error, notice):
+def check_scope_history(root, row, target, scope, matched, parser, history, error, notice):
     """Reject scenes approved now that the recorded version did not have, or require manual evidence."""
     path = target.relative_to(root).as_posix()
     urls = row.urls("시안 버전")
@@ -383,7 +493,8 @@ def check_scope_history(root, row, target, scope, matched, frames, history, erro
         error(row.source, row.line, value)
         return
     if status == "frames":
-        recorded, problem = value
+        recorded, style, problem = value
+        frames = parser.frames
         if grown := sorted(matched - recorded.keys()):
             error(row.source, row.line, f"채택 당시 시안({version})에 없던 장면을 채택 범위에 넣었습니다: "
                   + ", ".join(" / ".join(part or "-" for part in frame) for frame in grown))
@@ -397,6 +508,13 @@ def check_scope_history(root, row, target, scope, matched, frames, history, erro
                 notice(target, current.line, f"장면 검토 필요: {label} #{current.anchor}의 끝을 확인할 수 없습니다.")
             elif before.digest != current.digest:
                 notice(target, current.line, f"장면 검토 필요: {label} #{current.anchor}의 HTML이 채택 당시와 다릅니다.")
+            if before.anchor == current.anchor and before.shell != current.shell:
+                notice(target, current.line, f"장면 검토 필요: {label} #{current.anchor}를 감싼 상위 배치·셸"
+                       "(장면 밖 상위 요소)이 채택 당시와 다릅니다.")
+        if parser.style is not None and style != parser.style:
+            scenes = ", ".join(sorted(f"#{frames[key].anchor}" for key in matched))
+            notice(target, 1, f"장면 검토 필요: {path} ({version}) 공통 스타일·토큰(<style>·<script>)이 "
+                   f"채택 당시와 다릅니다: {scenes}")
         if not problem:
             return
         value = problem
@@ -436,25 +554,35 @@ def approval(row):
                                            "채택 근거", "결정일", "시안 버전"))
 
 
-def check_index(root, design, status, owners, mockups, history, error, notice):
+def previous_commit(design, status, history):
+    """Return the adopted commit a Draft DESIGN.md changes, or None for a first draft or an adopted design."""
+    if status != "Draft" or (base := previous_design(rows(design))) == "없음":
+        return None
+    if not re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", base):
+        raise ValueError("이전 채택 커밋에는 전체 커밋 해시가 필요합니다.")
+    commit = history.design_commit(base)
+    if commit.decode() != base.lower():
+        raise ValueError("이전 채택 커밋과 Git에서 찾은 커밋이 다릅니다.")
+    return commit
+
+
+def check_index(root, design, status, base, owners, mockups, history, error, notice):
     index = design.parent / "README.md"
     registered = set()
     covered = {path: set() for path in mockups}
     previous = set()
-    if status == "Draft" and (base := previous_design(rows(design))) != "없음":
+    if base:
         try:
-            if not re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", base):
-                raise ValueError("이전 채택 커밋에는 전체 커밋 해시가 필요합니다.")
-            commit = history.design_commit(base)
-            if commit.decode() != base.lower():
-                raise ValueError("이전 채택 커밋과 Git에서 찾은 커밋이 다릅니다.")
-            previous = {approval(r) for r in rows(index, text=history.text_at(commit, index))
+            previous = {approval(r) for r in rows(index, text=history.text_at(base, index))
                         if r.text("상태") == "Accepted"}
-            for path in mockups:
-                if history.text_at(commit, path) != path.read_text(encoding="utf-8-sig"):
-                    error(path, 1, "기존 시안은 공통 디자인 채택 후에 갱신하세요.")
         except ValueError as exc:
             error(design, 1, str(exc))
+        for path in mockups:
+            try:
+                if history.text_at(base, path) != path.read_text(encoding="utf-8-sig"):
+                    error(path, 1, "기존 시안은 공통 디자인 채택 후에 갱신하세요.")
+            except (OSError, ValueError) as exc:
+                error(path, 1, str(exc))
     for row in rows(index):
         if "문서" not in row.cells:
             continue
@@ -479,20 +607,20 @@ def check_index(root, design, status, owners, mockups, history, error, notice):
             if row.link(root, "대상 화면 스펙") != owners.get(target):
                 error(index, row.line, "시안을 연결한 스펙과 대상 화면 스펙이 다릅니다.")
             size = scope.index("전체") if "전체" in scope else len(scope)
-            frames, anchors = mockups[target]
-            matched = {frame for frame in frames if frame[:size] == scope[:size]}
+            parser = mockups[target]
+            matched = {frame for frame in parser.frames if frame[:size] == scope[:size]}
             if not all(scope) or any(x != "전체" for x in scope[size:]) or not matched:
                 error(index, row.line, f"시안에 없는 범위 또는 잘못된 '전체' 범위: {scope}")
             elif covered[target] & matched:
                 error(index, row.line, f"시안 채택 범위 중복: {scope}")
             else:
-                check_shortcuts(root, row, target, anchors, matched, error)
+                check_shortcuts(root, row, target, parser.anchors, matched, error)
                 if versioned:
-                    check_scope_history(root, row, target, scope, matched, frames, history, error, notice)
+                    check_scope_history(root, row, target, scope, matched, parser, history, error, notice)
             covered[target].update(matched)
         registered.add(target)
-    for path, (frames, _) in mockups.items():
-        missing = {frame[:2] for frame in frames}
+    for path, parser in mockups.items():
+        missing = {frame[:2] for frame in parser.frames}
         missing.difference_update(frame[:2] for frame in covered[path])
         for screen, state in missing:
             error(index, 1, f"목록에 없는 시안 장면: {path.relative_to(design.parent).as_posix()} {screen} / {state}")
@@ -528,18 +656,27 @@ def main(root):
             error(design, line, f"예외 대상 스펙·화면이 없습니다: {key}")
         elif spec in owners.values() and key not in used_exceptions:
             error(design, line, f"대상 화면의 디자인 선택에 예외가 없습니다: {key}")
-    frames = {}
-    for path in mockups:
-        if path not in owners:
-            error(path, 1, "시안을 연결한 스펙 헤더가 없습니다.")
-        else:
-            frames[path] = check_html(path, scenes[owners[path]], error)
-    if design in markdown or mockups:
-        history = History(root)
+    history = History(root)
+    try:
+        base = None
         try:
-            check_index(root, design, status, owners, frames, history, error, notice)
-        finally:
-            history.close()
+            base = previous_commit(design, status, history)
+        except ValueError as exc:
+            error(design, 1, str(exc))
+        parsed = {}
+        for path in mockups:
+            if path not in owners:
+                error(path, 1, "시안을 연결한 스펙 헤더가 없습니다.")
+                continue
+            expected = scenes[owners[path]]
+            if base:
+                # A Draft keeps mockups as adopted, so they still show the spec states of that commit.
+                expected = adopted_scenes(root, path, owners[path], base, expected, history, error, notice)
+            parsed[path] = check_html(path, expected, error)
+        if design in markdown or mockups:
+            check_index(root, design, status, base, owners, parsed, history, error, notice)
+    finally:
+        history.close()
     for path, line, message in sorted(notices):
         print(f"{path}:{line}: {message}")
     for path, line, message in sorted(errors):

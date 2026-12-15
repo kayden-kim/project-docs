@@ -17,6 +17,7 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
 import design_check
+import design_sources
 import docs_check
 
 
@@ -67,6 +68,11 @@ PARTIAL = f"""| [주문](mockups/shop/orders.html) | 주문 목록: {READY} | Ac
 # COMMIT becomes the abbreviated hash of this test's recorded snapshot (`self.full`).
 FULL = f"| [주문](mockups/shop/orders.html) | 주문 목록: {READY} · {ERROR} | Accepted | [주문](../specs/shop/orders.md) | 전체 | 전체 | 전체 | DEC-4 | 2026-03-01 | COMMIT |\n"
 MOCKUP = "docs/design/mockups/shop/orders.html"
+SPEC_PATH = "docs/specs/shop/orders.md"
+SECOND_SCREEN = SPEC.replace(
+    "| [목록 검색](../../design/DESIGN.md) |\n",
+    "| [목록 검색](../../design/DESIGN.md) |\n| SCR-002 | LAY-001 | 없음 | 없음 | [목록](../../design/DESIGN.md) |\n"
+) + "| SCR-002 | 정상 | 조회 성공 |\n"
 
 
 def with_evidence(table, *values):
@@ -139,7 +145,8 @@ class DesignChecks(unittest.TestCase):
         self.check()
 
     def test_draft_can_keep_but_not_extend_or_modify_a_previous_approval(self):
-        base = self.snapshot({"docs/design/DESIGN.md": DESIGN, "docs/design/README.md": INDEX + PARTIAL, MOCKUP: HTML})
+        base = self.snapshot({"docs/design/DESIGN.md": DESIGN, "docs/design/README.md": INDEX + PARTIAL, MOCKUP: HTML,
+                              SPEC_PATH: SPEC})
         draft = DESIGN.replace("| 상태 | Accepted |", "| 상태 | Draft |")
         index = INDEX.replace("Accepted", "Draft").replace("DEC-1", "없음")
         self.put("docs/design/DESIGN.md", draft)
@@ -153,6 +160,106 @@ class DesignChecks(unittest.TestCase):
         self.put("docs/design/README.md", index + PARTIAL)
         self.put(MOCKUP, HTML.replace("조회 실패", "다시 시도"))
         self.check("기존 시안은 공통 디자인 채택 후에 갱신")
+
+    def draft_on(self, files):
+        """Record an adopted commit holding `files` and switch DESIGN.md and its index row to a Draft of it."""
+        base = self.snapshot({"docs/design/DESIGN.md": DESIGN, "docs/design/README.md": INDEX + PARTIAL, MOCKUP: HTML,
+                              **files})
+        self.put("docs/design/DESIGN.md", DESIGN.replace("| 상태 | Accepted |",
+                                                         f"| 상태 | Draft |\n| 이전 채택 커밋 | {base} |"))
+        self.put("docs/design/README.md", INDEX.replace("Accepted", "Draft").replace("DEC-1", "없음") + PARTIAL)
+        return base
+
+    def test_draft_checks_kept_mockup_against_the_adopted_spec_and_reports_spec_changes(self):
+        base = self.draft_on({SPEC_PATH: SPEC})
+        self.put(SPEC_PATH, SECOND_SCREEN.replace("| SCR-001 | 오류 |", "| SCR-001 | 실패 |"))
+        output = self.check()
+        self.assertIn(f"{MOCKUP}:1: 채택 후 시안 갱신 필요: {SPEC_PATH}의 화면 상태가 이전 채택 커밋 {base[:12]}와 다릅니다"
+                      "(추가 SCR-002 / 정상; 이름 변경(추정) SCR-001 / 오류 → 실패)", output)
+        self.assertIn("구현이나 새 시안 승인의 근거가 아닙니다", output)
+        self.assertIn("수동 확인 1개, 오류 0개", output)
+
+        # Other errors of the current spec still count while the mockup waits for the new design.
+        self.put(SPEC_PATH, SPEC.replace("| SCR-001 | 오류 | 조회 실패 |\n", "") + "| SCR-003 | 정상 | 조회 성공 |\n")
+        output = self.check("디자인 선택이 없습니다: SCR-003")
+        self.assertIn("(추가 SCR-003 / 정상; 삭제 SCR-001 / 오류)", output)
+
+        # A changed mockup is still rejected, and the adopted design checks the current spec again.
+        self.put(SPEC_PATH, SECOND_SCREEN)
+        self.put(MOCKUP, HTML + '<section id="other" data-screen="SCR-002" data-state="정상"></section>')
+        self.check("기존 시안은 공통 디자인 채택 후에 갱신", "스펙과 다른 시안 화면·상태: ('SCR-002', '정상')")
+        self.put(MOCKUP, HTML)
+        self.put("docs/design/DESIGN.md", DESIGN)
+        self.put("docs/design/README.md", INDEX + PARTIAL)
+        self.check("시안에 빠진 화면·상태: ('SCR-002', '정상')")
+
+    def test_draft_without_the_adopted_spec_fails_closed(self):
+        for name, files in [("missing", {}),
+                            ("unlinked", {SPEC_PATH: SPEC.replace("[주문](../../design/mockups/shop/orders.html)", "없음")}),
+                            ("no states", {SPEC_PATH: SPEC.split("\n| 화면 ID | 상태 |")[0]})]:
+            with self.subTest(name):
+                self.draft_on(files)
+                self.check(f"{SPEC_PATH}:1: 이전 채택 커밋", "스펙으로 기존 시안을 대조할 수 없습니다")
+
+    def test_shared_style_tokens_and_shell_changes_flag_only_affected_scenes(self):
+        ready, error = HTML.splitlines()
+        value = '<input id="value" data-screen="SCR-001" data-state="정상" data-region="본문" value="1">'
+        shell = f'<main class="list"><aside>메뉴</aside>\n{ready}\n{value}</main>'
+        themes = [{"name": "기본", "tokens": {"colors.primary": "#145657"}},
+                  {"name": "다크", "tokens": {"colors.primary": "#7fd1d2"}}]
+        css = ":root { color: var(--colors-primary); }"
+
+        def build(body=f"{shell}\n{error}", themes=themes, css=css):
+            return design_sources.mockup_html(body, themes, css, "주문")
+
+        adopted = build()
+        self.put(MOCKUP, adopted)
+        self.put("docs/design/README.md", INDEX + FULL.replace("COMMIT", self.snapshot({MOCKUP: adopted})))
+        self.assertIn("수동 확인 0개, 오류 0개", self.check())
+        style = "공통 스타일·토큰(<style>·<script>)이 채택 당시와 다릅니다: #error, #ready, #value"
+        cases = [
+            ("theme token", build(themes=[themes[0], {"name": "다크", "tokens": {"colors.primary": "#ffffff"}}]),
+             [style], []),
+            ("shared css", build(css=css + "\nmain { gap: 1rem; }"), [style], []),
+            ("layout class", build(f"{shell.replace('list', 'grid')}\n{error}"),
+             ["#ready를 감싼 상위 배치·셸", "#value를 감싼 상위 배치·셸"], ["#error"]),
+            ("shell content", build(f"{shell.replace('메뉴', '전체 메뉴')}\n{error}"),
+             ["#ready를 감싼 상위 배치·셸", "#value를 감싼 상위 배치·셸"], ["#error"]),
+            ("sibling scene", build(shell.replace('value="1"', 'value="2"') + f"\n{error}"),
+             ["#value의 HTML이 채택 당시와 다릅니다"], ["상위 배치", "#ready", "#error"]),
+            ("contents order and theme name", build(f"{error}\n{shell}", [themes[0], {**themes[1], "name": "어두운"}]),
+             [], ["장면 검토 필요"]),
+        ]
+        for name, html, present, absent in cases:
+            with self.subTest(name):
+                self.put(MOCKUP, html)
+                output = self.check()
+                self.assertIn(f"수동 확인 {len(present)}개, 오류 0개", output)
+                for text in present:
+                    self.assertIn(text, output)
+                for text in absent:
+                    self.assertNotIn(text, output)
+
+        # A region approval names only its own scene for shared style changes.
+        self.tag("orders-v2", self.snapshot({MOCKUP: adopted}))
+        self.put("docs/design/README.md", INDEX + PARTIAL)
+        self.put(MOCKUP, cases[1][1])
+        output = self.check()
+        self.assertIn("공통 스타일·토큰(<style>·<script>)이 채택 당시와 다릅니다: #ready\n", output)
+        self.assertIn("수동 확인 1개, 오류 0개", output)
+
+        # A second state makes the generator add its contents-list CSS; that alone is not a shared style change.
+        alone = build(ready, themes[:1])
+        self.assertNotIn("mockup-tools", alone)
+        self.put(SPEC_PATH, SPEC.replace("| SCR-001 | 오류 | 조회 실패 |\n", ""))
+        self.put("docs/design/README.md", INDEX + PARTIAL.splitlines(keepends=True)[0])
+        self.put(MOCKUP, alone)
+        self.tag("orders-v2", self.snapshot({MOCKUP: alone}))
+        self.assertIn("수동 확인 0개, 오류 0개", self.check())
+        self.put(SPEC_PATH, SPEC)
+        self.put("docs/design/README.md", INDEX + PARTIAL)
+        self.put(MOCKUP, build(f"{ready}\n{error}", themes[:1]))
+        self.assertIn("수동 확인 0개, 오류 0개", self.check())
 
     def test_pattern_layout_and_required_selection_rules(self):
         self.put("docs/specs/shop/orders.md", SPEC.replace("LAY-001", "LAY-002"))
@@ -250,10 +357,7 @@ class DesignChecks(unittest.TestCase):
         self.assertIn("수동 확인 1개, 오류 0개", output)
 
     def test_recorded_snapshot_rejects_a_new_screen_under_full_scope(self):
-        self.put("docs/specs/shop/orders.md", SPEC.replace(
-            "| [목록 검색](../../design/DESIGN.md) |\n",
-            "| [목록 검색](../../design/DESIGN.md) |\n| SCR-002 | LAY-001 | 없음 | 없음 | [목록](../../design/DESIGN.md) |\n")
-            + "| SCR-002 | 정상 | 조회 성공 |\n")
+        self.put(SPEC_PATH, SECOND_SCREEN)
         self.put(MOCKUP, HTML + '<section id="other" data-screen="SCR-002" data-state="정상"></section>')
         self.put("docs/design/README.md", INDEX + self.full.replace(ERROR, f"{ERROR} · [반품](mockups/shop/orders.html#other)"))
         self.check(f"채택 당시 시안({self.commit[:7]})에 없던 장면을 채택 범위에 넣었습니다: SCR-002 / 정상 / -")
