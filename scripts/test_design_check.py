@@ -138,6 +138,22 @@ class DesignChecks(unittest.TestCase):
         self.put("docs/design/README.md", INDEX + self.full)
         self.check()
 
+    def test_draft_can_keep_but_not_extend_or_modify_a_previous_approval(self):
+        base = self.snapshot({"docs/design/DESIGN.md": DESIGN, "docs/design/README.md": INDEX + PARTIAL, MOCKUP: HTML})
+        draft = DESIGN.replace("| 상태 | Accepted |", "| 상태 | Draft |")
+        index = INDEX.replace("Accepted", "Draft").replace("DEC-1", "없음")
+        self.put("docs/design/DESIGN.md", draft)
+        self.put("docs/design/README.md", index + PARTIAL)
+        self.check("이전 채택 커밋의 시안 승인")
+        self.put("docs/design/DESIGN.md", draft.replace("| 상태 | Draft |",
+                 f"| 상태 | Draft |\n| 이전 채택 커밋 | {base} |"))
+        self.check()
+        self.put("docs/design/README.md", index + self.full)
+        self.check("이전 채택 커밋의 시안 승인")
+        self.put("docs/design/README.md", index + PARTIAL)
+        self.put(MOCKUP, HTML.replace("조회 실패", "다시 시도"))
+        self.check("기존 시안은 공통 디자인 채택 후에 갱신")
+
     def test_pattern_layout_and_required_selection_rules(self):
         self.put("docs/specs/shop/orders.md", SPEC.replace("LAY-001", "LAY-002"))
         self.put("docs/design/DESIGN.md", DESIGN.replace("좁으면 필터 접기", "없음"))

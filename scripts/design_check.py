@@ -226,7 +226,7 @@ GIT_STATUS = {"missing", "ambiguous", "unavailable"}
 
 
 class History:
-    """Read recorded mockup revisions from local Git objects with a fixed number of processes."""
+    """Read design and mockup revisions from local Git objects."""
 
     def __init__(self, root):
         self.root = root
@@ -235,7 +235,8 @@ class History:
 
     def git(self, *args):
         try:
-            done = subprocess.run(["git", *args], cwd=self.root, capture_output=True)
+            done = subprocess.run(["git", *args], cwd=self.root, capture_output=True,
+                                  env={**os.environ, "GIT_NO_LAZY_FETCH": "1"})
         except OSError:
             return None
         return done.stdout if done.returncode == 0 else None
@@ -322,6 +323,26 @@ class History:
             return "error", f"시안 버전 해시와 같은 이름의 Git 참조가 있습니다. 전체 커밋 해시를 쓰세요: {version}"
         return "manual", f"로컬 Git 기록에 커밋 {version}이 없습니다(얕은 복제일 수 있습니다)"
 
+    def text_at(self, commit, path):
+        if self.prefix is None:
+            raise ValueError("로컬 Git 기록을 읽을 수 없습니다.")
+        kind, _, content = self.object(commit + b":" + self.prefix + path.relative_to(self.root).as_posix().encode())
+        if kind != "blob":
+            raise ValueError(f"기준 커밋 {commit.decode()[:12]}에 {path.relative_to(self.root)} 파일이 없습니다.")
+        return content.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+
+    def design_commit(self, ref):
+        commit = self.git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}")
+        if not commit:
+            raise ValueError(f"로컬 Git에서 기준 커밋을 찾을 수 없습니다: {ref}")
+        commit = commit.strip()
+        design = self.root / "docs/design/DESIGN.md"
+        states = [r.text("값") for r in rows(design, text=self.text_at(commit, design))
+                  if "값" in r.cells and r.text("항목") == "상태"]
+        if states != ["Accepted"]:
+            raise ValueError(f"기준 커밋 {commit.decode()[:12]}의 DESIGN.md가 Accepted가 아닙니다.")
+        return commit
+
     def frames(self, version, path):
         """Return ("frames", scenes at the recorded revision) or a manual/error classification."""
         status, value = self.commit(version)
@@ -406,10 +427,34 @@ def check_mockup_decision(row, error):
     return True
 
 
+def previous_design(tables):
+    return next((r.text("값") for r in tables if r.text("항목") == "이전 채택 커밋"), "없음")
+
+
+def approval(row):
+    return tuple(row.text(key) for key in ("문서", "대상 화면 스펙", "화면 ID", "화면 상태", "영역",
+                                           "채택 근거", "결정일", "시안 버전"))
+
+
 def check_index(root, design, status, owners, mockups, history, error, notice):
     index = design.parent / "README.md"
     registered = set()
     covered = {path: set() for path in mockups}
+    previous = set()
+    if status == "Draft" and (base := previous_design(rows(design))) != "없음":
+        try:
+            if not re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", base):
+                raise ValueError("이전 채택 커밋에는 전체 커밋 해시가 필요합니다.")
+            commit = history.design_commit(base)
+            if commit.decode() != base.lower():
+                raise ValueError("이전 채택 커밋과 Git에서 찾은 커밋이 다릅니다.")
+            previous = {approval(r) for r in rows(index, text=history.text_at(commit, index))
+                        if r.text("상태") == "Accepted"}
+            for path in mockups:
+                if history.text_at(commit, path) != path.read_text(encoding="utf-8-sig"):
+                    error(path, 1, "기존 시안은 공통 디자인 채택 후에 갱신하세요.")
+        except ValueError as exc:
+            error(design, 1, str(exc))
     for row in rows(index):
         if "문서" not in row.cells:
             continue
@@ -421,8 +466,8 @@ def check_index(root, design, status, owners, mockups, history, error, notice):
             error(index, row.line, "시안과 디자인 상태는 Accepted 또는 Draft여야 합니다.")
         if decision == "Accepted":
             row.require(error, "채택 근거")
-            if status != "Accepted":
-                error(index, row.line, "DESIGN.md가 채택되지 않았습니다.")
+            if status != "Accepted" and approval(row) not in previous:
+                error(index, row.line, "공통 디자인 채택 전에는 이전 채택 커밋의 시안 승인만 유지할 수 있습니다.")
         scope = tuple(row.text(key) for key in ("화면 ID", "화면 상태", "영역"))
         if target == design:
             if target in registered or decision != status:

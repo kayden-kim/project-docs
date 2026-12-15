@@ -37,7 +37,7 @@
 | `.agents/skills/` | 대상 저장소에 복사하지 않는다. [스킬 설치](#스킬-설치)에 따라 사용자 디렉터리에 설치한다. |
 | `.gitignore`의 `/.work/` 항목 | [부수 파일 위치](AGENTS.md#부수-파일-위치)의 `.work/`가 Git에서 제외되도록 병합한다. |
 | 문서 검사(선택) | `scripts/docs_check.py`를 복사하고 루트 `justfile`의 `docs-check` 레시피를 병합한다. 기존 레시피와 셸 설정은 보존한다. |
-| 디자인 검사·시각 카탈로그(선택) | 문서 검사와 함께 `scripts/`의 `design_check.py`, `design_catalog.py`, `design_sources.py`, `design_compare.py`, `catalog.html`, `catalog_compare.html`을 같은 버전으로 복사한다. `justfile`의 `design-preview`, `design-compare`, `design-catalog`, `design-mockups`, `design-check`, `_design-docs`, `_design-catalog`를 병합한다. 기존 도구가 있으면 [디자인 검사](#디자인-검사)에 따라 연결한다. |
+| 디자인 검사·시각 카탈로그(선택) | 문서 검사와 함께 `scripts/`의 `design_check.py`, `design_catalog.py`, `design_sources.py`, `design_compare.py`, `catalog.css`, `catalog.html`, `catalog_compare.html`을 같은 버전으로 복사한다. `justfile`의 `design-compare`, `design-catalog`, `design-mockups`, `design-check`, `_design-docs`, `_design-catalog`를 병합한다. 기존 도구가 있으면 [디자인 검사](#디자인-검사)에 따라 연결한다. |
 
 이 README, `.git`, `.agents/`, `.claude` 링크와 원본의 로컬 설정은 복사하지 않는다. 제품 README에는 제품 설명과 실행 방법을 쓴다. 시작 양식을 일부 빼면 그 양식을 가리키는 지침과 링크도 고친다.
 
@@ -175,10 +175,16 @@ PR·MR은 선택 사항이다. 대상 저장소 루트 `AGENTS.md`의 [프로젝
 
 `just design-catalog-example`을 실행하고 `.work/evals/design-catalog/index.html`을 연다. [가상 주문 관리 제품](scripts/catalog-example/DESIGN.md)의 버튼과 입력란이 검색 패턴·목록 배치·같은 폴더의 `orders.html`에 어떻게 쓰이는지 비교할 수 있다. 프로젝트의 채택본은 아니다. `scripts/catalog-example/`과 예시 명령은 대상 프로젝트에 복사하지 않는다.
 
+컴포넌트·패턴·페이지 템플릿을 선택한 테마로 크게 보려면 **예시만 보기**를 누른다. 상단의 원본 경로는 편집할 HTML 조각의 위치다. 조각만 열면 공통 스타일과 하위 컴포넌트가 보이지 않는다.
+
+카탈로그와 비교 화면은 [shadcn/ui의 Neutral 테마](https://ui.shadcn.com/docs/theming)를 참고했다. 뷰어는 시스템의 밝은 모드·어두운 모드를 따르고, 테마 선택은 프로젝트의 토큰과 미리보기에만 적용된다. [뷰어 스타일](scripts/catalog.css)은 생성할 때 HTML에 포함하므로 별도 설치나 네트워크 연결이 필요 없다.
+
 1. [디자인 시스템 양식](docs/templates/DESIGN.template.md)을 복제해 프로젝트의 `docs/design/DESIGN.md`를 작성한다. [생성기 입력](docs/design/AGENTS.md#기본-생성기-입력)에 따라 토큰·스타일과 변형·상태별 예시 원본을 연결한다.
-2. `just design-preview`로 `.work/tmp/design-catalog/index.html`을 열어 볼 수 있다. 기존 디자인을 바꾸면 [제안본](docs/design/AGENTS.md#생성과-검토)에 바꿀 파일만 둔다. `just design-compare`를 실행하고 `.work/tmp/design-catalog/compare.html`에서 「시각 변경」과 「적용 규칙 변경」을 확인한다. 규칙을 선택하면 달라진 항목만 채택본과 제안본으로 나눠 보여 준다. 구형 카탈로그에 규칙이 없다면 채택 당시의 원본과 대조한다. 현재 제안으로 채택본을 다시 만들지 않는다.
-3. 디자인 결정 담당자가 채택한 뒤에만 정식 원본에 반영한다. 상태를 `Accepted`로 기록하고 `just design-catalog`를 실행한다. `docs/design/catalog/index.html`을 디자인 목록과 `DESIGN.md`에 연결한다. 예를 들어 `components.html#Button`으로 버튼 상태를 바로 비교할 수 있다.
+2. `Draft`부터 `just design-catalog`로 생성하고 `docs/design/catalog/index.html`을 디자인 목록과 `DESIGN.md`에 연결한다. 원본과 카탈로그를 Git에서 함께 관리한다. `components.html#Button`으로 버튼 상태를 바로 확인할 수 있다.
+3. 기존 기준을 바꾸면 [이전 채택 커밋을 기록](docs/design/AGENTS.md#생성과-검토)하고 원본을 직접 고친다. `just design-compare <기준>`으로 작업본을 대조한다. 예: 대상 브랜치가 채택본이면 `just design-compare origin/main`, 직접 반영 중 직전 커밋이 채택본이면 `just design-compare HEAD`. `.work/tmp/design-compare/compare.html`에서 기준 해시와 차이를 확인한다. 디자인 결정 담당자가 채택한 변경만 남기고 `Accepted`와 근거를 기록한 뒤 카탈로그를 다시 생성한다.
 4. F4에서는 [같은 표현 원본](docs/design/AGENTS.md#기본-생성기로-조합하기)을 쓰는 시안의 원본과 출력 경로를 스펙에 연결한 뒤 `just design-mockups`로 만든다. `just design-check`로 전체를 검사한다. [브라우저 검토](.agents/skills/frontend-workflow/references/frontend-workflow.md#화면별-html-시안-f4)는 변경 영향에 따라 범위를 정한다. F5에서는 실제 컴포넌트 미리보기와 사용 화면을 대조한다.
+
+이전 생성기를 갱신할 때는 `design-preview` 레시피를 제거하고 비교 명령에 기준 인수를 추가한다. `.work/tmp/design-proposal/`에 검토 중인 변경이 남았다면 당시 기준과 대조해 필요한 차이만 원래 경로에 반영한다. 새 생성기는 이 사본을 읽거나 지우지 않는다.
 
 기존 프로젝트는 컴포넌트 표에 「필수 조합」을 채우고 해당 예시에 `data-variant`와 `data-state`를 추가한다. 표가 길어지면 [개별 파일로 분리](docs/design/AGENTS.md#컴포넌트-상세-정의)할 수 있다. 직접 작성한 시안은 새 생성기로 옮길 필요가 없다.
 
@@ -288,13 +294,13 @@ Git 작업 트리의 루트에서 `just design-check`를 실행한다. [문서 �
 - HTML `id` 중복·누락과 같은 화면·상태·영역의 중복을 찾는다. 채택 전 장면을 포함해 모든 화면·상태가 디자인 목록에 있고 각 행의 바로가기가 해당 범위에 맞는지 검사한다.
 - 디자인 목록에서 스펙 연결, 범위 중복, `Accepted`의 근거 누락을 찾는다. 채택된 시안은 [결정일과 시안 버전](docs/design/AGENTS.md#시안-채택-범위)의 형식도 검사한다. `Draft`는 오류가 아니며 통과해도 구현 승인을 뜻하지 않는다.
 - 채택한 행마다 로컬 Git의 당시 시안과 대조한다. 당시 없던 화면·상태·영역으로 승인이 넓어지거나 기존 장면의 주소가 달라지면 실패한다. 같은 주소에서 장면의 HTML이 바뀌면 `장면 검토 필요`로 표시한다. 당시 버전을 읽지 못할 때 필요한 근거와 알림 처리 방법은 [시안 채택 범위](docs/design/AGENTS.md#시안-채택-범위)를 따른다.
-- `Accepted` 디자인은 컴포넌트별 필수 조합과 시각 예시를 검사한다. [시각 카탈로그](#시각-카탈로그-열기)의 목록·기준 문서 링크, 다섯 파일과 원본이 지정된 시안을 생성 결과와 대조한다. 파일을 수정하지 않는다. 검토용 사본과 임시 출력은 검사 대상이 아니다.
+- `Draft`와 `Accepted` 모두 컴포넌트별 필수 조합과 시각 예시, [시각 카탈로그](#시각-카탈로그-열기)의 링크와 다섯 파일을 검사한다. 공통 디자인 변경 중에는 이전 채택 커밋의 시안과 승인 기록을 대조한다. 공통 디자인 채택 후에는 원본이 지정된 시안을 생성 결과와 대조한다. 파일을 수정하지 않는다.
 
 프로젝트의 기존 검사 타깃을 `design-check`의 의존 목록 끝에 붙인다. 예를 들어 `tokens-check`, `style-check`, `visual-check`가 실제로 있으면 `design-check: docs-check _design-docs _design-catalog tokens-check style-check visual-check`로 연결한다. 자체 카탈로그를 쓰면 `_design-catalog`를 프로젝트의 대조 명령으로 바꾼다. 하나라도 실패하면 전체가 실패한다. 기존 검사가 없으면 빈 타깃을 만들지 않는다.
 
 검증 how-to에 자동 검사 범위와 수동 대조 방법을 구분한다. 결정 원문과 버전의 고정 여부, 같은 장면 안의 변경, 실제 전환 조건과 예외 적용은 사람이 대조한다. 장면이 실제로 열리는지와 화면 품질은 [시각 검토](.agents/skills/frontend-workflow/references/frontend-workflow.md#시각-검토)에 따라 브라우저에서 확인한다.
 
-이 템플릿에서 검사기나 표 형식을 바꿨다면 `uv run --script scripts/test_design_check.py`로 임시 프로젝트의 전체·부분 채택, 범위 중복, 잘못된 참조와 예외를 검증한다. `uv run --script scripts/test_design_catalog.py`로 카탈로그의 초안 분리, 테마와 원본 변경 반영, 잘못된 입력을 검증한다.
+이 템플릿에서 검사기나 표 형식을 바꿨다면 `uv run --script scripts/test_design_check.py`로 임시 프로젝트의 전체·부분 채택, 범위 중복, 잘못된 참조와 예외를 검증한다. `uv run --script scripts/test_design_catalog.py`로 초안과 채택본의 생성·Git 비교, 테마와 원본 변경 반영, 잘못된 입력을 검증한다.
 
 ## 시안 재현성 평가
 
@@ -418,7 +424,7 @@ docs/README.md의 「처음 읽는 사람이 구현을 따라갈 수 있는가�
 37. 기획자가 시안을 맡은 새 제품이다. 화면 동작이 확정됐고 시안 검토 환경은 있지만 개발 서버가 없다. 무엇을 병행하고 제품 코드는 언제부터 바꿀 수 있는가?
 38. 다음 출시에 일부 고객의 한도가 바뀐다. 기획 PR을 병합한 뒤 운영 고객의 결함 신고가 들어왔다. 어느 기준으로 판단하고 어떤 증거가 빠지면 판정을 보류하는가?
 39. 기획 PR의 특정 버전을 근거로 선행 구현했다. 최종 반영 직전 정책 하나가 철회됐다. 작업 시작 조건과 철회 후 재검토 범위를 어떻게 판단하는가?
-40. 다른 작업자가 보낸 공통 디자인 비교 결과에서 변경이 재현되지 않는다. 무엇을 받아 어느 기준에 대조하고 어디까지 보류하는가?
+40. 기획 PR의 공통 디자인 변경이 재현되지 않는다. 어떤 두 버전을 확인하고 어디까지 보류하는가? 직접 반영하는 프로젝트에서 `HEAD`가 초안이면 무엇과 비교하는가?
 41. 서버와 앱의 계약 테스트가 각각 통과했지만 지원하는 계약 버전이 다르다. 실제 통합 가능 여부를 판단하려면 무엇을 대조하고 채택 근거와 시험 결과를 어디에 남기는가?
 템플릿의 빈 목록과 자리표시자는 위 가정에 따라 판단하게 해 줘.
 각 에이전트는 읽은 순서, 작업 계획, 막힌 곳(심각도·위치·최소 수정), 한 줄 판정을 보고하게 해 줘.

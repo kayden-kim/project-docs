@@ -2,53 +2,54 @@
 version: alpha
 name: "가온 운영 콘솔"
 colors:
-  primary: "#0F5F8C"
-  on-primary: "#FFFFFF"
-  primary-hover: "#0B4A6F"
-  primary-pressed: "#083A57"
-  primary-surface: "#E3F0F7"
-  canvas: "#F3F5F7"
+  primary: "#171717"
+  on-primary: "#FAFAFA"
+  primary-hover: "#303030"
+  primary-pressed: "#404040"
+  primary-surface: "#F5F5F5"
+  canvas: "#FFFFFF"
   surface: "#FFFFFF"
-  surface-muted: "#E9EEF3"
-  text: "#16202A"
-  muted: "#4F5D6B"
-  border: "#CBD3DB"
-  border-strong: "#76828F"
-  focus: "#B45F00"
-  danger: "#B42318"
+  surface-muted: "#FAFAFA"
+  text: "#0A0A0A"
+  muted: "#666666"
+  border: "#E5E5E5"
+  border-strong: "#D4D4D4"
+  focus: "#858585"
+  shadow: "#0000000D"
+  danger: "#C62026"
   on-danger: "#FFFFFF"
-  danger-hover: "#8F1C12"
-  danger-pressed: "#6E150E"
-  danger-surface: "#FDEDEA"
-  success: "#1B6E3C"
-  success-surface: "#E6F4EA"
-  warning: "#8A5100"
-  warning-surface: "#FFF1D6"
-  disabled-bg: "#E3E8ED"
-  disabled-text: "#68747F"
+  danger-hover: "#B81C22"
+  danger-pressed: "#991B1B"
+  danger-surface: "#FEF2F2"
+  success: "#166534"
+  success-surface: "#F0FDF4"
+  warning: "#92400E"
+  warning-surface: "#FFFBEB"
+  disabled-bg: "#F5F5F5"
+  disabled-text: "#737373"
 typography:
   body:
-    fontFamily: "Malgun Gothic, Apple SD Gothic Neo, Noto Sans KR, system-ui, sans-serif"
+    fontFamily: "system-ui, Apple SD Gothic Neo, Malgun Gothic, sans-serif"
     fontSize: "14px"
     fontWeight: "400"
     lineHeight: "1.6"
   heading:
-    fontFamily: "Malgun Gothic, Apple SD Gothic Neo, Noto Sans KR, system-ui, sans-serif"
-    fontSize: "22px"
+    fontFamily: "system-ui, Apple SD Gothic Neo, Malgun Gothic, sans-serif"
+    fontSize: "24px"
     fontWeight: "700"
     lineHeight: "1.35"
   subheading:
-    fontFamily: "Malgun Gothic, Apple SD Gothic Neo, Noto Sans KR, system-ui, sans-serif"
+    fontFamily: "system-ui, Apple SD Gothic Neo, Malgun Gothic, sans-serif"
     fontSize: "16px"
-    fontWeight: "700"
-    lineHeight: "1.4"
-  label:
-    fontFamily: "Malgun Gothic, Apple SD Gothic Neo, Noto Sans KR, system-ui, sans-serif"
-    fontSize: "14px"
     fontWeight: "600"
     lineHeight: "1.4"
+  label:
+    fontFamily: "system-ui, Apple SD Gothic Neo, Malgun Gothic, sans-serif"
+    fontSize: "14px"
+    fontWeight: "500"
+    lineHeight: "1.4"
   caption:
-    fontFamily: "Malgun Gothic, Apple SD Gothic Neo, Noto Sans KR, system-ui, sans-serif"
+    fontFamily: "system-ui, Apple SD Gothic Neo, Malgun Gothic, sans-serif"
     fontSize: "12px"
     fontWeight: "400"
     lineHeight: "1.5"
@@ -61,8 +62,8 @@ spacing:
   line: "1px"
   ring: "3px"
 rounded:
-  control: "6px"
-  surface: "10px"
+  control: "8px"
+  surface: "14px"
   pill: "999px"
 components:
   button-primary:
@@ -70,37 +71,37 @@ components:
     textColor: "{colors.on-primary}"
     rounded: "{rounded.control}"
     padding: "{spacing.md}"
-    height: "44px"
+    height: "36px"
   button-secondary:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.text}"
     rounded: "{rounded.control}"
     padding: "{spacing.md}"
-    height: "44px"
+    height: "36px"
   button-danger:
     backgroundColor: "{colors.danger}"
     textColor: "{colors.on-danger}"
     rounded: "{rounded.control}"
     padding: "{spacing.md}"
-    height: "44px"
+    height: "36px"
   button-quiet:
     backgroundColor: "transparent"
     textColor: "{colors.primary}"
     rounded: "{rounded.control}"
     padding: "{spacing.md}"
-    height: "44px"
+    height: "36px"
   button-compact:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.text}"
     rounded: "{rounded.control}"
     padding: "{spacing.sm}"
-    height: "36px"
+    height: "32px"
   input:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.text}"
     rounded: "{rounded.control}"
     padding: "{spacing.md}"
-    height: "44px"
+    height: "36px"
 ---
 
 # 가온 운영 콘솔 디자인 시스템
@@ -140,7 +141,8 @@ components:
 
 - 대상 사용자와 주요 작업: 운영자가 주문과 출고 상태를 확인하고 예외 건을 먼저 처리한다.
 - 정보 밀도와 강조 방식: 본문은 `typography.body`로 촘촘하게 두고, 상태와 행동만 색·모양·굵기로 구분한다. 한 영역에 주요 행동은 하나만 둔다.
-- 시각적 특징: 차분한 청록 계열 `colors.primary`와 중립 표면을 쓴다. 장식 그림자 없이 테두리로 층을 나눈다.
+- 시각적 특징: 밝은 표면에서는 검은색, 어두운 표면에서는 밝은 회색으로 주요 행동을 강조한다. 메뉴 선택은 옅은 배경으로, 오류와 업무 상태는 색과 모양으로 구분한다.
+- 참고 자료: [shadcn/ui 기본 Neutral 테마](https://ui.shadcn.com/docs/theming)의 명도 대비, 모서리와 포커스 링을 참고한다. 컴포넌트 구현은 가져오지 않고 주문 상태의 의미와 표기는 유지한다.
 - 대표 화면: LAY-001의 주문 목록을 기본·다크 테마에서 비교한다.
 
 ## Colors
@@ -152,10 +154,10 @@ components:
 | `colors.canvas` / `colors.surface` / `colors.surface-muted` | 화면 바탕, 기본 표면, 보조 표면 | 바탕 위에 표면을 올리고 머리글·호버·읽기 전용 입력에 보조 표면을 쓴다. | `colors.text`, `colors.border` |
 | `colors.text` / `colors.muted` | 본문과 보조 텍스트 | 보조 텍스트는 설명, 캡션, 단위에만 쓴다. | `colors.surface`, `colors.surface-muted` 위에서 읽을 수 있어야 한다. |
 | `colors.border` / `colors.border-strong` | 구분선과 컨트롤 경계 | 구분선은 `border`, 입력·버튼의 경계는 `border-strong`을 쓴다. | 대상 배경 토큰 |
-| `colors.focus` | 포커스 링 | 키보드 포커스를 받는 모든 컨트롤 | `spacing.ring` 두께의 외곽선 |
+| `colors.focus` | 포커스 링 | 키보드 포커스를 받는 모든 컨트롤 | `spacing.ring` 두께의 외곽선과 컨트롤 경계 |
 | `colors.danger` 계열 | 오류와 위험한 행동 | 입력 오류, 지연 상태, 되돌리기 어려운 행동 | 오류 문구, 상태 이름, 모양 표시를 함께 둔다. |
 | `colors.success` / `colors.warning` 계열 | 완료와 확인 필요 상태 | 상태 배지 | 상태 이름과 모양을 함께 둔다. 색만으로 구분하지 않는다. |
-| `colors.disabled-bg` / `colors.disabled-text` | 비활성 컨트롤 | 지금 쓸 수 없는 버튼·입력 | 점선 경계를 함께 둔다. |
+| `colors.disabled-bg` / `colors.disabled-text` | 비활성 입력 | 지금 입력할 수 없는 항목 | 배경과 텍스트를 함께 바꾼다. |
 
 테마별 토큰의 기준 위치는 기본이 이 문서의 YAML, 다크가 [dark.yaml](dark.yaml)이다. 다크는 `colors`만 덮어쓰고 나머지는 기본 토큰을 따른다.
 
@@ -199,7 +201,7 @@ components:
 | 기본 표면 | `colors.surface` + `colors.border` 1줄 | 패널, 표, 상단 바 |
 | 보조 표면 | `colors.surface-muted` | 표 머리글, 호버 행, 읽기 전용 입력, 단위 칸 |
 
-그림자는 쓰지 않는다. 층은 배경색과 테두리로만 구분한다.
+입력과 테두리가 있는 버튼에만 `colors.shadow`로 얕은 그림자를 준다. 표와 패널은 테두리로 구분한다.
 
 ## Shapes
 
@@ -225,9 +227,9 @@ components:
 | 크기와 구성 | 기본은 `button-primary.height`, 작은 크기는 `button-compact.height`. 좌우 안쪽 여백은 각 변형의 `padding` 토큰이다. 텍스트 레이블만 쓴다. |
 | 시각 상태 | 기본(`default`), hover(`hover`), 눌림(`pressed`), focus-visible(`focus-visible`), disabled(`disabled`), 현재 선택(`current`). 현재 선택은 쪽 이동의 작은 크기에만 쓴다. |
 | 필수 조합 | `primary:default`, `primary:hover`, `primary:pressed`, `primary:focus-visible`, `primary:disabled`, `secondary:default`, `secondary:hover`, `secondary:pressed`, `secondary:focus-visible`, `secondary:disabled`, `danger:default`, `danger:hover`, `danger:pressed`, `danger:focus-visible`, `danger:disabled`, `quiet:default`, `quiet:hover`, `quiet:pressed`, `quiet:focus-visible`, `quiet:disabled`, `compact:default`, `compact:hover`, `compact:pressed`, `compact:focus-visible`, `compact:disabled`, `compact:current` |
-| 상태별 스타일 | hover는 `*-hover` 색, 눌림은 `*-pressed` 색을 쓴다. disabled는 `colors.disabled-bg`와 점선 경계로 나타낸다. 시각 예시에서 상태를 나란히 확인한다. |
+| 상태별 스타일 | 주요·위험 버튼은 hover에 `*-hover`, 눌림에 `*-pressed` 색을 쓴다. 비활성 버튼은 변형의 색을 유지하고 불투명도를 낮춘다. |
 | 콘텐츠와 반응형 | 긴 문구는 줄바꿈하고 높이가 늘어난다. 좁은 폭에서는 전체 폭 버튼을 쓸 수 있다. |
-| 접근성 표시 | 포커스는 `colors.focus` 외곽선으로 표시한다. 비활성은 색과 점선 경계로 구분한다. |
+| 접근성 표시 | 포커스는 `colors.focus` 외곽선으로 표시한다. 비활성 버튼은 `disabled`로 조작과 포커스를 막는다. |
 | 관련 동작 | 없음. 시연용이다. |
 | 구현과 API | 미구현 |
 | 실행 예시 | 미구현 |

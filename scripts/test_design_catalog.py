@@ -21,7 +21,7 @@ if __name__ == "__main__":
 import design_catalog
 import docs_check
 from design_sources import Sources
-from design_compare import comparison, published_data
+from design_compare import comparison
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,12 +77,30 @@ class CatalogTests(unittest.TestCase):
         self.root = Path(project.name)
         self.folder = self.root / "docs/design"
         self.published = self.folder / "catalog"
+        self.review = self.root / ".work/tmp/design-compare"
         shutil.copytree(ROOT / "scripts/catalog-example", self.folder)
         self.design = self.folder / "DESIGN.md"
-        self.draft = self.design.read_text(encoding="utf-8")
-        self.accepted = self.draft.replace("| 상태 | Draft |", "| 상태 | Accepted |").replace(
+        self.draft = self.design.read_text(encoding="utf-8").replace(
             "| 시각 카탈로그 | 없음 |", f"| 시각 카탈로그 | {ENTRY} |")
+        self.accepted = self.draft.replace("| 상태 | Draft |", "| 상태 | Accepted |")
         (self.folder / "README.md").write_text(ENTRY, encoding="utf-8")
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                                        *args], cwd=self.root, text=True).strip()
+
+    def snapshot(self, ref="HEAD"):
+        if not (self.root / ".git").exists():
+            self.git("init", "-q", "-b", "main")
+        files = (p.relative_to(self.root).as_posix() for p in self.folder.rglob("*") if p.is_file())
+        self.git("update-index", "--add", "--", *files)
+        commit = self.git("commit-tree", self.git("write-tree"), "-m", "catalog")
+        self.git("update-ref", ref, commit)
+        return commit
+
+    def catalog_data(self):
+        html = (self.published / "components.html").read_text(encoding="utf-8")
+        return json.JSONDecoder().raw_decode(html.split("const data = ", 1)[1])[0]
 
     def run_catalog(self, error=None, **options):
         docs_check.parse.cache_clear()
@@ -94,21 +112,23 @@ class CatalogTests(unittest.TestCase):
             self.assertIn(error, output.getvalue())
 
     def test_draft_without_product_code_or_patterns_keeps_examples_inside_the_viewer(self):
-        self.design.write_text(MINIMAL, encoding="utf-8")
+        self.design.write_text(MINIMAL.replace("| 상태 | Draft |", f"| 상태 | Draft |\n| 시각 카탈로그 | {ENTRY} |"),
+                               encoding="utf-8")
         (self.folder / "List.html").write_text("<main>목록</main>", encoding="utf-8")
         (self.folder / "Select.html").write_text(
             '<button data-variant="primary" data-state="default" title="A &amp; B">선택 &lt;/script&gt;</button>',
             encoding="utf-8")
         self.run_catalog()
-        preview = self.root / ".work/tmp/design-catalog/components.html"
         page = PageText()
-        page.feed(preview.read_text(encoding="utf-8"))
+        page.feed((self.published / "components.html").read_text(encoding="utf-8"))
         page.close()
         self.assertNotIn("본문 안의 예시", "".join(page.visible))
-        self.assertFalse(self.published.exists())
+        self.assertFalse((self.root / ".work").exists())
+        self.run_catalog(check=True)
+        self.run_catalog("채택 후", mockups=True)
         (self.folder / "Select.html").unlink()
         self.run_catalog("Select.html")
-        self.run_catalog(check=True)  # A draft has no publication to compare.
+        self.run_catalog("Select.html", check=True)
 
     def test_linked_output_cannot_overwrite_a_source_or_publish_partial_results(self):
         self.design.write_text(self.accepted, encoding="utf-8")
@@ -120,19 +140,32 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(source.read_bytes(), original)
         self.assertFalse((self.published / "index.html").exists())
 
-    def test_draft_never_replaces_approved_components(self):
+    def test_direct_edit_keeps_the_approved_revision_even_when_head_is_a_draft(self):
         self.design.write_text(self.accepted, encoding="utf-8")
         self.run_catalog()
-        self.run_catalog(check=True)
-        live = self.published / "components.html"
-        approved = live.read_bytes()
-        self.design.write_text(self.draft, encoding="utf-8")
+        base = self.snapshot()
+        self.design.write_text(self.draft.replace("| 상태 | Draft |",
+                               f"| 상태 | Draft |\n| 이전 채택 커밋 | {base} |"), encoding="utf-8")
+        self.run_catalog("index.html", check=True)
+        self.run_catalog("Accepted가 아닙니다", compare=self.snapshot())  # Stale Accepted catalog, Draft definition.
         with (self.folder / "Button.html").open("a", encoding="utf-8") as button:
             button.write('<button disabled>승인 대기</button>')
         self.run_catalog()
-        preview = self.root / ".work/tmp/design-catalog/components.html"
-        self.assertIn("승인 대기", preview.read_text(encoding="utf-8"))
-        self.assertEqual(live.read_bytes(), approved)
+        self.run_catalog(check=True)
+        self.snapshot()
+        self.run_catalog("Accepted가 아닙니다", compare="HEAD")
+        self.run_catalog(compare=base)
+        self.assertIn("승인 대기", (self.published / "components.html").read_text(encoding="utf-8"))
+        self.assertIn("승인 대기", (self.review / "after/components.html").read_text(encoding="utf-8"))
+        self.assertNotIn("승인 대기", (self.review / "before/components.html").read_text(encoding="utf-8"))
+        summary = (self.review / "compare.html").read_text(encoding="utf-8")
+        self.assertIn(base, summary)
+        self.assertIn('"status":"Draft"', summary)
+        self.design.write_text(self.accepted, encoding="utf-8")
+        self.run_catalog("index.html", check=True)
+        self.run_catalog()
+        self.run_catalog(check=True)
+        self.assertEqual(self.catalog_data()["status"], "Accepted")
 
     def test_changed_fragment_and_missing_page_are_reported_not_repaired(self):
         self.design.write_text(self.accepted, encoding="utf-8")
@@ -170,40 +203,78 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual([(t["name"], t["tokens"]["components.save"]) for t in themes],
                          [("기본", "#002244"), ("어두움", "#ffeedd")])
 
-    def test_preview_and_compare_never_change_approved_files(self):
+    def test_branch_comparison_reads_current_sources_without_changing_project_files(self):
         self.design.write_text(self.accepted, encoding="utf-8")
         self.run_catalog()
+        base = self.snapshot("refs/remotes/origin/main")
+        self.design.write_text(self.draft.replace("가온 운영 콘솔", "변경 검토"), encoding="utf-8")
+        (self.folder / "dark.yaml").write_text('colors: {primary: "#123456"}', encoding="utf-8")
+        (self.folder / "shared.css").write_text("body{color:var(--colors-primary)}", encoding="utf-8")
         before = {p: p.read_bytes() for p in self.folder.rglob("*") if p.is_file()}
-        overlay = self.root / ".work/tmp/design-proposal/docs/design"
-        overlay.mkdir(parents=True)
-        (overlay / "DESIGN.md").write_text(self.accepted.replace("가온 운영 콘솔", "변경 검토"), encoding="utf-8")
-        (overlay / "dark.yaml").write_text('colors: {primary: "#123456"}', encoding="utf-8")
-        preview = self.root / ".work/tmp/design-catalog"
-        self.run_catalog(preview=True)
-        self.assertIn("변경 검토", (preview / "index.html").read_text(encoding="utf-8"))
-        (overlay / "shared.css").write_text("body{color:var(--colors-primary)}", encoding="utf-8")
-        self.run_catalog(compare=True)
-        summary = (preview / "compare.html").read_text(encoding="utf-8")
+        self.run_catalog(compare="origin/main")
+        summary = (self.review / "compare.html").read_text(encoding="utf-8")
+        self.assertIn(base, summary)
         self.assertIn("다크 · colors.primary", summary)
         self.assertIn("공통 표현 스타일", summary)
-        self.run_catalog(check=True)
+        self.assertIn("변경 검토", (self.review / "after/index.html").read_text(encoding="utf-8"))
         self.assertEqual({p: p.read_bytes() for p in self.folder.rglob("*") if p.is_file()}, before)
+        self.run_catalog("index.html", check=True)
         self.run_catalog()
-        self.assertEqual((self.published / "index.html").read_bytes(), before[self.published / "index.html"])
+        self.run_catalog(check=True)
+
+    def test_missing_incomplete_or_moved_base_cannot_report_no_changes(self):
+        self.design.write_text(self.accepted, encoding="utf-8")
+        self.snapshot()
+        self.run_catalog("기준 커밋을 찾을 수 없습니다", compare="missing")
+        self.run_catalog("index.html", compare="HEAD")
+        self.run_catalog()
+        base = self.snapshot()
+        self.design.write_text(self.accepted.replace("가온 운영 콘솔", "다른 채택본"), encoding="utf-8")
+        self.run_catalog()
+        self.snapshot()
+        self.design.write_text(self.draft.replace("| 상태 | Draft |",
+                               f"| 상태 | Draft |\n| 이전 채택 커밋 | {base} |"), encoding="utf-8")
+        self.run_catalog("이전 채택 커밋과 다릅니다", compare="main")
+        self.assertFalse(self.review.exists())
+
+    def test_stale_base_or_invalid_working_tree_cannot_leave_an_old_comparison(self):
+        self.design.write_text(self.accepted, encoding="utf-8")
+        self.run_catalog()
+        base = self.snapshot()
+        entry = self.review / "compare.html"
+        shared = self.folder / "parts/button.html"
+        shared.write_text(shared.read_text(encoding="utf-8").replace("[[label]]", "변경: [[label]]"),
+                          encoding="utf-8")
+        self.run_catalog(compare=base)
+        self.assertIn("변경:", (self.review / "after/components.html").read_text(encoding="utf-8"))
+        self.assertTrue(entry.is_file())
+        self.run_catalog("당시 원본이 다릅니다", compare=self.snapshot())
+        self.assertFalse(entry.exists())
+        self.run_catalog(compare=base)
+        self.design.write_text("", encoding="utf-8")
+        self.run_catalog("상태를 지정", compare=base)
+        self.assertFalse(entry.exists())
+
+    def test_comparison_entry_cannot_unlink_a_source(self):
+        self.review.mkdir(parents=True)
+        entry = self.review / "compare.html"
+        entry.hardlink_to(self.design)
+        self.run_catalog("출력 경로", compare="HEAD")
+        self.assertTrue(entry.samefile(self.design))
 
     def test_same_specimens_show_rule_differences_without_visual_changes(self):
         self.design.write_text(self.accepted, encoding="utf-8")
         self.run_catalog()
-        proposal = self.root / ".work/tmp/design-proposal/docs/design"
-        (proposal / "components").mkdir(parents=True)
-        changed = self.accepted.replace("모든 화면 폭 | LAY-001 |", "넓은 화면 | LAY-001, LAY-002 |")
+        self.snapshot()
+        changed = self.draft.replace("모든 화면 폭 | LAY-001 |", "넓은 화면 | LAY-001, LAY-002 |")
         changed = changed.replace("필터가 셋 이상이면", "필터가 넷 이상이면")
-        (proposal / "DESIGN.md").write_text(changed, encoding="utf-8")
-        detail = (self.folder / "components/Input.md").read_text(encoding="utf-8")
-        (proposal / "components/Input.md").write_text(detail.replace("레이블은 항상 입력 위에", "레이블은 입력 옆에"),
-                                                       encoding="utf-8")
-        self.run_catalog(compare=True)
-        page = (self.root / ".work/tmp/design-catalog/compare.html").read_text(encoding="utf-8")
+        self.design.write_text(changed, encoding="utf-8")
+        detail = self.folder / "components/Input.md"
+        detail.write_text(detail.read_text(encoding="utf-8").replace("레이블은 항상 입력 위에", "레이블은 입력 옆에"),
+                          encoding="utf-8")
+        self.run_catalog()
+        self.run_catalog(compare="HEAD")
+        page = (self.review / "compare.html").read_text(encoding="utf-8")
         payload, _ = json.JSONDecoder().raw_decode(page.split("const data = ", 1)[1])
         self.assertFalse(payload["missingRules"])
         self.assertEqual(len(payload["changes"]), 2)
@@ -217,8 +288,8 @@ class CatalogTests(unittest.TestCase):
     def test_visual_and_rule_changes_are_independent_and_old_catalogs_are_identified(self):
         self.design.write_text(self.accepted, encoding="utf-8")
         self.run_catalog()
-        before = published_data(self.published)
-        after = published_data(self.published)
+        before = self.catalog_data()
+        after = self.catalog_data()
         self.assertEqual(comparison(before, after)["changes"], [])
         button = after["sections"]["components"][0]
         button["html"] = "<button>발송</button>"
@@ -234,8 +305,8 @@ class CatalogTests(unittest.TestCase):
     def test_comparison_keeps_added_and_removed_items_distinct(self):
         self.design.write_text(self.accepted, encoding="utf-8")
         self.run_catalog()
-        before = published_data(self.published)
-        data = published_data(self.published)
+        before = self.catalog_data()
+        data = self.catalog_data()
         data["sections"]["components"][0]["id"] = "Replacement"
         data["themes"].pop()
         result = comparison(before, data)
@@ -249,7 +320,7 @@ class CatalogTests(unittest.TestCase):
         detail = self.folder / "components/Input.md"
         definition = detail.read_text(encoding="utf-8")
         self.run_catalog()
-        data = published_data(self.published)
+        data = self.catalog_data()
         inputs = next(c for c in data["sections"]["components"] if c["id"] == "Input")
         self.assertTrue(any(link.get("url") == "../Input.html" for link in inputs["links"]))
         detail.write_text(definition.replace("| 필수 조합 |", "| 필수 조합 | `regular:pending`,"), encoding="utf-8")
@@ -268,10 +339,8 @@ class CatalogTests(unittest.TestCase):
         select.write_text('<button data-variant="primary" data-state="default">확인</button>'
                           '<button disabled data-variant="danger" data-state="disabled">취소</button>',
                           encoding="utf-8")
-        self.run_catalog(compare=True)
-        preview = self.root / ".work/tmp/design-catalog"
-        self.assertIn("취소", (preview / "components.html").read_text(encoding="utf-8"))
-        self.assertFalse(self.published.exists())
+        self.run_catalog()
+        self.assertIn("취소", (self.published / "components.html").read_text(encoding="utf-8"))
         self.design.write_text(MINIMAL + "\n| 항목 | 기준 |\n| --- | --- |\n| 용도 | 선택 반복 |\n"
                                "| 시각 예시 | [선택](Select.html) |\n| 필수 조합 | primary:default |\n", encoding="utf-8")
         self.run_catalog("중복")
@@ -335,7 +404,7 @@ class CatalogTests(unittest.TestCase):
             ("{colors.primary}", "{colors.missing}", "colors.missing"),
             ("{colors.primary}", "{components.button-primary.backgroundColor}", "순환 참조"),
             ("[버튼](Button.html)", "[버튼](catalog/components.html)", "생성한 파일"),
-            ("[버튼](Button.html)", "[버튼](../../.work/tmp/design-catalog/components.html)", "임시 파일"),
+            ("[버튼](Button.html)", "[버튼](../../.work/tmp/design-compare/after/components.html)", "임시 파일"),
             ("[버튼](Button.html)", "[버튼](../../../Button.html)", "저장소 안"),
         ]:
             with self.subTest(error=error):

@@ -6,116 +6,93 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src about:; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">
   <title>디자인 카탈로그</title>
   <style>
-    :root {
-      color-scheme: light;
-      --paper: #fff;
-      --muted-paper: #f5f6f5;
-      --ink: #202522;
-      --muted: #525c56;
-      --line: #d9dfdb;
-      --control-line: #858f88;
-      --accent: #23544a;
-      --selected: #edf3ef;
-      --focus: #126956;
-      --mono: ui-monospace, Consolas, monospace;
-      --gutter: clamp(1rem, 3vw, 3rem);
-      font: 100%/1.6 system-ui, "Malgun Gothic", sans-serif;
-      background: var(--paper);
-      color: var(--ink);
-    }
-    *, *::before, *::after { box-sizing: border-box; }
-    body { margin: 0; word-break: keep-all; overflow-wrap: anywhere; }
-    h1, h2, h3, p, ul, dl, dd { margin: 0; }
-    ul { padding: 0; list-style: none; }
-    a { color: var(--accent); text-underline-offset: 0.2em; }
-    a:hover { text-decoration-thickness: 2px; }
-    :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
-    code { font: 0.82rem/1.5 var(--mono); }
-    .skip-link { position: fixed; z-index: 3; inset: 0.5rem auto auto 0.5rem; background: var(--paper); padding: 0.5rem 0.75rem; }
-    .skip-link:not(:focus) { clip-path: inset(50%); }
-
-    .topbar { position: sticky; top: 0; z-index: 2; background: var(--paper); border-bottom: 1px solid var(--line); }
-    .topbar-inner, .shell { max-width: 92rem; margin-inline: auto; padding-inline: var(--gutter); }
-    .topbar-inner { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem 1.5rem; min-height: 3.5rem; padding-block: 0.5rem; }
-    .brand { display: flex; align-items: baseline; gap: 0.65rem; min-width: 0; color: var(--ink); text-decoration: none; }
-    .brand:hover strong { text-decoration: underline; text-underline-offset: 0.2em; }
+    __CATALOG_STYLES__
+    .topbar { position: sticky; top: 0; z-index: 2; }
     .brand strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-    .brand span, .controls label { color: var(--muted); font-size: 0.8125rem; white-space: nowrap; }
-    .controls, .controls label, .preview-tools label { display: flex; align-items: center; gap: 0.6rem; }
-    .controls { flex: none; gap: 1rem; font-size: 0.875rem; }
-    .controls select { max-width: min(11rem, 38vw); }
-    select { min-height: 2.125rem; padding: 0.25rem 0.5rem; border: 1px solid var(--control-line); border-radius: 0.25rem; background: var(--paper); color: var(--ink); font: inherit; }
+    .brand span, .controls label { color: var(--muted); font-size: 0.875rem; white-space: nowrap; }
+    .brand span::before { content: ''; display: inline-block; height: 1em; border-left: 1px solid var(--control-line); transform: skew(-18deg); margin-inline: 0.2rem 0.8rem; vertical-align: middle; }
+    .controls, .controls label, .preview-tools label { display: flex; align-items: center; gap: 0.625rem; }
+    .controls { flex: none; }
+    .controls select { max-width: min(11rem, 36vw); }
+    .controls > a { font-size: 0.8125rem; }
 
-    .shell { display: grid; grid-template-columns: 13.5rem minmax(0, 1fr); gap: clamp(2rem, 4vw, 4rem); align-items: start; }
-    .sidebar { position: sticky; top: 3.5rem; max-height: calc(100dvh - 3.5rem); overflow: auto; padding: 2.5rem 0.3rem 2rem; }
-    .sidebar-label { padding-inline: 0.75rem; margin-bottom: 0.5rem; font-size: 0.8125rem; font-weight: 700; color: var(--muted); }
+    .shell { display: grid; grid-template-columns: 14rem minmax(0, 1fr); gap: clamp(2rem, 4vw, 4rem); align-items: start; }
+    .sidebar { position: sticky; top: 3.625rem; height: calc(100dvh - 3.625rem); overflow: auto; border-inline-end: 1px solid var(--line); padding: 2.25rem 1.25rem 2rem 0.25rem; }
+    .sidebar-label { margin: 0 0 0.625rem 0.75rem; font-size: 0.8125rem; font-weight: 500; color: var(--muted); }
     .sidebar summary { display: none; }
-    .nav-link, .subnav a { display: block; border-radius: 0.2rem; text-decoration: none; color: var(--ink); padding: 0.4rem 0.75rem; }
-    .nav-link { border-inline-start: 2px solid transparent; font-size: 0.9375rem; font-weight: 620; }
-    .nav-link:hover, .subnav a:hover { background: var(--muted-paper); }
-    .nav-link[aria-current], .subnav a[aria-current] { background: var(--selected); color: var(--accent); font-weight: 700; }
-    .nav-link[aria-current] { border-inline-start-color: var(--accent); }
-    .subnav { border-inline-start: 1px solid var(--line); margin: 0.3rem 0 0.625rem 0.82rem; padding-inline-start: 0.35rem; }
-    .subnav a { color: var(--muted); font-size: 0.875rem; padding-block: 0.32rem; }
+    .nav-link, .subnav a { display: flex; align-items: center; gap: 0.625rem; border-radius: var(--control-radius); color: var(--muted); text-decoration: none; font-size: 0.875rem; padding: 0.45rem 0.75rem; margin-bottom: 0.125rem; }
+    .nav-link { color: var(--ink); font-weight: 500; }
+    .nav-link svg { flex: none; width: 1rem; height: 1rem; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round; }
+    .nav-link:hover, .subnav a:hover { color: var(--ink); background: var(--muted-paper); }
+    .nav-link[aria-current], .subnav a[aria-current] { background: var(--selected); color: var(--ink); font-weight: 600; }
+    .subnav { border-inline-start: 1px solid var(--line); margin: 0.25rem 0 0.625rem 1.25rem; padding-inline-start: 0.5rem; }
+    .subnav a { padding-block: 0.3rem; }
 
-    main { min-width: 0; padding-block: clamp(2rem, 5vw, 4.25rem) 4rem; }
-    .intro { border-bottom: 1px solid var(--line); padding-bottom: clamp(1.4rem, 3vw, 2.35rem); }
-    .status { display: flex; align-items: center; gap: 0.45rem; color: var(--muted); font-size: 0.8125rem; font-weight: 650; margin-bottom: 0.65rem; }
-    .status::before { content: ""; width: 0.5rem; height: 0.5rem; border: 1px solid currentColor; }
-    .status[data-accepted]::before { border-radius: 50%; background: var(--accent); border-color: var(--accent); }
-    h1 { font-size: clamp(2rem, 4.5vw, 3.25rem); line-height: 1.17; letter-spacing: -0.045em; }
-    .intro > p:last-child { max-width: 44rem; margin-top: 0.85rem; color: var(--muted); }
+    main { min-width: 0; padding-block: clamp(2rem, 3.5vw, 3.5rem) 4rem; }
+    .intro { display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem 0.875rem; padding-bottom: 1.75rem; border-bottom: 1px solid var(--line); }
+    h1 { font-size: clamp(1.625rem, 3vw, 2.125rem); letter-spacing: -0.04em; font-weight: 700; }
+    .status { border-radius: 999px; background: var(--selected); color: var(--accent); padding: 0.15rem 0.625rem; font-size: 0.75rem; font-weight: 600; }
+    .status[data-accepted] { background: var(--accent); color: var(--on-accent); }
+    .intro > p:last-child { width: 100%; color: var(--muted); font-size: 0.9375rem; }
     .chapter { padding-block: 1.75rem 2.25rem; scroll-margin-top: 4.5rem; }
-    .chapter + .chapter, .overview-row + .overview-row { border-top: 1px solid var(--line); }
-    .chapter h2 { font-size: 1.5rem; line-height: 1.32; letter-spacing: -0.025em; }
-    .section-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.85rem; }
-    .section-heading a { color: inherit; text-decoration: none; }
-    .section-heading a:hover { text-decoration: underline; }
+    .chapter:target:focus { outline: none; }
+    .chapter + .chapter { border-top: 1px solid var(--line); }
+    .chapter h2 { font-size: 1.375rem; }
+    .section-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem 0.625rem; }
+    .section-heading a, .overview-row h2 a { color: inherit; text-decoration: none; }
+    .section-heading a:hover, .overview-row h2 a:hover { text-decoration: underline; }
     .entry-id, .description, .empty { color: var(--muted); }
-    .description { margin-top: 0.5rem; max-width: 46rem; white-space: pre-line; }
+    .entry-id { padding: 0.125rem 0.4rem; border-radius: 0.375rem; background: var(--selected); font-size: 0.75rem; }
+    .description { margin-top: 0.5rem; max-width: 46rem; white-space: pre-line; font-size: 0.9375rem; }
     .empty { padding-block: 1.5rem; }
-    .entry-links { margin-top: 0.85rem; }
-    .entry-links, .overview-entries { display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem; font-size: 0.875rem; }
+    .entry-links { display: flex; align-items: center; flex-wrap: wrap; margin-top: 0.875rem; gap: 0.4rem 1.25rem; font-size: 0.8125rem; font-weight: 500; }
+    .entry-links button { min-height: 2rem; font-size: inherit; padding: 0.25rem 0.75rem; }
+    .expanded { width: 100%; height: 100%; max-width: none; max-height: none; padding: 0; border: 0; background: var(--paper); color: var(--ink); }
+    .expanded[open] { display: flex; flex-direction: column; }
+    .expanded header { display: flex; gap: 0.75rem; align-items: center; padding: 0.625rem 1rem; border-bottom: 1px solid var(--line); }
+    .expanded code { min-width: 0; color: var(--muted); }
+    .expanded button { flex: none; margin-left: auto; }
+    .expanded iframe { border: 0; width: 100%; min-height: 0; flex: 1; }
     .entry-tokens { margin-top: 0.75rem; }
-    .entry-tokens summary { width: fit-content; padding-block: 0.35rem; cursor: pointer; color: var(--accent); font-size: 0.875rem; font-weight: 650; }
+    .entry-tokens summary { width: fit-content; padding-block: 0.35rem; cursor: pointer; color: var(--accent); font-size: 0.875rem; font-weight: 500; }
     .entry-tokens dl { margin-top: 0.3rem; }
-    .overview-row { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: 0.55rem 1.75rem; padding-block: 1.45rem; }
-    .overview-row h2 { font-size: 1.125rem; }
-    .overview-row h2 a { color: var(--ink); }
-    .overview-entries { align-self: center; }
-    .overview-entries code { color: var(--muted); }
+    .overview-row { display: grid; grid-template-columns: 9rem minmax(0, 1fr); gap: 0.75rem 1.5rem; padding-block: 1.625rem; border-bottom: 1px solid var(--line); }
+    .overview-row h2 { font-size: 1rem; padding-block: 0.45rem; }
+    .overview-entries { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; font-size: 0.875rem; }
+    .overview-entries a { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; padding: 0.375rem 0.75rem; border: 1px solid var(--line); border-radius: var(--control-radius); box-shadow: var(--shadow); text-decoration: none; font-weight: 500; }
+    .overview-entries a:hover { background: var(--selected); }
+    .overview-entries code { color: var(--muted); font-size: 0.75rem; }
 
-    .foundation-body { margin-top: 1rem; }
-    .swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 9rem), 1fr)); gap: 1.35rem 1rem; }
+    .foundation-body { margin-top: 1.25rem; }
+    .swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr)); gap: 1.5rem 1rem; }
     .swatch { min-width: 0; }
-    .swatch-field { display: block; height: 3.75rem; border: 1px solid var(--line); border-radius: 0.25rem; overflow: hidden; background: repeating-conic-gradient(#e9ece9 0% 25%, #fff 0% 50%) 0 / 12px 12px; }
+    .swatch-field { display: block; height: 4.5rem; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: repeating-conic-gradient(#e5e5e5 0% 25%, #fff 0% 50%) 0 / 12px 12px; }
     .swatch-field > span { display: block; height: 100%; }
-    .swatch dt { margin-top: 0.4rem; }
+    .swatch dt { margin-top: 0.5rem; }
     .swatch dd, .token-line dd { color: var(--muted); }
     .measure-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr)); gap: 1rem; }
-    .measure { padding: 0.75rem; background: var(--muted-paper); border-top: 1px solid var(--line); }
+    .measure { padding: 1rem; border: 1px solid var(--line); border-radius: var(--radius); }
     .measure-figure { display: flex; min-height: 3.75rem; align-items: center; }
     .spacing-bar { display: block; height: 0.85rem; max-width: 100%; background: var(--accent); }
     .radius-shape { width: 4rem; height: 2.75rem; border: 1px solid var(--accent); background: var(--selected); }
     .measure dd { color: var(--muted); }
-    .type-role { padding-block: 1rem; border-top: 1px solid var(--line); }
+    .type-role { padding-block: 1rem; }
     .type-role h3 { font-size: 0.95rem; }
     .type-sample { margin-block: 0.75rem; }
-    .token-line { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.75rem; border-bottom: 1px solid var(--line); padding-block: 0.4rem; }
+    .token-line { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.75rem; border-bottom: 1px solid var(--line); padding-block: 0.55rem; }
 
-    .preview { min-width: 0; margin: 1.05rem 0 0; border: 1px solid var(--line); border-radius: 0.3rem; background: var(--muted-paper); }
-    .preview-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.9rem; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 0.8125rem; }
-    .preview-tools output { color: inherit; font-size: inherit; }
+    .preview { min-width: 0; margin: 1.25rem 0 0; border: 1px solid var(--line); border-radius: calc(var(--radius) * 1.4); background: var(--muted-paper); overflow: clip; }
+    .preview-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.9rem; padding: 0.625rem 1rem; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 0.8125rem; background: var(--paper); }
+    .preview-tools output { color: inherit; font-size: inherit; font-variant-numeric: tabular-nums; }
     .preview-scroll { min-width: 0; overflow: auto; }
     .preview-scroll:focus-visible { outline-offset: -2px; }
-    .preview iframe { display: block; width: 100%; height: 3rem; margin-inline: auto; border: 0; background: var(--paper); }
-    .preview iframe[data-loading] { visibility: hidden; }
+    .preview iframe { display: block; width: 100%; height: 65vh; margin-inline: auto; border: 0; background: var(--paper); }
     .preview iframe:focus-visible { outline-offset: -2px; }
 
     @media (max-width: 46rem) {
       .topbar { position: static; }
       .shell { display: block; }
-      .sidebar { position: static; max-height: none; padding: 0.55rem 0; border-bottom: 1px solid var(--line); overflow: visible; }
+      .sidebar { position: static; height: auto; padding: 0.55rem 0; border-inline-end: 0; border-bottom: 1px solid var(--line); overflow: visible; }
       .sidebar-label { display: none; }
       .sidebar summary { display: list-item; cursor: pointer; padding: 0.45rem 0.125rem; font-size: 0.875rem; font-weight: 650; }
       .sidebar details[open] nav { padding-block: 0.3rem; }
@@ -124,9 +101,9 @@
       .overview-row { grid-template-columns: minmax(0, 1fr); }
     }
     @media (max-width: 34rem) {
-      .topbar-inner { align-items: flex-start; flex-direction: column; gap: 0.4rem; }
-      .brand { max-width: 100%; }
-      .controls select { min-height: 2rem; }
+      .topbar-inner { align-items: stretch; flex-direction: column; gap: 0.75rem; padding-block: 1rem; }
+      .controls { justify-content: space-between; flex-wrap: wrap; }
+      .overview-row { padding-block: 1.125rem; gap: 0.375rem; }
       .token-line { grid-template-columns: minmax(0, 1fr); gap: 0; }
     }
     /* Comparison frames share the navigation, theme and viewport of the parent. */
@@ -135,8 +112,8 @@
     .compare .shell { display: block; max-width: none; padding: 0; }
     .compare main { padding: 0; }
     .compare .intro, .compare .overview-row, .compare .chapter { padding: 1rem; }
-    .compare .preview { border: 0; margin: 0; }
-    .compare .preview iframe { max-width: none; }
+    .compare .preview { border: 0; margin: 0; border-radius: 0; }
+    .compare .preview iframe { max-width: none; height: 100vh; }
     .compare main a { color: inherit; pointer-events: none; text-decoration: none; }
   </style>
 </head>
@@ -164,11 +141,12 @@
     // The generator inserts script-safe JSON here.
     const data = __CATALOG_DATA__;
     const pages = {
-      index: { label: '개요', description: '공통 디자인을 비교하는 예시입니다. 실제 동작은 제품의 컴포넌트 미리보기에서 확인하세요.' },
-      foundations: { label: '기초 스타일' },
-      components: { label: '컴포넌트' },
-      patterns: { label: '패턴' },
-      layouts: { label: '페이지 템플릿' },
+      index: { label: '개요', icon: 'M3 4h7v9H3z M14 4h7v5h-7z M3 17h7v3H3z M14 13h7v7h-7z',
+        description: '테마별 스타일과 구성 예시를 확인하세요. 실제 동작은 제품의 컴포넌트 미리보기에서 확인할 수 있습니다.' },
+      foundations: { label: '기초 스타일', icon: 'M4 3h6v15a3 3 0 0 1-6 0z M10 10l5-5 4 4-10 11 M14 15h7v6H7 M7 17v1' },
+      components: { label: '컴포넌트', icon: 'M12 2l4 4-4 4-4-4z M6 8l4 4-4 4-4-4z M18 8l4 4-4 4-4-4z M12 14l4 4-4 4-4-4z' },
+      patterns: { label: '패턴', icon: 'M12 3l10 5-10 5L2 8z M2 12l10 5 10-5 M2 16l10 5 10-5' },
+      layouts: { label: '페이지 템플릿', icon: 'M3 4h18v16H3z M3 9h18 M9 9v11' },
     };
     const tokenGroups = [
       { id: 'colors', label: '색상' },
@@ -294,12 +272,19 @@
 
     function renderNav() {
       const list = node('ul');
-      for (const [page, { label }] of Object.entries(pages)) {
+      for (const [page, { label, icon: shape }] of Object.entries(pages)) {
         const entries = pageEntries(page);
         if (page !== 'index' && !entries.length) continue;
         const row = node('li');
         const link = catalogLink(label, page);
         link.className = 'nav-link';
+        const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        icon.setAttribute('viewBox', '0 0 24 24');
+        icon.setAttribute('aria-hidden', 'true');
+        const path = document.createElementNS(icon.namespaceURI, 'path');
+        path.setAttribute('d', shape);
+        icon.append(path);
+        link.prepend(icon);
         row.append(link);
         if (page === data.page) {
           link.setAttribute('aria-current', 'page');
@@ -322,10 +307,10 @@
     function renderIntro() {
       const intro = node('div', null, 'intro');
       const accepted = data.status === 'Accepted';
-      const status = node('p', accepted ? '디자인 기준 채택됨' : '디자인 기준 초안', 'status');
+      const status = node('span', accepted ? '채택됨' : '초안', 'status');
       status.toggleAttribute('data-accepted', accepted);
       const { label, description } = pages[data.page];
-      intro.append(status, node('h1', data.page === 'index' ? '디자인 카탈로그' : label));
+      intro.append(node('h1', data.page === 'index' ? '디자인 카탈로그' : label), status);
       if (description) intro.append(node('p', description));
       main.append(intro);
     }
@@ -343,7 +328,7 @@
           const li = node('li');
           const link = catalogLink(entry.name ?? entry.label, page, entry.id);
           li.append(link);
-          if (page !== 'foundations' && entry.name !== entry.id) li.append(' ', node('code', entry.id));
+          if (page !== 'foundations' && entry.name !== entry.id) link.append(node('code', entry.id));
           list.append(li);
         }
         row.append(heading, list);
@@ -471,13 +456,12 @@
       }
     }
 
-    function makePreview(item, widths, css) {
+    function makePreview(item, widths, previewDocument) {
       const preview = node('div', null, 'preview');
       const scroll = node('div', null, 'preview-scroll');
       const frame = node('iframe');
       frame.title = `${item.name} 미리보기`;
       frame.setAttribute('sandbox', 'allow-same-origin');
-      frame.setAttribute('data-loading', '');
       scroll.append(frame);
       preview.append(scroll);
 
@@ -513,51 +497,84 @@
           else scroll.removeAttribute('tabindex');
         }
       };
-      let observer;
-      const applyTheme = () => {
-        const doc = frame.contentDocument;
-        if (!doc?.body || frame.hasAttribute('data-loading')) return;
-        setTokenVariables(doc.documentElement.style, theme.tokens);
-      };
-      themeEffects.push(applyTheme);
-      frame.addEventListener('load', () => {
-        const doc = frame.contentDocument;
-        if (!doc?.body) return;
-        observer?.disconnect();
-        frame.removeAttribute('data-loading');
-        applyTheme();
-        const measure = () => {
-          const height = Math.max(doc.body.scrollHeight, doc.body.getBoundingClientRect().bottom + doc.documentElement.scrollTop);
-          const pixels = `${Math.max(48, Math.ceil(height + frame.clientHeight - doc.documentElement.clientHeight))}px`;
+      // An outer sandbox can prevent DOM access even with allow-same-origin here.
+      // Only auto-sizing and in-place updates need access to the child document.
+      let doc;
+      themeEffects.push(() => {
+        if (doc) setTokenVariables(doc.documentElement.style, theme.tokens);
+        else frame.srcdoc = previewDocument(item.html);
+      });
+      const measure = () => {
+        if (doc?.body) {
+          const { body, documentElement: root } = doc;
+          const height = Math.max(body.scrollHeight, body.getBoundingClientRect().bottom + root.scrollTop);
+          const pixels = `${Math.max(48, Math.ceil(height + frame.clientHeight - root.clientHeight))}px`;
           if (frame.style.height !== pixels) frame.style.height = pixels;
-          updateWidth();
-        };
-        let pending = false;
-        observer = new ResizeObserver(() => {
-          if (pending) return;
-          pending = true;
-          requestAnimationFrame(() => {
-            pending = false;
-            measure();
-          });
+        }
+        updateWidth();
+      };
+      let pending = false;
+      const observer = new ResizeObserver(() => {
+        if (pending) return;
+        pending = true;
+        requestAnimationFrame(() => {
+          pending = false;
+          measure();
         });
-        observer.observe(doc.body);
-        observer.observe(scroll);
-        observer.observe(frame);
+      });
+      observer.observe(scroll);
+      observer.observe(frame);
+      frame.addEventListener('load', () => {
+        if (doc?.body) observer.unobserve(doc.body);
+        doc = frame.contentDocument;
+        if (doc?.body) {
+          doc.documentElement.style.overflowY = 'hidden';
+          observer.observe(doc.body);
+        }
         measure();
       });
-      frame.srcdoc = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${framePolicy}"><style>html{overflow-y:hidden}body{margin:0}\n${css}</style></head><body>${item.html}</body></html>`;
+      frame.srcdoc = previewDocument(item.html);
       return preview;
+    }
+
+    function expandPreview(item, previewDocument) {
+      const dialog = node('dialog', null, 'expanded');
+      dialog.setAttribute('aria-label', `${item.name} 예시`);
+      const header = node('header');
+      const close = node('button', '닫기');
+      close.addEventListener('click', () => dialog.close());
+      header.append(node('strong', item.name));
+      const source = item.links[0]?.url;
+      if (source) header.append(node('code', `원본: ${decodeURIComponent(source)}`));
+      header.append(close);
+      const frame = node('iframe');
+      frame.title = `${item.name} 미리보기`;
+      frame.setAttribute('sandbox', '');
+      frame.srcdoc = previewDocument(item.html);
+      dialog.append(header, frame);
+      dialog.addEventListener('close', () => dialog.remove());
+      document.body.append(dialog);
+      dialog.showModal();
     }
 
     function renderEntries() {
       const entries = data.sections[data.page];
       if (!entries.length) main.append(node('p', '정의된 항목이 없습니다.', 'empty'));
-      // Escape raw-text end tags in shared CSS, not markup in the sandboxed fragment.
-      const css = data.css.replace(/<(?=\/style)/gi, '\\3c ');
+      // Serialize tokens through CSSOM, then escape raw-text end tags in both CSS sources.
+      let head;
+      const previewDocument = html => {
+        if (!head) {
+          const vars = document.createElement('div').style;
+          setTokenVariables(vars, theme.tokens);
+          const css = `html{-webkit-print-color-adjust:exact;print-color-adjust:exact}body{margin:0}\n${data.css}\n:root{${vars.cssText}}`.replace(/<(?=\/style)/gi, '\\3c ');
+          head = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${framePolicy}"><style>${css}</style></head><body>`;
+        }
+        return head + html + '</body></html>';
+      };
+      themeEffects.push(() => { head = null; });
       if (comparing && location.hash) {
         const item = entries.find(entry => entry.id === location.hash.slice(1));
-        if (item) main.append(makePreview(item, false, css));
+        if (item) main.append(makePreview(item, false, previewDocument));
         else main.append(node('p', '비교할 항목이 없습니다.', 'empty'));
         return;
       }
@@ -565,16 +582,27 @@
         const section = chapter(item.id, item.name, true);
         if (item.description) section.append(node('p', item.description, 'description'));
         const references = node('ul', null, 'entry-links');
-        for (const { name, url, page, id } of item.links) {
-          const link = page ? catalogLink(name, page, id) : referenceLink(name, url);
-          if (!link) continue;
-          if (page) themeEffects.push(() => { link.href = pageHref(page, id); });
+        const addLink = link => {
           const li = node('li');
           li.append(link);
           references.append(li);
+        };
+        if (item.html && !comparing) {
+          const preview = node('button', '예시만 보기');
+          preview.setAttribute('aria-haspopup', 'dialog');
+          preview.addEventListener('click', () => expandPreview(item, previewDocument));
+          addLink(preview);
+        }
+        for (const [index, { name, url, page, id }] of item.links.entries()) {
+          // The working copy starts with an unstyled source fragment. Git snapshots only link to pages.
+          if (index === 0 && url) continue;
+          const link = page ? catalogLink(name, page, id) : referenceLink(name, url);
+          if (!link) continue;
+          if (page) themeEffects.push(() => { link.href = pageHref(page, id); });
+          addLink(link);
         }
         if (references.childElementCount) section.append(references);
-        if (item.html) section.append(makePreview(item, !comparing && data.page !== 'components', css));
+        if (item.html) section.append(makePreview(item, !comparing && data.page !== 'components', previewDocument));
         if (data.page === 'components' && item.tokens?.length) section.append(usageTokens(item.tokens));
         main.append(section);
       }

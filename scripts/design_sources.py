@@ -1,7 +1,6 @@
-"""Read design inputs at their repository paths, optionally overlaid by a proposal."""
+"""Read design inputs from the working tree and assemble shared HTML fragments."""
 
 from base64 import b64encode
-from dataclasses import replace
 from hashlib import sha256
 from html import escape
 from html.parser import HTMLParser
@@ -12,7 +11,7 @@ import re
 from urllib.parse import quote
 
 from design_check import Scenes
-from docs_check import local_target, rows
+from docs_check import local_target
 
 
 INCLUDE = re.compile(r"<!--\s*include:\s*(\S+?)(?:\s+(\{[^\r\n]*?\}))?\s*-->")
@@ -29,25 +28,10 @@ def relative_url(folder, path):
 
 
 class Sources:
-    def __init__(self, root, preview=False):
+    def __init__(self, root, read=read_text):
         self.root = root
-        self.overlay = root / '.work/tmp/design-proposal' if preview else None
+        self.read = read
         self._fragments = {}
-
-    def physical(self, path):
-        if self.overlay:
-            proposed = self.overlay / path.relative_to(self.root)
-            if proposed.is_file():
-                if proposed.resolve() != proposed:
-                    raise ValueError(f"변경안에서 연결 파일을 사용할 수 없습니다: {proposed}")
-                return proposed
-        return path
-
-    def table_rows(self, path):
-        # Relative links in an overlay keep the meaning they have in the project.
-        physical = self.physical(path)
-        for row in rows(physical):
-            yield replace(row, source=path) if physical != path else row
 
     def source(self, owner, url, extensions):
         target = local_target(self.root, owner, url)
@@ -66,7 +50,7 @@ class Sources:
             chain = ' → '.join(file.name for file in (*stack, path))
             raise ValueError(f"HTML 조각 순환 참조: {chain}")
         if path not in self._fragments:
-            text = read_text(self.physical(path)).strip()
+            text = self.read(path).strip()
             if not text or re.search(r"<(?:script|style|link|iframe|base|meta|html|body)\b", text, re.I):
                 raise ValueError(f"{path.name}: 스크립트와 스타일을 제외한 본문 HTML 조각이 필요합니다.")
             self._fragments[path] = text

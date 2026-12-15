@@ -140,8 +140,9 @@ class Row:
                 error(self.source, self.line, f"'{key}' 항목을 채워야 합니다.")
 
 
-def rows(path):
-    for table in SyntaxTreeNode(parse(path)).children:
+def rows(path, *, text=None):
+    tokens = parse(path) if text is None else MARKDOWN.parse(text)
+    for table in SyntaxTreeNode(tokens).children:
         if table.type != "table":
             continue
         head, *bodies = table.children

@@ -8,19 +8,15 @@ default:
 docs-check:
     @uv run --script scripts/docs_check.py
 
-# 채택 상태를 유지하며 변경안을 임시 폴더에만 생성
-design-preview:
-    @uv run --script scripts/design_catalog.py --preview
-
-# 변경안을 다시 생성하고 채택본과 나란히 비교
-design-compare:
-    @uv run --script scripts/design_catalog.py --compare
+# 이전 채택 커밋 또는 대상 브랜치와 현재 디자인 비교
+design-compare base:
+    @uv run --script scripts/design_catalog.py --compare "{{ if base =~ '^[[:alnum:]_./-]+$' { base } else { error('기준 브랜치 이름 또는 커밋 해시가 필요합니다.') } }}"
 
 # 스펙에 원본을 연결한 화면별 HTML 시안 생성
 design-mockups:
     @uv run --script scripts/design_catalog.py --mockups
 
-# DESIGN.md와 표현 원본에서 구현 전 시각 카탈로그 생성
+# DESIGN.md 상태에 맞춰 docs/design/catalog/ 생성
 design-catalog:
     @uv run --script scripts/design_catalog.py
 
