@@ -28,8 +28,14 @@ design-catalog-example:
 design-catalog-browser:
     @uv run --script scripts/test_catalog_browser.py
 
-# 디자인 선택, 시안 채택 범위와 시각 카탈로그 대조
+# 디자인 선택·시안·카탈로그 대조 후 설정된 제품 구현 검사
 design-check: docs-check _design-docs _design-catalog
+    @echo design-check: 디자인 문서 검사 통과
+    @{{ if path_exists("design-check.toml") == "true" { "just design-implementation" } else { "echo design-implementation: 제품 구현 검사 미설정 - not configured" } }}
+
+# 실제 화면 CSS, 공통 요소 사용과 기준 이미지 대조 (design-check.toml 필수)
+design-implementation:
+    @uv run --script scripts/design_implementation.py
 
 _design-docs:
     @uv run --script scripts/design_check.py
