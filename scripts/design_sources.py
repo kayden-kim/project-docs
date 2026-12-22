@@ -2,7 +2,7 @@
 
 from base64 import b64encode
 from hashlib import sha256
-from html import escape
+from html import escape, unescape
 from html.parser import HTMLParser
 import json
 import os
@@ -17,6 +17,8 @@ from docs_check import local_target
 INCLUDE = re.compile(r"<!--\s*include:\s*(\S+?)(?:\s+(\{[^\r\n]*?\}))?\s*-->")
 PARAM = re.compile(r"\[\[([a-zA-Z0-9_-]+)\]\]")
 PAIR = re.compile(r"[A-Za-z0-9_-]+:[A-Za-z0-9_-]+")
+IMAGE = re.compile(r"""(<img\b[^>]*?\ssrc\s*=\s*)(["'])(.*?)\2""", re.I | re.S)
+IMAGE_TYPES = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".webp": "webp", ".svg": "svg+xml"}
 
 
 def read_text(path):
@@ -28,9 +30,10 @@ def relative_url(folder, path):
 
 
 class Sources:
-    def __init__(self, root, read=read_text):
+    def __init__(self, root, read=read_text, read_bytes=Path.read_bytes):
         self.root = root
         self.read = read
+        self.read_bytes = read_bytes
         self._fragments = {}
 
     def source(self, owner, url, extensions):
@@ -44,6 +47,14 @@ class Sources:
                (design_dir / 'catalog', design_dir / 'mockups', self.root / '.work')):
             raise ValueError(f"생성한 파일이나 임시 파일을 원본으로 쓸 수 없습니다: {url}")
         return path
+
+    def embed(self, owner, match):
+        url = unescape(match[3])
+        if url.startswith("data:"):
+            return match[0]
+        image = self.source(owner, url, IMAGE_TYPES)
+        data = b64encode(self.read_bytes(image)).decode()
+        return f"{match[1]}{match[2]}data:image/{IMAGE_TYPES[image.suffix.lower()]};base64,{data}{match[2]}"
 
     def fragment(self, path, params=None, stack=()):
         if path in stack:
@@ -65,7 +76,7 @@ class Sources:
         def literal(part):
             if re.search(r"<!--\s*include\b", part):
                 raise ValueError(f"{path.name}: include 경로와 JSON 형식을 확인하세요.")
-            return PARAM.sub(substitute, part)
+            return IMAGE.sub(lambda match: self.embed(path, match), PARAM.sub(substitute, part))
 
         # Only expand directives in the original text. Parameter values are inert.
         chunks = []

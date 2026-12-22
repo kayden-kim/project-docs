@@ -341,7 +341,7 @@ def accepted_catalog(design, root, ref, pinned):
         commit = history.design_commit(ref)
         if pinned != "없음" and commit.decode() != pinned.lower():
             raise ValueError("비교 기준이 DESIGN.md의 이전 채택 커밋과 다릅니다.")
-        sources = Sources(root, partial(history.text_at, commit))
+        sources = Sources(root, partial(history.text_at, commit), partial(history.bytes_at, commit))
         folder = design.parent / "catalog"
         tables, metadata = design_tables(sources, design)
         data = catalog(sources, design, folder, tables, metadata)

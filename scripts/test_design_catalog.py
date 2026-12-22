@@ -4,6 +4,7 @@
 # ///
 """Exercise the catalog against a disposable copy of the example project."""
 
+from base64 import b64encode
 from contextlib import redirect_stderr, redirect_stdout
 from html.parser import HTMLParser
 from io import StringIO
@@ -447,6 +448,29 @@ class CatalogTests(CatalogProject):
             self.assertIn("새 표현", (self.published / (page + ".html")).read_text(encoding="utf-8"))
         self.assertIn("새 표현", output.read_text(encoding="utf-8"))
         self.assertEqual("<p>수동 시안</p>", manual.read_text(encoding="utf-8"))
+
+    def test_captured_images_are_embedded_from_the_matching_revision(self):
+        image = self.folder / "captures/ready.png"
+        image.parent.mkdir()
+        image.write_bytes(b"\x89PNG before")
+        button = self.folder / "Button.html"
+        button.write_text(button.read_text(encoding="utf-8")
+                          + '<img alt="네이티브 버튼" src="captures/[[missing]].png">', encoding="utf-8")
+        self.design.write_text(self.accepted, encoding="utf-8")
+        self.run_catalog("입력값 누락: missing")
+        button.write_text(button.read_text(encoding="utf-8").replace("[[missing]]", "ready"), encoding="utf-8")
+        self.run_catalog()
+        self.snapshot()
+        before = b64encode(b"\x89PNG before").decode()
+        self.assertIn(f"data:image/png;base64,{before}", self.catalog_data()["sections"]["components"][0]["html"])
+        image.write_bytes(b"\x89PNG after")
+        self.run_catalog("원본과 불일치", check=True)
+        self.run_catalog(compare="HEAD")
+        page = (self.review / "compare.html").read_text(encoding="utf-8")
+        changes = json.JSONDecoder().raw_decode(page.split("const data = ", 1)[1])[0]["changes"]
+        self.assertEqual([change["id"] for change in changes], ["Button"])
+        image.unlink()
+        self.run_catalog("ready.png")
 
     def test_includes_are_relative_escape_values_and_reject_cycles(self):
         nested = self.folder / "nested"

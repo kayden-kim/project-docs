@@ -312,6 +312,11 @@ def adopted_scenes(root, mockup, spec, commit, current, history, error, notice):
     return before
 
 
+def scope_size(scope):
+    """Count the leading scope parts that must match; '전체' covers everything below it."""
+    return scope.index("전체") if "전체" in scope else len(scope)
+
+
 def check_shortcuts(root, row, target, anchors, matched, error):
     missing = {frame[:2] for frame in matched}
     for url in row.urls("화면·상태 바로가기"):
@@ -433,13 +438,16 @@ class History:
             return "error", f"시안 버전 해시와 같은 이름의 Git 참조가 있습니다. 전체 커밋 해시를 쓰세요: {version}"
         return "manual", f"로컬 Git 기록에 커밋 {version}이 없습니다(얕은 복제일 수 있습니다)"
 
-    def text_at(self, commit, path):
+    def bytes_at(self, commit, path):
         if self.prefix is None:
             raise ValueError("로컬 Git 기록을 읽을 수 없습니다.")
         kind, _, content = self.object(commit + b":" + self.prefix + path.relative_to(self.root).as_posix().encode())
         if kind != "blob":
             raise ValueError(f"기준 커밋 {commit.decode()[:12]}에 {path.relative_to(self.root)} 파일이 없습니다.")
-        return content.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+        return content
+
+    def text_at(self, commit, path):
+        return self.bytes_at(commit, path).decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
 
     def design_commit(self, ref):
         commit = self.git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}")
@@ -606,7 +614,7 @@ def check_index(root, design, status, base, owners, mockups, history, error, not
             versioned = decision == "Accepted" and check_mockup_decision(row, error)
             if row.link(root, "대상 화면 스펙") != owners.get(target):
                 error(index, row.line, "시안을 연결한 스펙과 대상 화면 스펙이 다릅니다.")
-            size = scope.index("전체") if "전체" in scope else len(scope)
+            size = scope_size(scope)
             parser = mockups[target]
             matched = {frame for frame in parser.frames if frame[:size] == scope[:size]}
             if not all(scope) or any(x != "전체" for x in scope[size:]) or not matched:

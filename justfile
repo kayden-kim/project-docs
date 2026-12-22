@@ -33,9 +33,9 @@ design-check: docs-check _design-docs _design-catalog
     @echo design-check: 디자인 문서 검사 통과
     @{{ if path_exists("design-check.toml") == "true" { "just design-implementation" } else { "echo design-implementation: 제품 구현 검사 미설정 - not configured" } }}
 
-# 실제 화면 CSS, 공통 요소 사용과 기준 이미지 대조 (design-check.toml 필수)
-design-implementation:
-    @uv run --script scripts/design_implementation.py
+# 실제 화면 CSS, 공통 요소 사용, 채택 시안·기준 이미지 대조 (design-check.toml 필수, 수정 중에는 화면 이름 지정)
+design-implementation *screens:
+    @uv run --script scripts/design_implementation.py {{ if screens =~ '^[A-Za-z0-9_ -]*$' { screens } else { error('화면 이름은 영문·숫자·밑줄·붙임표로 지정하세요.') } }}
 
 _design-docs:
     @uv run --script scripts/design_check.py

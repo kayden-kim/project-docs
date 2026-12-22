@@ -4,8 +4,9 @@
 # ///
 """Exercise product checks in small, isolated working trees with real browser renders."""
 
+from base64 import b64encode
 from contextlib import redirect_stderr, redirect_stdout
-from io import StringIO
+from io import BytesIO, StringIO
 import os
 from pathlib import Path
 import shutil
@@ -16,7 +17,7 @@ import tomllib
 import unittest
 
 from PIL import Image
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
@@ -37,6 +38,23 @@ width = 320
 height = 240
 theme = "light"
 '''
+INDEX = '''| 문서 | 상태 | 화면 ID | 화면 상태 | 영역 | 시안 버전 |
+| --- | --- | --- | --- | --- | --- |
+'''
+
+
+def png(color, dot=None, size=(40, 30)):
+    image = Image.new("RGB", size, color)
+    if dot:
+        image.putpixel(dot, (1, 2, 3))
+    output = BytesIO()
+    image.save(output, "PNG")
+    return output.getvalue()
+
+
+def captured(name, image):
+    source = b64encode(image).decode()
+    return f'<img data-capture="{name}" alt="주문 목록" src="data:image/png;base64,{source}">'
 
 
 class Project(unittest.TestCase):
@@ -48,13 +66,32 @@ class Project(unittest.TestCase):
         self.css = self.root / "views/orders.css"
         self.css.parent.mkdir()
 
-    def check_config(self, settings, expected, message):
+    def check_config(self, settings, expected, *messages, names=()):
         (self.root / "design-check.toml").write_text(settings, encoding="utf-8")
         output = StringIO()
         with redirect_stdout(output), redirect_stderr(output):
-            result = checks.main(self.root)
+            result = checks.main(self.root, names)
         self.assertEqual(result, expected, output.getvalue())
-        self.assertIn(message, output.getvalue())
+        for message in messages:
+            self.assertIn(message, output.getvalue())
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                                        *args], cwd=self.root, text=True).strip()
+
+    def adopt(self, html, scope="SCR-001 | 정상 | 전체", status="Accepted"):
+        """Record the mockup in Git and register that version for the given scope."""
+        mockup = self.root / "docs/design/mockups/orders.html"
+        mockup.parent.mkdir(parents=True, exist_ok=True)
+        mockup.write_text(html, encoding="utf-8")
+        if not (self.root / ".git").exists():
+            self.git("init", "-q")
+        self.git("update-index", "--add", "--", "docs/design/mockups/orders.html")
+        commit = self.git("commit-tree", self.git("write-tree"), "-m", "mockup")
+        (self.root / "docs/design/README.md").write_text(
+            f"{INDEX}| [주문](mockups/orders.html) | {status} | {scope} | {commit} |\n", encoding="utf-8")
+        docs_check.parse.cache_clear()
+        return commit
 
 
 class StyleTests(Project):
@@ -132,15 +169,11 @@ class StyleTests(Project):
             self.violations(css)
 
     def test_adoption_keeps_only_the_original_count_in_each_file_and_scope(self):
-        def git(*args):
-            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
-                                            *args], cwd=self.root, text=True).strip()
-
         css = ".old { gap:2px; }"
         self.css.write_text(css, encoding="utf-8")
-        git("init", "-q")
-        git("update-index", "--add", "--", "views/orders.css")
-        base = git("commit-tree", git("write-tree"), "-m", "before")
+        self.git("init", "-q")
+        self.git("update-index", "--add", "--", "views/orders.css")
+        base = self.git("commit-tree", self.git("write-tree"), "-m", "before")
         self.config["css_base"] = base
         log = StringIO()
         with redirect_stdout(log):
@@ -171,7 +204,86 @@ class StyleTests(Project):
             self.violations(".orders { gap: var(--gap); }")
 
 
-class BrowserTests(Project):
+class CaptureTests(Project):
+    SETTINGS = "only = 'captures'\n[captures]\ncommand = ['{python}', 'render.py']\n"
+
+    def setUp(self):
+        super().setUp()
+        self.settings = self.SETTINGS.format(python=sys.executable)
+        self.output = self.root / "output"
+        self.output.mkdir()
+        # Stands in for a native renderer: it writes what the product currently looks like.
+        (self.root / "render.py").write_text(
+            "import os, shutil\nshutil.copytree('output', os.environ['DESIGN_CAPTURE_DIR'], dirs_exist_ok=True)\n",
+            encoding="utf-8")
+        self.ready = png("white")
+        self.scene = f'<section id="ready" data-screen="SCR-001" data-state="정상">{captured("ready-dark", self.ready)}</section>'
+        self.draft = f'<section id="error" data-screen="SCR-001" data-state="오류">{captured("error-dark", png("red"))}</section>'
+
+    def test_adopted_capture_is_the_reference_even_after_the_mockup_is_regenerated(self):
+        self.adopt(self.scene + self.draft)
+        (self.output / "ready-dark.png").write_bytes(self.ready)
+        self.check_config(self.settings, 0, "채택 캡처 대조 1개, 오류 0개")
+        changed = png("white", dot=(3, 20))
+        (self.output / "ready-dark.png").write_bytes(changed)
+        (self.root / "docs/design/mockups/orders.html").write_text(
+            self.scene.replace(b64encode(self.ready).decode(), b64encode(changed).decode()), encoding="utf-8")
+        self.check_config(self.settings, 1, "ready-dark: 채택 시안과 다름 · docs/design/mockups/orders.html#ready",
+                          "픽셀 변경 영역: (3, 20, 4, 21)", "비교 화면 .work/captures/design-check/compare.html")
+
+    def test_missing_output_failed_command_and_empty_target_cannot_pass(self):
+        self.adopt(self.scene)
+        self.check_config(self.settings, 1, "ready-dark: 캡처 명령이 이미지를 만들지 않았습니다")
+        (self.output / "ready-dark.png").write_bytes(self.ready)
+        self.check_config(self.settings, 0, "오류 0개")
+        self.check_config(self.settings.replace("render.py", "absent.py"), 1, "캡처 명령 실패")
+        self.adopt(self.scene, status="Draft")
+        self.check_config(self.settings, 1, "대조할 data-capture 이미지를 찾지 못했습니다")
+        self.adopt(self.scene.replace("data:image/png;base64,", "captures/ready.png?"))
+        self.check_config(self.settings, 1, "고유한 PNG 캡처가 아닙니다: ready-dark")
+
+    def test_unreadable_adopted_version_is_not_judged_by_the_current_file(self):
+        self.adopt(self.scene + self.draft)
+        (self.output / "ready-dark.png").write_bytes(self.ready)
+        (self.root / "docs/design/mockups/orders.html").write_text(self.scene.partition("<img")[0], encoding="utf-8")
+        index = self.root / "docs/design/README.md"
+        adopted = index.read_text(encoding="utf-8")
+        for version, expected, message in (("0" * 40, 1, "채택 버전을 로컬 Git에서 읽을 수 없습니다"),
+                                           ("[v1](https://example.org/v1)", 0, "수동 대조 필요")):
+            index.write_text(f"{adopted}| [주문](mockups/orders.html) | Accepted | SCR-001 | 오류 | 전체 | {version} |\n",
+                             encoding="utf-8")
+            docs_check.parse.cache_clear()
+            self.check_config(self.settings, expected, message)
+
+    def test_malformed_screens_are_a_setting_error_even_with_a_screen_name(self):
+        self.check_config('only = "browser"\nscreens = 1\n[components]\nbutton = ".ui-button"\n', 1,
+                          "screens에 실제 화면", names=["orders"])
+
+    def test_named_captures_limit_the_run_but_unknown_names_fail(self):
+        (self.root / "render.py").write_text(
+            "import os, shutil\nfor name in os.environ['DESIGN_CAPTURE_NAMES'].split():\n"
+            "    shutil.copy(f'output/{name}.png', os.environ['DESIGN_CAPTURE_DIR'])\n", encoding="utf-8")
+        light = png("gray")
+        self.adopt(self.scene.replace("</section>", captured("ready-light", light) + "</section>"))
+        (self.output / "ready-dark.png").write_bytes(self.ready)
+        (self.output / "ready-light.png").write_bytes(png("red"))
+        self.check_config(self.settings, 0, "일부 화면만 검사", "채택 캡처 대조 1개, 오류 0개", names=["ready-dark"])
+        self.check_config(self.settings, 1, "검사 대상에 없는 화면 이름: ready", names=["ready-dark", "ready"])
+        self.check_config(self.settings, 1, "ready-light: 채택 시안과 다름", "채택 캡처 대조 2개, 오류 1개")
+
+    def test_separate_changes_are_reported_as_separate_regions(self):
+        before, after = Image.new("RGB", (40, 60), "white"), Image.new("RGB", (40, 60), "white")
+        after.paste("black", (2, 3, 10, 9))
+        after.paste("black", (20, 40, 30, 45))
+        images = []
+        for image in (before, after):
+            output = BytesIO()
+            image.save(output, "PNG")
+            images.append(output.getvalue())
+        self.assertEqual(checks.image_difference(*images)[1], [(2, 3, 10, 9), (20, 40, 30, 45)])
+
+
+class BrowserProject(Project):
     @classmethod
     def setUpClass(cls):
         playwright = cls.enterClassContext(sync_playwright())
@@ -193,8 +305,120 @@ class BrowserTests(Project):
 
     def render(self, html):
         self.page.write_text(html, encoding="utf-8")
-        return checks.check_screens(self.browser, self.root, self.config)
+        self.report = []
+        return checks.check_screens(self.browser, self.root, self.config, self.report)
 
+
+class AdoptedMockupTests(BrowserProject):
+    STYLE = '''<style>body { margin: 0; font: 16px/20px sans-serif }
+        button { display: block; box-sizing: border-box; width: 80px; height: 30px; padding: 0; border: 0; font: inherit }
+        p { margin: 0 } .mockup-tools { height: 13.5px }</style>'''
+    BODY = '<button data-component="Button">검색</button><p>주문 12건</p><p>합계 30,000원</p>'
+
+    def setUp(self):
+        super().setUp()
+        self.baseline.unlink()
+        self.product = f'<!doctype html>{self.STYLE}<main data-state="ready">{self.BODY}</main>'
+        self.mockup = (f'<!doctype html>{self.STYLE}<div class="mockup-tools">목차</div>'
+                       f'<section id="error" data-screen="SCR-001" data-state="오류">조회 오류</section>'
+                       f'<section id="ready" data-screen="SCR-001" data-state="정상">{self.BODY}</section>')
+        self.screen = self.config["screens"]["orders"]
+        self.screen["mockup"] = "docs/design/mockups/orders.html#ready"
+
+    def test_difference_names_the_changed_element_and_groups_what_it_pushed_down(self):
+        self.adopt(self.mockup)
+        self.assertEqual(self.render(self.product), [])
+        taller = self.product.replace("height: 30px", "height: 36px")
+        # Regenerating the mockup from the changed product must not hide the difference.
+        (self.root / "docs/design/mockups/orders.html").write_text(
+            self.mockup.replace("height: 30px", "height: 36px"), encoding="utf-8")
+        error, = self.render(taller)
+        self.assertIn('Button "검색": 높이 30 → 36px\n', error)
+        self.assertIn('위치 이동: p "주문 12건"부터 연속한 2개 (가로 +0px, 세로 +6px)', error)
+        self.assertIn("크기 변경: (320, 70) → (320, 76)", error)
+
+    def test_different_markup_is_paired_by_label_and_missing_elements_are_named(self):
+        self.adopt(self.mockup.replace(self.BODY, self.BODY.replace(' data-component="Button"', '')))
+        nested = self.product.replace(">검색<", "><span>검색</span><")
+        self.assertEqual(self.render(nested), [])
+        error, = self.render(self.product.replace("<p>주문 12건</p>", '<p style="color:#010101">주문 13건</p>'))
+        self.assertIn('p "주문 12건": 구현에 없음', error)
+        self.assertIn('p "주문 13건": 시안에 없음', error)
+
+    def test_only_the_adopted_scope_can_be_an_implementation_reference(self):
+        self.adopt(self.mockup, scope="SCR-001 | 오류 | 전체")
+        with self.assertRaisesRegex(ValueError, "채택된 장면이 아닙니다"):
+            self.render(self.product)
+        self.adopt(self.mockup, status="Draft")
+        with self.assertRaisesRegex(ValueError, "채택된 장면이 아닙니다"):
+            self.render(self.product)
+
+    def test_partial_area_and_approved_difference_still_need_a_baseline(self):
+        version = self.adopt(self.mockup)
+        self.screen["area"] = "main"
+        self.assertIn("기준 이미지 없음", self.render(self.product)[0])
+        del self.screen["area"]
+        recolored = self.product.replace("<p>주문", '<p style="color:#010101">주문')
+        self.screen["approved_difference"] = {"version": version, "review": "DEC-7"}
+        errors = self.render(recolored)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("기준 이미지 없음", errors[0])
+        self.assertEqual(self.report[0]["approved"], "DEC-7")
+        self.adopt(self.mockup + "<!-- 새 버전 -->")
+        self.assertIn("차이를 승인한 시안 버전이 다릅니다", self.render(recolored)[0])
+        self.screen["approved_difference"]["version"] = self.adopt(self.mockup)
+        self.assertIn("approved_difference를 제거하세요", self.render(self.product)[0])
+
+    def test_theme_selection_must_match_the_mockup_and_unknown_settings_fail(self):
+        self.adopt(self.mockup.replace("목차", '''<select id="mockup.theme"><option>기본<option>다크</select>
+            <script>document.querySelector('select').onchange = event => document.body.style.color = event.target.value === '다크' ? '#fff' : ''</script>'''))
+        with self.assertRaisesRegex(ValueError, "mockup_theme"):
+            self.render(self.product)
+        self.screen["mockup_theme"] = "기본"
+        self.assertEqual(self.render(self.product), [])
+        self.screen["mockup_theme"] = "다크"
+        self.assertIn('p "주문 12건" 외 1개: color rgb(255, 255, 255) → rgb(0, 0, 0)\n', self.render(self.product)[0])
+        self.screen["mokup_theme"] = "다크"
+        with self.assertRaisesRegex(ValueError, "지원하지 않는 설정: mokup_theme"):
+            self.render(self.product)
+
+    def test_captured_scene_is_compared_with_the_page_and_shown_in_the_report(self):
+        self.page.write_text(self.product, encoding="utf-8")
+        page = self.browser.new_page(viewport={"width": 320, "height": 240}, locale="ko-KR")
+        self.addCleanup(page.close)
+        page.goto(self.page.as_uri())
+        image = page.locator("body").screenshot()
+        self.adopt(f'<section id="ready" data-screen="SCR-001" data-state="정상">{captured("orders", image)}</section>')
+        settings = (f'only = "browser"\nbrowser_version = "{self.browser.version}"\n'
+                    + SETTINGS[SETTINGS.index("[components]"):] + f'mockup = "{self.screen["mockup"]}"\n')
+
+        def run(html, expected, *messages):
+            self.page.write_text(html, encoding="utf-8")
+            result = subprocess.run([sys.executable, "-B", "-c", "import sys; from pathlib import Path; "
+                                     "import design_implementation as d; sys.exit(d.main(Path(sys.argv[1])))", str(self.root)],
+                                    cwd=ROOT / "scripts", capture_output=True, env=dict(os.environ, PYTHONUTF8="1"))
+            output = (result.stdout + result.stderr).decode("utf-8", errors="replace")
+            self.assertEqual(result.returncode, expected, output)
+            for message in messages:
+                self.assertIn(message, output)
+
+        (self.root / "design-check.toml").write_text(settings, encoding="utf-8")
+        run(self.product, 0, "채택 시안 대조 1/1개 화면")
+        run(self.product.replace("검색", "조회"), 1, "orders: 채택 시안과 다름", "픽셀 변경 영역")
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto((self.root / ".work/captures/design-check/compare.html").as_uri())
+        expect(page.get_by_role("heading", name="orders · 다름")).to_be_visible()
+        expect(page.locator(".panes img")).to_have_count(2)
+        page.get_by_label("차이만").check()
+        expect(page.locator(".region")).to_have_count(1)
+        page.get_by_label("겹쳐 보기").check()
+        page.get_by_label("구현 불투명도").fill("0")
+        expect(page.locator(".panes img").nth(1)).to_have_css("opacity", "0")
+        self.assertEqual(errors, [])
+
+
+class BrowserTests(BrowserProject):
     def test_identical_pixels_do_not_hide_duplicate_controls_and_overrides(self):
         self.assertEqual(self.render(self.html), [])
         errors = self.render(self.html.replace('data-component="Button"', 'style="color:inherit"'))
@@ -202,6 +426,14 @@ class BrowserTests(Project):
         self.assertIn("미사용", errors[0])
         self.assertIn("button#buy", errors[0])
         self.assertIn("인라인 스타일", errors[1])
+
+    def test_named_screen_skips_other_screens_but_keeps_its_own_checks(self):
+        self.config["screens"]["wide"] = dict(self.config["screens"]["orders"], width=800)
+        self.config["components"]["input"] = ".ui-input"
+        self.page.write_text(self.html, encoding="utf-8")
+        self.assertEqual(checks.check_screens(self.browser, self.root, self.config, [], {"orders"}), [])
+        self.assertIn("기준 이미지 없음", checks.check_screens(self.browser, self.root, self.config, [], {"wide"})[0])
+        self.assertEqual(len(checks.check_screens(self.browser, self.root, self.config, [])), 2)
 
     def test_absent_control_cannot_pass_with_an_identical_image(self):
         self.config["components"]["input"] = ".ui-input"
@@ -259,8 +491,9 @@ class BrowserTests(Project):
         shutil.copy(ROOT / "justfile", self.root)
         scripts = self.root / "scripts"
         scripts.mkdir()
-        for filename in ("docs_check", "design_check", "design_catalog", "design_compare", "design_sources", "design_implementation"):
-            shutil.copy(ROOT / f"scripts/{filename}.py", scripts)
+        for filename in ("docs_check.py", "design_check.py", "design_catalog.py", "design_compare.py", "design_sources.py",
+                         "design_implementation.py", "design_adopted.py", "design_report.html", "catalog.css"):
+            shutil.copy(ROOT / "scripts" / filename, scripts)
         self.page.write_text(self.html, encoding="utf-8")
         settings = f'browser_version = "{self.browser.version}"\n' + SETTINGS
         (self.root / "design-check.toml").write_text(settings, encoding="utf-8")

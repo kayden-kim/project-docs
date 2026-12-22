@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+  <title>채택 시안과 구현 비교</title>
+  <style>
+    __CATALOG_STYLES__
+    .topbar-inner, body > main { max-width: 142rem; }
+    .topbar-inner { flex-wrap: wrap; }
+    .topbar p, .source { color: var(--muted); font-size: 0.8125rem; }
+    main { display: grid; gap: 1.25rem; padding-block: 1.75rem 2.5rem; }
+    main > * { min-width: 0; }
+    .controls { display: flex; flex-wrap: wrap; align-items: end; gap: 0.875rem 1.5rem; }
+    .controls > label:not(.choice) { display: grid; gap: 0.375rem; font-size: 0.8125rem; font-weight: 500; }
+    .controls select { min-width: min(22rem, 80vw); font-weight: 400; }
+    fieldset { display: flex; flex-wrap: wrap; gap: 0.375rem 1rem; min-width: 0; margin: 0; padding: 0; border: 0; }
+    legend { padding: 0; margin-bottom: 0.375rem; font-size: 0.8125rem; font-weight: 500; }
+    .choice { display: inline-flex; align-items: center; gap: 0.375rem; min-height: 2.25rem; font-size: 0.875rem; }
+    input[type="radio"], input[type="checkbox"], input[type="range"] { accent-color: var(--accent); margin: 0; }
+    input[type="range"] { width: 12rem; height: 2.25rem; }
+    [hidden] { display: none !important; }
+
+    h2 { font-size: 1rem; }
+    .source { margin-top: 0.25rem; }
+    .issues { display: grid; gap: 0.375rem; max-height: 16rem; margin-top: 0.75rem; padding-inline-start: 1.125rem; overflow: auto; list-style: disc; font-size: 0.875rem; }
+
+    .panes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+    .panes[data-mode="overlay"], .panes[data-mode="difference"] { grid-template-columns: minmax(0, 1fr); }
+    figure { min-width: 0; margin: 0; border: 1px solid var(--line); border-radius: calc(var(--radius) * 1.4); overflow: clip; }
+    figcaption { padding: 0.625rem 1rem; border-bottom: 1px solid var(--line); font-size: 0.9375rem; font-weight: 600; }
+    .viewport { overflow: auto; background: var(--muted-paper); }
+    .viewport:focus-visible { outline-offset: -3px; }
+    .stack { position: relative; width: fit-content; max-width: 100%; margin-inline: auto; isolation: isolate; }
+    .stack img { display: block; max-width: 100%; }
+    .stack img + img { position: absolute; inset: 0 auto auto 0; }
+    .actual-size .stack, .actual-size .stack img { max-width: none; }
+    .panes[data-mode="overlay"] img + img { opacity: var(--overlay); }
+    .panes[data-mode="difference"] img + img { mix-blend-mode: difference; }
+    .region { position: absolute; border: 2px solid #ffb000; }
+
+    @media (max-width: 55rem) { .panes { grid-template-columns: minmax(0, 1fr); } }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#report-main">본문 바로가기</a>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <h1 class="brand">채택 시안과 구현 비교</h1>
+      <p id="totals"></p>
+    </div>
+  </header>
+  <main id="report-main" tabindex="-1">
+    <div class="controls" role="group" aria-label="비교 설정">
+      <label for="screen">화면<select id="screen"></select></label>
+      <fieldset id="modes">
+        <legend>비교 방식</legend>
+        <label class="choice"><input type="radio" name="mode" value="side" checked>나란히</label>
+        <label class="choice"><input type="radio" name="mode" value="overlay">겹쳐 보기</label>
+        <label class="choice"><input type="radio" name="mode" value="difference">차이만</label>
+      </fieldset>
+      <label id="opacity-control" for="opacity" hidden>구현 불투명도<input id="opacity" type="range" min="0" max="100" value="50"></label>
+      <label class="choice"><input id="actual-size" type="checkbox">실제 크기로 보기</label>
+    </div>
+    <section aria-labelledby="screen-name">
+      <h2 id="screen-name" aria-live="polite"></h2>
+      <p class="source" id="source"></p>
+      <ul class="issues" id="issues" tabindex="0" aria-label="차이 목록"></ul>
+    </section>
+    <div class="panes" id="panes"></div>
+    <noscript>화면을 비교하려면 브라우저에서 JavaScript를 사용 설정하세요.</noscript>
+  </main>
+  <script>
+    // The generator inserts script-safe JSON here.
+    const entries = __REPORT_DATA__;
+    const byId = id => document.getElementById(id);
+    const panes = byId('panes');
+    const select = byId('screen');
+    const sides = { before: '채택 시안', after: '현재 구현' };
+
+    function node(tag, properties = {}, ...children) {
+      const element = Object.assign(document.createElement(tag), properties);
+      element.append(...children);
+      return element;
+    }
+
+    function state(entry) {
+      if (!entry.issues.length) return '일치';
+      return entry.approved ? '승인된 차이' : '다름';
+    }
+
+    function pane(entry, title, ...names) {
+      const stack = node('div', { className: 'stack' },
+        ...names.map(side => node('img', { src: entry[side], alt: `${sides[side]} · ${entry.name}` })));
+      const viewport = node('div', { className: 'viewport', tabIndex: 0 }, stack);
+      viewport.setAttribute('role', 'region');
+      viewport.setAttribute('aria-label', title);
+      return node('figure', {}, node('figcaption', { textContent: title }), viewport);
+    }
+
+    async function markRegions(entry, stack) {
+      const image = stack.querySelector('img');
+      await image.decode();
+      for (const [left, top, right, bottom] of entry.regions) {
+        const mark = node('div', { className: 'region' });
+        mark.style.left = `${left / image.naturalWidth * 100}%`;
+        mark.style.top = `${top / image.naturalHeight * 100}%`;
+        mark.style.width = `${(right - left) / image.naturalWidth * 100}%`;
+        mark.style.height = `${(bottom - top) / image.naturalHeight * 100}%`;
+        stack.append(mark);
+      }
+    }
+
+    function render() {
+      const entry = entries[select.selectedIndex];
+      const mode = document.querySelector('[name="mode"]:checked').value;
+      byId('screen-name').textContent = `${entry.name} · ${state(entry)}`;
+      byId('source').textContent = `${entry.address} · 시안 버전 ${entry.version}${entry.approved ? ` · 승인 근거 ${entry.approved}` : ''}`;
+      byId('issues').hidden = !entry.issues.length;
+      byId('issues').replaceChildren(...entry.issues.map(textContent => node('li', { textContent })));
+      byId('opacity-control').hidden = mode !== 'overlay';
+      panes.dataset.mode = mode;
+      if (mode === 'side') {
+        panes.replaceChildren(pane(entry, sides.before, 'before'), pane(entry, sides.after, 'after'));
+        return;
+      }
+      const title = mode === 'overlay' ? '채택 시안 위에 현재 구현을 겹친 화면' : '같은 부분은 검은색, 달라진 부분은 테두리로 표시';
+      panes.replaceChildren(pane(entry, title, 'before', 'after'));
+      if (mode === 'difference') markRegions(entry, panes.querySelector('.stack'));
+    }
+
+    entries.sort((a, b) => ['다름', '승인된 차이', '일치'].indexOf(state(a)) - ['다름', '승인된 차이', '일치'].indexOf(state(b)));
+    select.append(...entries.map(entry => node('option', { textContent: `${state(entry)} · ${entry.name}` })));
+    byId('totals').textContent = `화면 ${entries.length}개 중 ${entries.filter(entry => state(entry) === '다름').length}개가 채택 시안과 다릅니다.`;
+    select.addEventListener('change', render);
+    byId('modes').addEventListener('change', render);
+    byId('opacity').addEventListener('input', event => panes.style.setProperty('--overlay', event.target.value / 100));
+    byId('actual-size').addEventListener('change', event => panes.classList.toggle('actual-size', event.target.checked));
+    panes.style.setProperty('--overlay', 0.5);
+    render();
+  </script>
+</body>
+</html>
