@@ -10,6 +10,8 @@ description: >-
 
 검토만 요청받으면 위반 위치·영향 범위·개선안까지 보고하고 파일을 바꾸지 않는다. 기능 요청은 공통 디자인 변경 승인이 아니다. **채택된 화면·상태·영역만 구현한다.**
 
+**화면 모양은 한 번만 작성한다.** 가능하면 제품에 연결할 표현 코드로 시안을 만들고, 채택 후 그 코드에 실제 데이터와 동작을 연결한다. 채택 전에는 미리보기에서만 연다. 채택 당시 버전의 시안과 실제 화면을 대조한다.
+
 루트 `AGENTS.md`의 프로젝트별 지침과 `docs/AGENTS.md`에서 변경 관리 방식과 채택 근거를 확인한다. 1인은 역할을 겸한다. 팀은 동작과 시안의 결정 담당자가 다를 수 있다. 직접 반영은 작업 결과에서, 병합하는 변경은 합친 결과에서 검증한다. 검증은 디자인 채택이나 제품 수용을 대신하지 않는다.
 
 ## 시작점
@@ -20,10 +22,12 @@ description: >-
 
 | 요청 | [상세 절차](references/frontend-workflow.md)에서 읽을 부분 |
 | --- | --- |
+| 웹·네이티브 등 환경에 맞는 시안 제작 방식 결정 | `docs/design/AGENTS.md` 「시안 원본 선택」 |
 | 기준이 없거나 적용 범위가 불명확함 | [문서와 산출물의 역할](references/frontend-workflow.md#1-문서와-산출물의-역할), [작업 기준 연결](references/frontend-workflow.md#3-작업-기준-연결) |
 | 첫 디자인 또는 공통 기준 변경 | [동작 문서부터 공통 기준 채택까지 F1~F3](references/frontend-workflow.md#4-디자인-탐색과-대표-화면) |
 | 공통 컴포넌트의 모양 확인 | 구현 전 [시각 카탈로그](references/frontend-workflow.md#시각-카탈로그-확인-f3), 구현 후 [실제 미리보기](references/frontend-workflow.md#컴포넌트-미리보기-준비) |
 | 기존 기준으로 화면·상태·영역 추가 또는 변경 | [시안 F4와 구현 F5](references/frontend-workflow.md#5-공통-기준과-구현) |
+| 시안과 구현의 불일치 수정 | [수정과 재검사 범위](references/frontend-workflow.md#수정과-재검사-범위) |
 | UI·접근성·병합 결과 검토 | [구현과 대조 F5](references/frontend-workflow.md#구현과-대조-f5), [통과 기준](references/frontend-workflow.md#6-검증-환경과-통과-기준)과 [검증 증거](references/frontend-workflow.md#7-검증-증거와-완료-보고) |
 
 프로젝트의 채택된 기준과 실제 명령이 공유 스킬보다 우선한다. 예전 프로젝트에 선택 ID나 범위별 목록이 없으면 기존 기준·시안·결정 기록으로 범위를 찾는다. ID와 승인을 추정하거나 일괄 전환하지 않는다. 근거가 없는 부분만 [보류](references/frontend-workflow.md#8-중단과-복구)한다.

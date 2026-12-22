@@ -172,7 +172,7 @@ components:
 | 항목 | 기준 |
 | --- | --- |
 | 용도 | {{주요·보조·위험한 행동 등}} |
-| 시각 예시 | {{컴포넌트 이름으로 변형·상태를 비교하는 표현 원본 링크. 예: `[버튼](Button.html)`}} |
+| 시각 예시 | {{컴포넌트 이름으로 변형·상태를 비교하는 표현 원본 링크. 예: `[버튼](Button.html)`. 네이티브 컴포넌트는 조각에 [캡처](../design/AGENTS.md#기본-생성기로-조합하기)를 넣는다}} |
 | 필수 조합 | {{지원하는 변형:상태만 쉼표로 구분. 예: `primary:default, primary:focus-visible, danger:disabled`. 예시 요소에 `data-variant`와 `data-state`로 표시}} |
 | 사용 토큰 | {{비교할 토큰 경로를 쉼표로 구분. 예: `components.button-primary.height`, `colors.focus`}} |
 | 사용 화면 | {{해당 화면의 시안·사용처 링크 또는 없음}} |

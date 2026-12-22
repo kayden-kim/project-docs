@@ -31,7 +31,7 @@
 | --- | --- |
 | 요구사항 정의 | [PRD 목록](requirements/README.md) → [업무 용어](AGENTS.md#용어집-위치) |
 | 기능·화면 동작 정의 | [관련 스펙](specs/README.md) → [동작·오류·복구 시나리오 작성 기준](specs/AGENTS.md#작성-규칙) |
-| 화면 시안 작성·검토 | [디자인과 장면 목록](design/README.md) → [기존 디자인 선택](design/AGENTS.md#기존-디자인-선택) → [시안 채택 범위](design/AGENTS.md#시안-채택-범위) |
+| 화면 시안 작성·검토 | [디자인과 장면 목록](design/README.md) → [기존 디자인 선택](design/AGENTS.md#기존-디자인-선택) → [시안 원본 선택](design/AGENTS.md#시안-원본-선택) → [시안 채택 범위](design/AGENTS.md#시안-채택-범위) |
 | 개발 전 검토 | [스펙 보강 기준](specs/AGENTS.md#개발-검토와-스펙-보강)과 관련 [계약](contracts/README.md). `review-spec`이 있으면 활용한다. |
 | 구현·테스트 | [프로젝트 작업 안내](#프로젝트-작업-안내)에서 코드 지도·컨벤션·검증 절차 확인 |
 | 구현 결과 수용 | [PRD](requirements/README.md)의 「배포와 수용」 → [확인할 버전과 실제 업무](../AGENTS.md#작업-보고) |
