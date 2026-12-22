@@ -129,6 +129,14 @@ PRESENTATION = frozenset({"style", "script"})  # Shared CSS and generated theme 
 TOOLS_CSS = re.compile(r"\.mockup-tools\b[^{}]*\{[^{}]*\}")
 
 
+PNG = "data:image/png;base64,"
+PNG_SIGNATURE = b"\x89PNG"
+
+
+def image_version(data):
+    return sha256(data).hexdigest()[:12]
+
+
 @dataclass
 class Scene:
     line: int
@@ -153,6 +161,7 @@ class Scenes(HTMLParser):
         self.ids = set()
         self.anchors = {}
         self.frames = {}
+        self.captures = []
         self.style = None
         self._open = {}
         self._source = None
@@ -221,6 +230,8 @@ class Scenes(HTMLParser):
         values = dict(attrs)
         line = self.getpos()[0]
         ancestors = self._enter(tag, "data-screen" in values) if self._source is not None else None
+        if tag == "img" and values.get("data-capture"):
+            self.captures.append((line, values.get("src") or ""))
         anchor = values.get("id")
         if anchor:
             if anchor in self.ids:
@@ -262,12 +273,36 @@ class Scenes(HTMLParser):
             scene.digest = sha256(markup.encode()).digest()
 
 
-def check_html(path, expected, error):
+def check_capture(root, path, line, source, error):
+    """A linked capture is part of the mockup, so the file must still be the one the mockup was made with."""
+    if source.startswith(PNG):
+        return
+    target = local_target(root, path, source)
+    if not target or not target[0].is_relative_to(root):
+        error(path, line, f"저장소 안의 PNG 캡처를 연결하세요: {source[:80]}")
+        return
+    try:
+        data = target[0].read_bytes()
+    except OSError:
+        error(path, line, f"시안에 연결한 캡처를 읽을 수 없습니다: {source}")
+        return
+    if not data.startswith(PNG_SIGNATURE):
+        error(path, line, f"시안에 연결한 캡처가 PNG가 아닙니다: {source}")
+        return
+    version = image_version(data)
+    if source.partition("?")[2] != f"v={version}":
+        error(path, line, f"시안에 연결한 캡처가 바뀌었습니다: {source} (현재 v={version}). "
+              "이미지를 되돌리거나 시안을 다시 만드세요.")
+
+
+def check_html(root, path, expected, error):
     parser = Scenes(path, error)
     try:
         parser.snapshot(path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeError) as exc:
         error(path, 1, f"시안을 읽을 수 없습니다: {exc}")
+    for line, source in parser.captures:
+        check_capture(root, path, line, source, error)
     for frame, scene in parser.frames.items():
         if not all(frame[:2]) or "전체" in frame or frame[:2] not in expected:
             error(path, scene.line, f"스펙과 다른 시안 화면·상태: {frame[:2]}")
@@ -680,7 +715,7 @@ def main(root):
             if base:
                 # A Draft keeps mockups as adopted, so they still show the spec states of that commit.
                 expected = adopted_scenes(root, path, owners[path], base, expected, history, error, notice)
-            parsed[path] = check_html(path, expected, error)
+            parsed[path] = check_html(root, path, expected, error)
         if design in markdown or mockups:
             check_index(root, design, status, base, owners, parsed, history, error, notice)
     finally:

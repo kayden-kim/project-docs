@@ -10,14 +10,15 @@ from pathlib import Path
 import re
 from urllib.parse import quote
 
-from design_check import Scenes
+from design_check import Scenes, image_version
 from docs_check import local_target
 
 
 INCLUDE = re.compile(r"<!--\s*include:\s*(\S+?)(?:\s+(\{[^\r\n]*?\}))?\s*-->")
 PARAM = re.compile(r"\[\[([a-zA-Z0-9_-]+)\]\]")
 PAIR = re.compile(r"[A-Za-z0-9_-]+:[A-Za-z0-9_-]+")
-IMAGE = re.compile(r"""(<img\b[^>]*?\ssrc\s*=\s*)(["'])(.*?)\2""", re.I | re.S)
+IMAGE = re.compile(r"""(<img\b[^>]*?\ssrc\s*=\s*)(["'])(.*?)\2([^>]*)""", re.I | re.S)
+CAPTURE = re.compile(r"<img\b[^>]*?\sdata-capture\s*=", re.I)
 IMAGE_TYPES = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".webp": "webp", ".svg": "svg+xml"}
 
 
@@ -48,15 +49,21 @@ class Sources:
             raise ValueError(f"생성한 파일이나 임시 파일을 원본으로 쓸 수 없습니다: {url}")
         return path
 
-    def embed(self, owner, match):
+    def image(self, owner, match, output):
         url = unescape(match[3])
         if url.startswith("data:"):
             return match[0]
         image = self.source(owner, url, IMAGE_TYPES)
-        data = b64encode(self.read_bytes(image)).decode()
-        return f"{match[1]}{match[2]}data:image/{IMAGE_TYPES[image.suffix.lower()]};base64,{data}{match[2]}"
+        data = self.read_bytes(image)
+        if output and CAPTURE.match(match[0]):
+            # The version makes this HTML change with the image, so scene checks notice a new capture.
+            url = f"{relative_url(output, image)}?v={image_version(data)}"
+        else:
+            url = f"data:image/{IMAGE_TYPES[image.suffix.lower()]};base64,{b64encode(data).decode()}"
+        return f"{match[1]}{match[2]}{url}{match[2]}{match[4]}"
 
-    def fragment(self, path, params=None, stack=()):
+    def fragment(self, path, params=None, stack=(), output=None):
+        """Assemble a body fragment; captures are linked from the output folder, or embedded without one."""
         if path in stack:
             chain = ' → '.join(file.name for file in (*stack, path))
             raise ValueError(f"HTML 조각 순환 참조: {chain}")
@@ -76,7 +83,7 @@ class Sources:
         def literal(part):
             if re.search(r"<!--\s*include\b", part):
                 raise ValueError(f"{path.name}: include 경로와 JSON 형식을 확인하세요.")
-            return IMAGE.sub(lambda match: self.embed(path, match), PARAM.sub(substitute, part))
+            return IMAGE.sub(lambda match: self.image(path, match, output), PARAM.sub(substitute, part))
 
         # Only expand directives in the original text. Parameter values are inert.
         chunks = []
@@ -87,7 +94,7 @@ class Sources:
             args = json.loads(match[2]) if match[2] else {}
             if not isinstance(args, dict) or not all(isinstance(v, str) for v in args.values()):
                 raise ValueError(f"{path.name}: include 입력값은 문자열이어야 합니다.")
-            chunks.append(self.fragment(child, values | args, (*stack, path)))
+            chunks.append(self.fragment(child, values | args, (*stack, path), output))
             start = match.end()
         chunks.append(literal(text[start:]))
         return ''.join(chunks)
@@ -169,9 +176,10 @@ const select = document.getElementById('mockup.theme');
 select?.addEventListener('change', () => apply(select.value));
 apply(0);'''
     digest = b64encode(sha256(script.encode()).digest()).decode()
+    images = "data: 'self'" if CAPTURE.search(body) else 'data:'
     return f'''<!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-{digest}'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-{digest}'; img-src {images}; font-src data:; base-uri 'none'; form-action 'none'">
 <title>{escape(title)}</title><style>{css}</style></head><body>
 {controls}
 <script>{script}</script>

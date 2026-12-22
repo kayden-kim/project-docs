@@ -6,6 +6,7 @@
 
 from base64 import b64encode
 from contextlib import redirect_stderr, redirect_stdout
+from hashlib import sha256
 from html.parser import HTMLParser
 from io import StringIO
 import json
@@ -471,6 +472,41 @@ class CatalogTests(CatalogProject):
         self.assertEqual([change["id"] for change in changes], ["Button"])
         image.unlink()
         self.run_catalog("ready.png")
+
+    def test_mockups_link_captures_by_content_and_embed_other_images(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        self.design.write_text(self.accepted, encoding="utf-8")
+        specs = self.root / "docs/specs/shop"
+        specs.mkdir(parents=True)
+        (specs / "orders.md").write_text(
+            "| 항목 | 값 |\n| --- | --- |\n"
+            "| HTML 시안 | [주문](../../design/mockups/shop/orders.html) |\n"
+            "| HTML 시안 원본 | [원본](../../design/orders.html) |\n", encoding="utf-8")
+        output = self.folder / "mockups/shop/orders.html"
+        self.run_catalog()
+        self.run_catalog(mockups=True)
+        self.assertIn("img-src data:;", output.read_text(encoding="utf-8"))
+
+        captures = self.folder / "captures"
+        captures.mkdir()
+        for name in ("dark", "light", "icon"):
+            (captures / f"{name}.png").write_bytes(f"\x89PNG {name}".encode("latin-1"))
+        (self.folder / "parts/shot.html").write_text(
+            '<img src="../captures/[[theme]].png" alt="주문" data-capture="ready-[[theme]]">', encoding="utf-8")
+        with (self.folder / "orders.html").open("a", encoding="utf-8") as scenes:
+            scenes.write('<section id="native" data-screen="SCR-001" data-state="오류">'
+                         '<img data-capture="ready-dark" src="captures/dark.png"><img src="captures/icon.png">'
+                         '<!-- include: parts/shot.html {"theme":"light"} --></section>')
+        self.run_catalog(mockups=True)
+        screen = output.read_text(encoding="utf-8")
+        for name in ("dark", "light"):
+            version = sha256(f"\x89PNG {name}".encode("latin-1")).hexdigest()[:12]
+            self.assertIn(f'src="../../captures/{name}.png?v={version}"', screen)
+        self.assertEqual(screen.count("data:image/png;base64,"), 1)
+        self.assertIn("img-src data: 'self';", screen)
+        self.run_catalog(check=True)
+        (captures / "light.png").write_bytes(b"\x89PNG changed")
+        self.run_catalog("orders.html 누락 또는 원본과 불일치", check=True)
 
     def test_includes_are_relative_escape_values_and_reject_cycles(self):
         nested = self.folder / "nested"

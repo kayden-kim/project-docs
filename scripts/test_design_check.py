@@ -341,6 +341,38 @@ class DesignChecks(unittest.TestCase):
             self.assertIn("수동 확인 1개, 오류 0개", output)
             self.assertNotIn("#error", output)
 
+    def test_linked_capture_must_be_the_image_the_mockup_was_made_with(self):
+        capture = self.root / "docs/design/captures/ready.png"
+        capture.parent.mkdir()
+        old, new = b"\x89PNG before", b"\x89PNG after"
+        version = design_check.image_version
+
+        def linked(source):
+            return HTML.replace(">검색<", f'><img data-capture="ready" src="{source}"><')
+
+        before = linked(f"../../captures/ready.png?v={version(old)}")
+        capture.write_bytes(old)
+        self.put(MOCKUP, before)
+        self.tag("orders-v2", self.snapshot({MOCKUP: before}))
+        self.assertIn("수동 확인 0개, 오류 0개", self.check())
+        capture.write_bytes(new)
+        self.check("시안에 연결한 캡처가 바뀌었습니다")
+        self.put(MOCKUP, before.replace(version(old), version(new)))
+        self.assertIn("#ready의 HTML이 채택 당시와 다릅니다", self.check())
+        self.put(MOCKUP, linked("data:image/png;base64,iVBORw0KGgo="))
+        self.check()
+        jpeg = b"\xff\xd8\xff"
+        capture.with_name("ready.jpg").write_bytes(jpeg)
+        for source, message in (("../../captures/ready.png", "시안에 연결한 캡처가 바뀌었습니다"),
+                                ("../../captures/absent.png?v=1", "시안에 연결한 캡처를 읽을 수 없습니다"),
+                                (f"../../captures/ready.jpg?v={version(jpeg)}", "시안에 연결한 캡처가 PNG가 아닙니다"),
+                                ("data:image/jpeg;base64,/9j/", "저장소 안의 PNG 캡처를 연결하세요"),
+                                ("../../../../../ready.png?v=1", "저장소 안의 PNG 캡처를 연결하세요"),
+                                ("https://example.org/ready.png?v=1", "저장소 안의 PNG 캡처를 연결하세요")):
+            with self.subTest(source):
+                self.put(MOCKUP, linked(source))
+                self.check(message)
+
     def test_unclosed_scene_requires_review_instead_of_matching_a_partial_snapshot(self):
         self.put(MOCKUP, HTML.replace("</section>", "</aside>", 1))
         output = self.check()

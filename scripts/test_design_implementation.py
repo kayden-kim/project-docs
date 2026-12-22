@@ -86,7 +86,9 @@ class Project(unittest.TestCase):
         mockup.write_text(html, encoding="utf-8")
         if not (self.root / ".git").exists():
             self.git("init", "-q")
-        self.git("update-index", "--add", "--", "docs/design/mockups/orders.html")
+        files = (path.relative_to(self.root).as_posix() for path in (self.root / "docs/design").rglob("*")
+                 if path.suffix in (".html", ".png"))
+        self.git("update-index", "--add", "--", *files)
         commit = self.git("commit-tree", self.git("write-tree"), "-m", "mockup")
         (self.root / "docs/design/README.md").write_text(
             f"{INDEX}| [주문](mockups/orders.html) | {status} | {scope} | {commit} |\n", encoding="utf-8")
@@ -239,8 +241,29 @@ class CaptureTests(Project):
         self.check_config(self.settings.replace("render.py", "absent.py"), 1, "캡처 명령 실패")
         self.adopt(self.scene, status="Draft")
         self.check_config(self.settings, 1, "대조할 data-capture 이미지를 찾지 못했습니다")
-        self.adopt(self.scene.replace("data:image/png;base64,", "captures/ready.png?"))
-        self.check_config(self.settings, 1, "고유한 PNG 캡처가 아닙니다: ready-dark")
+        self.adopt(self.scene.replace("</section>", captured("ready-dark", self.ready) + "</section>"))
+        self.check_config(self.settings, 1, "고유한 캡처가 아닙니다: ready-dark")
+
+    def test_linked_capture_is_read_from_the_adopted_commit(self):
+        linked = self.scene.replace(f"data:image/png;base64,{b64encode(self.ready).decode()}",
+                                    "../captures/ready-dark.png?v=1")
+        self.adopt(linked)
+        self.check_config(self.settings, 1, "ready-dark.png 파일이 없습니다")
+        image = self.root / "docs/design/captures/ready-dark.png"
+        image.parent.mkdir()
+        image.write_bytes(self.ready)
+        self.adopt(linked)
+        changed = png("white", dot=(3, 20))
+        image.write_bytes(changed)
+        (self.output / "ready-dark.png").write_bytes(self.ready)
+        self.check_config(self.settings, 0, "채택 캡처 대조 1개, 오류 0개")
+        (self.output / "ready-dark.png").write_bytes(changed)
+        self.check_config(self.settings, 1, "ready-dark: 채택 시안과 다름", "픽셀 변경 영역: (3, 20, 4, 21)")
+        image.write_text("version https://git-lfs.github.com/spec/v1\n", encoding="utf-8")
+        self.adopt(linked)
+        self.check_config(self.settings, 1, "Git LFS 파일은 읽지 않습니다")
+        self.adopt(linked.replace("../captures/", "https://example.org/"))
+        self.check_config(self.settings, 1, "저장소 안의 PNG 캡처가 아닙니다")
 
     def test_unreadable_adopted_version_is_not_judged_by_the_current_file(self):
         self.adopt(self.scene + self.draft)
@@ -381,6 +404,19 @@ class AdoptedMockupTests(BrowserProject):
         self.screen["mokup_theme"] = "다크"
         with self.assertRaisesRegex(ValueError, "지원하지 않는 설정: mokup_theme"):
             self.render(self.product)
+
+    def test_html_scene_shows_a_linked_capture_of_its_region(self):
+        image = self.root / "docs/design/captures/map.png"
+        image.parent.mkdir(parents=True)
+        image.write_bytes(png("red"))
+        shot = '<img alt="지도" src="{}">'
+        self.adopt(self.mockup.replace("</p></section>", '</p><div id="map" data-screen="SCR-001" data-state="정상" '
+                   f'data-region="지도">{shot.format("../captures/map.png?v=1").replace("<img", "<img data-capture=map")}'
+                   "</div></section>"))
+        page = self.product.replace("</p></main>", f'</p><div>{shot.format("docs/design/captures/map.png")}</div></main>')
+        self.assertEqual(self.render(page), [])
+        image.write_bytes(png("blue"))
+        self.assertIn("픽셀 변경 영역", self.render(page)[0])
 
     def test_captured_scene_is_compared_with_the_page_and_shown_in_the_report(self):
         self.page.write_text(self.product, encoding="utf-8")

@@ -387,7 +387,7 @@ def mockup_outputs(sources, design, data):
             raise ValueError(f"{path.name}: 'HTML 시안'에 {output.relative_to(sources.root)}을 연결하세요.")
         _, url = one_link(source, "값")
         original = sources.source(path, url, {".html"})
-        body = sources.fragment(original)
+        body = sources.fragment(original, output=output.parent)
         yield output, mockup_html(body, data["themes"], data["css"], path.stem)
 
 

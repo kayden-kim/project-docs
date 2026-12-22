@@ -11,12 +11,11 @@ import re
 
 from PIL import Image, ImageChops
 
-from design_check import Scenes, scope_size
+from design_check import PNG, PNG_SIGNATURE, Scenes, scope_size
 from design_compare import script_data
-from docs_check import rows
+from docs_check import local_target, rows
 
 
-PNG = "data:image/png;base64,"
 STYLES = Path(__file__).with_name("catalog.css")
 REPORT = Path(__file__).with_name("design_report.html")
 BOX = ("가로 위치", "세로 위치", "너비", "높이")
@@ -49,12 +48,24 @@ class CapturedScenes(Scenes):
         name = values.get("data-capture")
         if tag != "img" or not name:
             return
-        source = values.get("src") or ""
-        if self._frame is None or name in self.images or not source.startswith(PNG):
-            self.error(self.path, self.getpos()[0], f"장면 안의 고유한 PNG 캡처가 아닙니다: {name}")
+        if self._frame is None or name in self.images:
+            self.error(self.path, self.getpos()[0], f"장면 안의 고유한 캡처가 아닙니다: {name}")
         if not re.fullmatch(r"[A-Za-z0-9_-]+", name):  # Also a file name and a command argument.
             self.error(self.path, self.getpos()[0], f"캡처 이름은 영문·숫자·밑줄·붙임표로 지정하세요: {name}")
-        self.images[name] = self._frame, source
+        self.images[name] = self._frame, values.get("src") or ""
+
+
+def adopted_image(root, history, commit, mockup, source):
+    """Return the PNG a mockup embeds, or the linked file as it was in the adopted commit."""
+    if source.startswith(PNG):
+        return b64decode(source.removeprefix(PNG))
+    target = local_target(root, mockup, source)
+    if not target or not target[0].is_relative_to(root):
+        raise ValueError(f"저장소 안의 PNG 캡처가 아닙니다: {source[:80]}")
+    data = history.bytes_at(commit, target[0])
+    if not data.startswith(PNG_SIGNATURE):
+        raise ValueError(f"커밋에 저장된 캡처가 PNG가 아닙니다(Git LFS 파일은 읽지 않습니다): {source[:80]}")
+    return data
 
 
 def adopted_scenes(root, history, only=None):
@@ -82,14 +93,22 @@ def adopted_scenes(root, history, only=None):
             parser.close()
             if problems:
                 raise ValueError(f"{name} ({version}): {problems[0]}")
-            parsed[commit, path] = text, parser
-        text, parser = parsed[commit, path]
+            images = {}
+            for key, (owner, source) in parser.images.items():
+                try:
+                    images[key] = owner, adopted_image(root, history, commit, path, source)
+                except ValueError as exc:
+                    raise ValueError(f"{name} ({version}): {exc}") from exc
+                if not source.startswith(PNG):
+                    # A scene is rendered from a temporary folder, where its links do not resolve.
+                    text = text.replace(source, PNG + b64encode(images[key][1]).decode())
+            parsed[commit, path] = text, parser.anchors, images
+        text, anchors, images = parsed[commit, path]
         scope = tuple(row.text(key) for key in ("화면 ID", "화면 상태", "영역"))
         size = scope_size(scope)
-        for anchor, frame in parser.anchors.items():
+        for anchor, frame in anchors.items():
             if frame[:size] == scope[:size]:
-                captures = {key: b64decode(source.removeprefix(PNG))
-                            for key, (owner, source) in parser.images.items() if owner == frame}
+                captures = {key: data for key, (owner, data) in images.items() if owner == frame}
                 yield AdoptedScene(f"{name}#{anchor}", anchor, version, text, captures)
 
 
