@@ -80,6 +80,23 @@ class TraceChecks(unittest.TestCase):
             self.assertIn(message, output.getvalue())
         return output.getvalue()
 
+    def test_direct_design_sources_are_not_local_document_registrations(self):
+        self.put("design/DESIGN.md", "| 항목 | 값 |\n| --- | --- |\n| 원본 대조 | 직접 |\n")
+        self.put("design/ui.fig", "design")
+        index = """| 문서 | 대상 화면 스펙 |
+| --- | --- |
+| [디자인](DESIGN.md) | 없음 |
+| [화면](https://www.figma.com/design/example) | [내보내기](../specs/export/file.md) |
+| [파일](ui.fig) | [읽기](../specs/import/file.md) |
+"""
+        self.put("design/README.md", index)
+        self.check()
+        self.put("design/README.md", index.replace("https://", "http://"))
+        self.check("직접 대조할 디자인 원본 링크")
+        self.put("design/DESIGN.md", "# 디자인\n")
+        self.put("design/README.md", index)
+        self.check("로컬 문서 링크", "프로젝트 문서가 아닌 파일")
+
     def test_multiple_prd_and_spec_targets_are_scoped_by_path(self):
         self.put("templates/PRD.template.md", PRD.replace("FR-1", "FR-99"))
         self.put("specs/example.template.md", SPEC)

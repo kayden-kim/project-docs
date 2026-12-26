@@ -13,7 +13,7 @@ from functools import cache
 from html.parser import HTMLParser
 from pathlib import Path
 from unicodedata import category
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from markdown_it import MarkdownIt
 from markdown_it.tree import SyntaxTreeNode
@@ -153,7 +153,40 @@ def rows(path, *, text=None):
                 yield Row(path, row.map[0] + 1, dict(zip(keys, cells)), table.map[0] + 1)
 
 
+def direct_design(design):
+    return design.is_file() and any(row.text("항목") == "원본 대조" and row.text("값") == "직접"
+                                    for row in rows(design))
+
+
+def design_url(root, source, url):
+    """Normalize design references without fetching private documents."""
+    if EXTERNAL.match(url):
+        try:
+            link = urlsplit(url)
+            if link.scheme == "https" and link.hostname and not link.username and not link.password:
+                return url
+        except ValueError:
+            return None
+        return None
+    link = urlsplit(url)
+    if not link.path:
+        return None
+    target = local_target(root, source, url)
+    if target:
+        path, fragment = target
+        if path.is_relative_to(root) and path.is_file():
+            query = "?" + link.query if link.query else ""
+            return path.as_uri() + query + ("#" + fragment if fragment else "")
+    return None
+
+
+def design_source(root, row, key):
+    urls = row.urls(key)
+    return design_url(root, row.source, urls[0]) if len(urls) == 1 else None
+
+
 def index_entries(root, index, error):
+    direct = index == root / "docs/design/README.md" and direct_design(index.with_name("DESIGN.md"))
     for row in rows(index):
         key = next(iter(row.cells))
         if key not in INDEX_HEADERS:
@@ -161,6 +194,10 @@ def index_entries(root, index, error):
         if not row.urls(key) and row.text(key).startswith("{{"):
             continue
         target = row.link(root, key)
+        if direct and key == "문서" and row.link(root, "대상 화면 스펙") and target != index.with_name("DESIGN.md"):
+            if not design_source(root, row, key):
+                error(index, row.line, "직접 대조할 디자인 원본 링크 하나가 필요합니다.")
+            continue  # The source is not a project document. design-check validates its scope.
         if target is None:
             error(index, row.line, "문서 목록의 첫 칸에 로컬 문서 링크 하나가 필요합니다.")
         else:

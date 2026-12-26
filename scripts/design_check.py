@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["markdown-it-py==4.0.0", "mdurl==0.1.2"]
 # ///
-"""Cross-check design decisions, per-screen selections, static HTML mockups and approved scope history."""
+"""Cross-check design decisions, per-screen selections, source links or HTML mockups and approved scopes."""
 
 import os
 import re
@@ -18,7 +18,7 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
-from docs_check import is_project_doc, local_target, project_files, rows
+from docs_check import design_source, direct_design, is_project_doc, local_target, project_files, rows
 
 
 def design_rules(root, path, error):
@@ -60,12 +60,24 @@ def design_rules(root, path, error):
     return status, choices, exceptions
 
 
-def read_spec(root, path, error, text=None):
-    """Collect the linked mockup, screen states and per-screen selections of a spec file or revision."""
+def read_spec(root, path, error, text=None, *, direct=False):
+    """Collect the linked source, screen states and per-screen selections of a spec file or revision."""
     scenes, selected = set(), {}
     mockup = None
     for row in rows(path, text=text):
-        if row.text("항목") == "HTML 시안" and row.text("값") != "없음":
+        field = row.text("항목")
+        if direct and field in {"HTML 시안", "HTML 시안 원본"} and row.text("값") != "없음":
+            error(path, row.line, f"원본 직접 대조에서는 '{field}' 항목을 생략하거나 '없음'으로 둡니다.")
+        elif field == "디자인 원본" and row.text("값") != "없음":
+            if not direct:
+                error(path, row.line, "디자인 원본을 연결하려면 DESIGN.md의 '원본 대조'를 '직접'으로 지정하세요.")
+            elif mockup:
+                error(path, row.line, "한 스펙에는 디자인 원본 하나만 연결합니다.")
+            else:
+                mockup = design_source(root, row, "값")
+                if not mockup:
+                    error(path, row.line, "디자인 원본에 HTTPS 링크 또는 로컬 디자인 파일 링크 하나가 필요합니다.")
+        elif field == "HTML 시안" and row.text("값") != "없음":
             if mockup:
                 error(path, row.line, "한 스펙에는 시안 하나만 연결합니다.")
             mockup = row.link(root, "값")
@@ -87,8 +99,8 @@ def read_spec(root, path, error, text=None):
     return mockup, scenes, selected
 
 
-def check_spec(root, path, choices, exceptions, error):
-    mockup, scenes, selected = read_spec(root, path, error)
+def check_spec(root, path, choices, exceptions, error, direct):
+    mockup, scenes, selected = read_spec(root, path, error, direct=direct)
     used_exceptions = set()
     screens = {screen for screen, _ in scenes}
     if mockup:
@@ -562,6 +574,10 @@ def check_scope_history(root, row, target, scope, matched, parser, history, erro
             return
         value = problem
     label = f"수동 확인 필요: {path} 범위 {' / '.join(scope)}, 시안 버전 {version} ({value})"
+    require_scope_evidence(row, label, error, notice)
+
+
+def require_scope_evidence(row, label, error, notice):
     evidence = row.text("범위 대조 근거")
     if "{{" not in evidence and (row.urls("범위 대조 근거") or EVIDENCE.fullmatch(evidence)):
         notice(row.source, row.line, f"{label}, 범위 대조 근거 {evidence}")
@@ -592,9 +608,11 @@ def previous_design(tables):
     return next((r.text("값") for r in tables if r.text("항목") == "이전 채택 커밋"), "없음")
 
 
-def approval(row):
-    return tuple(row.text(key) for key in ("문서", "대상 화면 스펙", "화면 ID", "화면 상태", "영역",
-                                           "채택 근거", "결정일", "시안 버전"))
+def approval(row, direct):
+    fields = ("문서", "대상 화면 스펙", "화면 ID", "화면 상태", "영역", "채택 근거", "결정일", "시안 버전")
+    if direct:
+        fields += ("화면·상태 바로가기", "범위 대조 근거")
+    return tuple(row.text(key) for key in fields)
 
 
 def previous_commit(design, status, history):
@@ -609,14 +627,46 @@ def previous_commit(design, status, history):
     return commit
 
 
-def check_index(root, design, status, base, owners, mockups, history, error, notice):
+def check_source_scope(root, row, scope, sources, regions, error, notice):
+    spec = row.link(root, "대상 화면 스펙")
+    if spec not in sources:
+        error(row.source, row.line, "디자인 원본을 연결한 대상 화면 스펙이 필요합니다.")
+        return
+    source, scenes = sources[spec]
+    if design_source(root, row, "문서") != source:
+        error(row.source, row.line, "문서 링크가 대상 화면 스펙의 디자인 원본과 다릅니다.")
+    shortcut = design_source(root, row, "화면·상태 바로가기")
+    if source.startswith("file:"):
+        valid_node = shortcut and shortcut.startswith(source.partition("#")[0] + "#")
+    else:
+        valid_node = shortcut and not shortcut.startswith("file:")
+    if not valid_node:
+        error(row.source, row.line, "화면·상태 바로가기에 디자인 원본의 노드 링크 하나가 필요합니다.")
+    row.require(error, "화면 ID", "화면 상태", "영역")
+    scene, region = scope[:2], scope[2]
+    if "전체" in scene or scene not in scenes:
+        error(row.source, row.line, f"스펙에 있는 화면 ID와 화면 상태를 각각 명시하세요: {scene}")
+    else:
+        listed = regions.setdefault((spec, scene), set())
+        if region in listed or "전체" in listed or (region == "전체" and listed):
+            error(row.source, row.line, f"디자인 원본 채택 범위 중복: {scope}")
+        listed.add(region)
+    if row.text("상태") == "Accepted":
+        check_mockup_decision(row, error)
+        label = f"수동 확인 필요: {' / '.join(scope)}, 시안 버전 {row.text('시안 버전')}의 원본 노드와 채택 범위"
+        require_scope_evidence(row, label, error, notice)
+
+
+def check_index(root, design, status, base, owners, mockups, sources, history, error, notice):
     index = design.parent / "README.md"
+    direct = sources is not None
+    regions = {}
     registered = set()
     covered = {path: set() for path in mockups}
     previous = set()
     if base:
         try:
-            previous = {approval(r) for r in rows(index, text=history.text_at(base, index))
+            previous = {approval(r, direct) for r in rows(index, text=history.text_at(base, index))
                         if r.text("상태") == "Accepted"}
         except ValueError as exc:
             error(design, 1, str(exc))
@@ -630,14 +680,14 @@ def check_index(root, design, status, base, owners, mockups, history, error, not
         if "문서" not in row.cells:
             continue
         target = row.link(root, "문서")
-        if target != design and target not in mockups:
+        if target != design and target not in mockups and not (direct and "대상 화면 스펙" in row.cells):
             continue
         decision = row.text("상태")
         if decision not in {"Accepted", "Draft"}:
             error(index, row.line, "시안과 디자인 상태는 Accepted 또는 Draft여야 합니다.")
         if decision == "Accepted":
             row.require(error, "채택 근거")
-            if status != "Accepted" and approval(row) not in previous:
+            if status != "Accepted" and approval(row, direct) not in previous:
                 error(index, row.line, "공통 디자인 채택 전에는 이전 채택 커밋의 시안 승인만 유지할 수 있습니다.")
         scope = tuple(row.text(key) for key in ("화면 ID", "화면 상태", "영역"))
         if target == design:
@@ -645,6 +695,9 @@ def check_index(root, design, status, base, owners, mockups, history, error, not
                 error(index, row.line, "DESIGN.md의 등록이 중복되거나 문서와 상태가 다릅니다.")
             if scope != ("없음",) * 3 or row.text("대상 화면 스펙") != "없음":
                 error(index, row.line, "DESIGN.md의 대상 스펙과 범위에는 '없음'을 씁니다.")
+        elif direct:
+            check_source_scope(root, row, scope, sources, regions, error, notice)
+            continue
         else:
             versioned = decision == "Accepted" and check_mockup_decision(row, error)
             if row.link(root, "대상 화면 스펙") != owners.get(target):
@@ -662,6 +715,12 @@ def check_index(root, design, status, base, owners, mockups, history, error, not
                     check_scope_history(root, row, target, scope, matched, parser, history, error, notice)
             covered[target].update(matched)
         registered.add(target)
+    if direct:
+        for spec, (_, scenes) in sources.items():
+            for scene in scenes:
+                if (spec, scene) not in regions:
+                    error(index, 1, f"목록에 없는 디자인 원본 장면: {spec.relative_to(root)} {' / '.join(scene)}")
+        notice(design, 1, "원본 직접 대조: 링크와 목록만 검사합니다. 카탈로그와 장면은 실제 원본을 열어 확인하세요.")
     for path, parser in mockups.items():
         missing = {frame[:2] for frame in parser.frames}
         missing.difference_update(frame[:2] for frame in covered[path])
@@ -684,20 +743,24 @@ def main(root):
         notices.add((path.relative_to(root).as_posix(), line, message))
 
     status, choices, exceptions = design_rules(root, design, error) if design in markdown else (None, {}, {})
+    direct = direct_design(design)
+    sources = {} if direct else None
     owners, scenes, used_exceptions = {}, {}, set()
     for path in markdown:
         if not path.is_relative_to(root / "docs/specs") or not is_project_doc(path):
             continue
-        mockup, scenes[path], used = check_spec(root, path, choices, exceptions, error)
+        mockup, scenes[path], used = check_spec(root, path, choices, exceptions, error, direct)
         used_exceptions.update(used)
-        if mockup:
+        if mockup and direct:
+            sources[path] = (mockup, scenes[path])
+        elif mockup:
             if mockup not in mockups or mockup in owners:
                 error(path, 1, "등록할 수 없는 시안이거나 다른 스펙과 시안이 중복됩니다.")
             owners[mockup] = path
     for key, (spec, screen, line) in exceptions.items():
         if spec not in scenes or not any(name == screen for name, _ in scenes[spec]):
             error(design, line, f"예외 대상 스펙·화면이 없습니다: {key}")
-        elif spec in owners.values() and key not in used_exceptions:
+        elif (spec in sources if direct else spec in owners.values()) and key not in used_exceptions:
             error(design, line, f"대상 화면의 디자인 선택에 예외가 없습니다: {key}")
     history = History(root)
     try:
@@ -717,14 +780,15 @@ def main(root):
                 expected = adopted_scenes(root, path, owners[path], base, expected, history, error, notice)
             parsed[path] = check_html(root, path, expected, error)
         if design in markdown or mockups:
-            check_index(root, design, status, base, owners, parsed, history, error, notice)
+            check_index(root, design, status, base, owners, parsed, sources, history, error, notice)
     finally:
         history.close()
     for path, line, message in sorted(notices):
         print(f"{path}:{line}: {message}")
     for path, line, message in sorted(errors):
         print(f"{path}:{line}: {message}", file=sys.stderr)
-    print(f"design-check: 현행 선택 {len(choices)}개, 시안 {len(mockups)}개, "
+    count = f"원본 연결 스펙 {len(sources)}개" if direct else f"시안 {len(mockups)}개"
+    print(f"design-check: 현행 선택 {len(choices)}개, {count}, "
           f"수동 확인 {len(notices)}개, 오류 {len(errors)}개")
     return int(bool(errors))
 

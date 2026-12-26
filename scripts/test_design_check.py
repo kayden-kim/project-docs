@@ -83,6 +83,18 @@ def with_evidence(table, *values):
     return "\n".join(lines) + "\n"
 
 
+SOURCE = "https://www.figma.com/design/shop/orders"
+DIRECT_DESIGN = DESIGN.replace("| 상태 | Accepted |",
+                               f"| 상태 | Accepted |\n| 원본 대조 | 직접 |\n| 시각 카탈로그 | [주문]({SOURCE}) |")
+DIRECT_SPEC = SPEC.replace("| HTML 시안 | [주문](../../design/mockups/shop/orders.html) |",
+                           f"| 디자인 원본 | [주문]({SOURCE}) |")
+DIRECT_INDEX = with_evidence(
+    INDEX + PARTIAL.replace(READY, f"[정상]({SOURCE}#ready)").replace(ERROR, f"[오류]({SOURCE}#error)")
+                   .replace("mockups/shop/orders.html", SOURCE).replace("tag:orders-v2", f"[버전]({SOURCE}?v=2)"),
+    "DEC-3", "없음",
+)
+
+
 class DesignChecks(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -138,6 +150,85 @@ class DesignChecks(unittest.TestCase):
         for message in errors:
             self.assertIn(message, output.getvalue())
         return output.getvalue()
+
+    def use_direct(self):
+        (self.root / MOCKUP).unlink()
+        self.put("docs/design/DESIGN.md", DIRECT_DESIGN)
+        self.put(SPEC_PATH, DIRECT_SPEC)
+        self.put("docs/design/README.md", DIRECT_INDEX)
+
+    def test_direct_source_needs_inspection_even_with_a_fixed_version(self):
+        self.use_direct()
+        output = self.check()
+        self.assertIn("실제 원본을 열어 확인", output)
+        self.assertIn("수동 확인 필요: SCR-001 / 정상 / 검색 도구", output)
+        self.put("docs/design/README.md", DIRECT_INDEX.replace("DEC-3", "없음").replace("2024-02-29", "2025-02-29")
+                 .replace(f"[버전]({SOURCE}?v=2)", "latest").replace("DEC-2", "없음"))
+        self.check("'범위 대조 근거'", "유효한 날짜", "고정 버전 링크", "'채택 근거'")
+
+    def test_direct_local_nodes_match_the_spec_relative_to_each_document(self):
+        self.use_direct()
+        self.put("docs/design/orders.fig", "orders")
+        self.put("docs/design/other.fig", "other")
+        self.put("docs/design/DESIGN.md", DIRECT_DESIGN.replace(SOURCE, "orders.fig"))
+        self.put(SPEC_PATH, DIRECT_SPEC.replace(SOURCE, "../../design/orders.fig"))
+        index = DIRECT_INDEX.replace(f"[버전]({SOURCE}?v=2)", "tag:orders-v2").replace(SOURCE, "orders.fig")
+        self.put("docs/design/README.md", index)
+        self.assertIn("수동 확인 필요", self.check())
+        for link in ("orders.fig", "other.fig#error", "missing.fig#error"):
+            with self.subTest(link=link):
+                self.put("docs/design/README.md", index.replace("orders.fig#error", link))
+                self.check("노드 링크")
+
+    def test_direct_index_requires_the_right_source_spec_and_node(self):
+        self.use_direct()
+        for old, new, message in (
+            (f"[주문]({SOURCE})", "[주문](https://example.org/other)", "디자인 원본과 다릅니다"),
+            ("../specs/shop/orders.md", "../specs/README.md", "대상 화면 스펙이 필요"),
+            (f"[오류]({SOURCE}#error)", "없음", "노드 링크"),
+            (f"[정상]({SOURCE}#ready)", f"[A]({SOURCE}#a) [B]({SOURCE}#b)", "노드 링크"),
+        ):
+            with self.subTest(new=new):
+                self.put("docs/design/README.md", DIRECT_INDEX.replace(old, new))
+                self.check(message)
+
+    def test_direct_scope_covers_drafts_and_disjoint_regions_only(self):
+        self.use_direct()
+        ready, failed = DIRECT_INDEX.splitlines()[-2:]
+        self.put("docs/design/README.md", DIRECT_INDEX.replace(failed, ""))
+        self.check("목록에 없는 디자인 원본 장면", "SCR-001 / 오류")
+        for scope in ("전체 | 정상", "SCR-001 | 전체", "SCR-001 | 대기"):
+            with self.subTest(scope=scope):
+                self.put("docs/design/README.md", DIRECT_INDEX.replace("SCR-001 | 정상", scope))
+                self.check("화면 상태를 각각 명시")
+        for region in ("검색 도구", "전체", "결과"):
+            with self.subTest(region=region):
+                self.put("docs/design/README.md", DIRECT_INDEX + ready.replace("검색 도구", region) + "\n")
+                if region == "결과":
+                    self.check()
+                else:
+                    self.check("채택 범위 중복")
+
+    def test_direct_spec_keeps_selection_rules_and_excludes_html(self):
+        self.use_direct()
+        self.put(SPEC_PATH, DIRECT_SPEC.replace("LAY-001", "LAY-003").replace("DESIGN-EX-001", "없음")
+                 .replace("| 상태 | Draft |", "| HTML 시안 | [시안](orders.html) |\n| HTML 시안 원본 | orders.html |"))
+        self.check("'HTML 시안'", "'HTML 시안 원본'", "허용되지 않은 배치", "디자인 선택에 예외가 없습니다")
+        self.put(SPEC_PATH, DIRECT_SPEC.replace(SOURCE, "http://example.org/orders"))
+        self.check("디자인 원본에 HTTPS 링크")
+        self.put(SPEC_PATH, DIRECT_SPEC.replace("| 상태 | Draft |", "| HTML 시안 | 없음 |\n| HTML 시안 원본 | 없음 |"))
+        self.check()
+
+    def test_direct_approval_cannot_move_to_another_node_during_a_design_draft(self):
+        self.use_direct()
+        base = self.snapshot({"docs/design/DESIGN.md": DIRECT_DESIGN, "docs/design/README.md": DIRECT_INDEX})
+        self.put("docs/design/DESIGN.md", DIRECT_DESIGN.replace("| 상태 | Accepted |",
+                 f"| 상태 | Draft |\n| 이전 채택 커밋 | {base} |"))
+        index = DIRECT_INDEX.replace("Accepted", "Draft", 1)
+        self.put("docs/design/README.md", index)
+        self.check()
+        self.put("docs/design/README.md", index.replace("#ready", "#another"))
+        self.check("이전 채택 커밋의 시안 승인")
 
     def test_full_and_disjoint_partial_decisions(self):
         self.check()

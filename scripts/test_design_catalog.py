@@ -112,6 +112,53 @@ class CatalogProject(unittest.TestCase):
         self.assertEqual(result, int(error is not None), output.getvalue())
         if error:
             self.assertIn(error, output.getvalue())
+        return output.getvalue()
+
+
+class DirectCatalogTests(CatalogProject):
+    def set_source(self, url, status="Accepted"):
+        self.design.write_text(
+            f"| 항목 | 값 |\n| --- | --- |\n| 상태 | {status} |\n"
+            f"| 원본 대조 | 직접 |\n| 시각 카탈로그 | [원본]({url}) |\n", encoding="utf-8")
+        (self.folder / "README.md").write_text(f"공통 기준: [카탈로그]({url})", encoding="utf-8")
+
+    def test_source_only_checks_links_and_redirects_html_commands(self):
+        url = "https://www.figma.com/design/abc/shop?node-id=1-2"
+        self.set_source(url)
+        output = self.run_catalog(check=True)
+        self.assertIn("시각 대조가 필요", output)
+        for options in ({}, {"mockups": True}, {"compare": "HEAD"}):
+            with self.subTest(options=options):
+                self.run_catalog(url, **options)
+        self.assertFalse(self.published.exists())
+        self.assertFalse((self.folder / "mockups").exists())
+        self.assertFalse(self.review.exists())
+
+    def test_index_must_link_the_same_frame(self):
+        self.set_source("https://design.example.org/#/view?frame=1", "Draft")
+        (self.folder / "README.md").write_text("[다른 장면](https://design.example.org/#/view?frame=2)",
+                                              encoding="utf-8")
+        self.run_catalog("README.md", check=True)
+
+    def test_local_source_must_exist_and_can_use_equivalent_paths(self):
+        self.set_source("shop.fig#components")
+        self.run_catalog("시각 카탈로그", check=True)
+        (self.folder / "shop.fig").touch()
+        (self.folder / "README.md").write_text("[공통](./shop.fig#components)", encoding="utf-8")
+        self.run_catalog(check=True)
+
+    def test_invalid_mode_fails_instead_of_publishing_html(self):
+        self.design.write_text(self.draft.replace("| 상태 |", "| 원본 대조 | Figma |\n| 상태 |"), encoding="utf-8")
+        self.run_catalog("원본 대조")
+        self.assertFalse(self.published.exists())
+
+    def test_html_comparison_points_to_direct_base_instead_of_reading_tokens(self):
+        url = "https://design.example.org/workspace#catalog"
+        self.set_source(url)
+        base = self.snapshot()
+        self.design.write_text(self.accepted, encoding="utf-8")
+        self.run_catalog(url, compare=base)
+        self.assertFalse((self.review / "compare.html").exists())
 
 
 class CatalogTests(CatalogProject):

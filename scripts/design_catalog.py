@@ -23,7 +23,7 @@ if __name__ == "__main__":
 from design_check import History, previous_design
 from design_compare import PAGES, checked_page, render_comparison, script_data
 from design_sources import Sources, check_states, mockup_html, read_text, relative_url
-from docs_check import MARKDOWN, is_project_doc, local_target, parse, project_files, rows
+from docs_check import MARKDOWN, design_source, design_url, is_project_doc, local_target, parse, project_files, rows
 
 
 TEMPLATE = Path(__file__).with_name("catalog.html")
@@ -333,7 +333,16 @@ def render(template, data, page):
 
 def design_tables(sources, design):
     tables = list(rows(design, text=sources.read(design)))
-    return tables, {row.text("항목"): row for row in tables if "값" in row.cells}
+    metadata = {}
+    for row in tables:
+        if "값" not in row.cells:
+            continue
+        key = row.text("항목")
+        if key == "원본 대조" and (key in metadata or row.text("값") not in ("직접", "HTML")):
+            raise ValueError("DESIGN.md의 '원본 대조'에 직접 또는 HTML 중 하나만 지정하세요.")
+        metadata[key] = row
+    mode = metadata.get("원본 대조")
+    return tables, metadata, mode is not None and mode.text("값") == "직접"
 
 
 def accepted_catalog(design, root, ref, pinned):
@@ -343,7 +352,11 @@ def accepted_catalog(design, root, ref, pinned):
             raise ValueError("비교 기준이 DESIGN.md의 이전 채택 커밋과 다릅니다.")
         sources = Sources(root, partial(history.text_at, commit), partial(history.bytes_at, commit))
         folder = design.parent / "catalog"
-        tables, metadata = design_tables(sources, design)
+        tables, metadata, direct = design_tables(sources, design)
+        if direct:
+            link = metadata.get("시각 카탈로그")
+            source = one_link(link, "값")[1] if link else "DESIGN.md의 시각 카탈로그"
+            raise ValueError(f"기준 커밋 {commit.decode()}의 디자인 원본을 열어 직접 대조하세요: {source}")
         data = catalog(sources, design, folder, tables, metadata)
         document = document_rules(sources, design, tables, metadata)
         for page in PAGES:
@@ -360,14 +373,23 @@ def accepted_catalog(design, root, ref, pinned):
     return commit.decode(), data, document
 
 
-def registered(root, index, entry):
+def index_links(index):
     for token in parse(index):
         for child in token.children or ():
             if child.type == "link_open":
-                target = local_target(root, index, child.attrGet("href"))
-                if target and target[0] == entry:
-                    return True
-    return False
+                yield child.attrGet("href")
+
+
+def direct_catalog(root, index, metadata, check):
+    row = metadata.get("시각 카탈로그")
+    source = design_source(root, row, "값") if row else None
+    if not source:
+        raise ValueError("DESIGN.md의 '시각 카탈로그'에 HTTPS 원본 또는 저장소 안의 원본 파일 하나를 연결하세요.")
+    if not check:
+        raise ValueError(f"HTML을 생성하지 않습니다. 디자인 원본을 열어 직접 대조하세요: {source}")
+    if not any(design_url(root, index, url) == source for url in index_links(index)):
+        raise ValueError("docs/design/README.md에 DESIGN.md의 '시각 카탈로그'와 같은 원본을 연결하세요.")
+    print(f"design-catalog: 원본 링크만 확인했습니다. 원본을 열어 시각 대조가 필요합니다: {source}")
 
 
 def mockup_outputs(sources, design, data):
@@ -427,10 +449,14 @@ def main(root, check=False, example=False, compare=None, mockups=False):
             entry = review / "compare.html"
             check_output(entry)
             entry.unlink(missing_ok=True)
-        tables, metadata = design_tables(sources, design)
+        tables, metadata, direct = design_tables(sources, design)
         status = metadata.get("상태")
         if not status or status.text("값") not in ("Draft", "Accepted"):
             raise ValueError("DESIGN.md에 Draft 또는 Accepted 상태를 지정하세요.")
+        index = design.parent / "README.md"
+        if direct:
+            direct_catalog(root, index, metadata, check)
+            return 0
         draft = status.text("값") == "Draft"
         if draft and mockups:
             raise ValueError("화면별 시안은 DESIGN.md 채택 후에 생성하세요.")
@@ -442,7 +468,7 @@ def main(root, check=False, example=False, compare=None, mockups=False):
                 print(f"design-mockups: 시안 원본이 연결된 스펙 {len(screens)}개 생성")
                 return 0
         if check:
-            if not registered(root, design.parent / "README.md", entry):
+            if not any((target := local_target(root, index, url)) and target[0] == entry for url in index_links(index)):
                 raise ValueError("docs/design/README.md에 catalog/index.html을 연결하세요.")
             link = metadata.get("시각 카탈로그")
             if not link or link.link(root, "값") != entry:
