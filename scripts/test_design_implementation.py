@@ -95,6 +95,80 @@ class Project(unittest.TestCase):
         docs_check.parse.cache_clear()
         return commit
 
+    def source(self, image, *, region="전체", remote=False):
+        design = self.root / "docs/design"
+        design.mkdir(parents=True, exist_ok=True)
+        (design / "DESIGN.md").write_text("""| 항목 | 값 |
+| --- | --- |
+| 상태 | Accepted |
+| 원본 대조 | HTML |
+
+| 제품 | 스펙 경로 | 시안 방식 | 원본 대조 | 시각 카탈로그 |
+| --- | --- | --- | --- | --- |
+| 모바일 | mobile/ | 설계 파일 | 직접 | 기본 |
+""", encoding="utf-8")
+        spec = self.root / "docs/specs/mobile/orders.md"
+        spec.parent.mkdir(parents=True, exist_ok=True)
+        original = design / "orders.design"
+        if remote:
+            document = reference = "https://design.example/orders"
+            version = f"[버전]({document}?revision=42)"
+            (self.root / "42.png").write_bytes(image)
+        else:
+            document, reference = original.name, "../../design/orders.design"
+            original.write_bytes(b"ready:" + image)
+            if not (self.root / ".git").exists():
+                self.git("init", "-q")
+            self.git("update-index", "--add", "--", "docs/design/orders.design")
+            commit = self.git("commit-tree", self.git("write-tree"), "-m", "adopted")
+            self.git("tag", "fixed", commit)
+            version = "tag:fixed"
+            original.write_bytes(b"ready:" + png("red"))
+        spec.write_text(f"""| 항목 | 값 |
+| --- | --- |
+| 디자인 원본 | [주문]({reference}) |
+
+| 화면 ID | 상태 | 진입 조건 |
+| --- | --- | --- |
+| SCR-001 | 정상 | 조회 성공 |
+""", encoding="utf-8")
+        self.index = design / "README.md"
+        with self.index.open("a", encoding="utf-8") as index:
+            index.write(f"""
+| 문서 | 화면·상태 바로가기 | 상태 | 대상 화면 스펙 | 화면 ID | 화면 상태 | 영역 | 채택 근거 | 결정일 | 시안 버전 | 범위 대조 근거 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [주문]({document}) | [정상]({document}#ready) | Accepted | [주문](../specs/mobile/orders.md) | SCR-001 | 정상 | {region} | DEC-1 | 2026-01-01 | {version} | DEC-2 |
+""")
+        docs_check.parse.cache_clear()
+        self.renderer = self.root / "source.py"
+        self.renderer.write_text("""from pathlib import Path
+from os import environ as env
+
+assert env['DESIGN_SOURCE_NAME'] == 'orders'
+node = env['DESIGN_SOURCE_NODE']
+version = env['DESIGN_SOURCE_VERSION']
+output = Path(env['DESIGN_SOURCE_OUTPUT'])
+assert not output.exists()
+if env['DESIGN_SOURCE_FILE']:
+    assert node == Path('docs/design/orders.design').resolve().as_uri() + '#ready'
+    assert version == 'tag:fixed'
+    file = Path(env['DESIGN_SOURCE_FILE'])
+    assert file.parent == output.parent
+    key, data = file.read_bytes().split(b':', 1)
+    assert key.decode() == node.split('#')[1]
+else:
+    assert node == 'https://design.example/orders#ready'
+    assert version == 'https://design.example/orders?revision=42'
+    data = Path('42.png').read_bytes()
+output.write_bytes(data)
+""", encoding="utf-8")
+        return f"""[sources.orders]
+spec = 'mobile/orders.md'
+screen = 'SCR-001'
+state = '정상'
+command = ['{sys.executable}', 'source.py']
+""" + (f"region = '{region}'\n" if region != "전체" else "")
+
 
 class StyleTests(Project):
     def violations(self, text):
@@ -200,6 +274,15 @@ class StyleTests(Project):
         self.check_config(settings, 1, "색상 직접 지정")
         self.check_config('only = "none"', 1, "only")
 
+    def test_explicit_checks_reject_conflicts_and_unchecked_targets(self):
+        for keys in ("[]", "['css', 'css']", "'css'", "['invalid']", "['css']\nonly = 'css'",
+                     "['css']\n[screens.web]", "['css']\n[captures]", "['browser']\ncss = ['*.css']"):
+            with self.subTest(keys=keys):
+                self.check_config("checks = " + keys, 1, "checks")
+        self.check_config("only = 'css'\n[sources.orders]", 1, "sources.orders")
+        self.check_config("checks = ['browser']\n[sources.typo]", 1, "sources.typo")
+        self.check_config("checks = ['captures']\n[sources.'../orders']", 1, "원본 이름")
+
     def test_missing_css_target_even_if_another_glob_matches(self):
         self.config["css"].append("elsewhere/*.css")
         with self.assertRaisesRegex(ValueError, "CSS 검사 대상 없음"):
@@ -293,6 +376,86 @@ class CaptureTests(Project):
         self.check_config(self.settings, 0, "일부 화면만 검사", "채택 캡처 대조 1개, 오류 0개", names=["ready-dark"])
         self.check_config(self.settings, 1, "검사 대상에 없는 화면 이름: ready", names=["ready-dark", "ready"])
         self.check_config(self.settings, 1, "ready-light: 채택 시안과 다름", "채택 캡처 대조 2개, 오류 1개")
+
+    def test_native_source_uses_tag_and_combines_with_html_and_css(self):
+        self.adopt(self.scene)
+        source = self.source(self.ready)
+        settings = self.settings.replace("only = 'captures'", "checks = ['css', 'captures']\n"
+                                         "css = ['views/*.css']\nprotected = ['ui-button']") + source
+        self.css.write_text("main { color: var(--ink) }", encoding="utf-8")
+        (self.output / "orders.png").write_bytes(self.ready)
+        (self.output / "ready-dark.png").write_bytes(self.ready)
+        self.check_config(settings, 0, "CSS 1개", "채택 캡처 대조 2개, 오류 0개")
+        (self.output / "orders.png").write_bytes(png("red"))
+        self.check_config(settings, 1, "orders: 채택 시안과 다름", "orders.design#ready", "tag:fixed")
+        self.renderer.write_text("raise SystemExit(5)", encoding="utf-8")
+        self.check_config(settings, 0, "채택 캡처 대조 1개", names=["ready-dark"])
+        self.check_config(settings.replace("sources.orders", "sources.ready-dark"), 1, "data-capture 이름이 겹칩니다")
+        self.css.write_text("main { color: red }", encoding="utf-8")
+        self.check_config(settings, 1, "색상 직접 지정", names=["ready-dark"])
+
+    def test_source_only_named_capture_does_not_start_browser(self):
+        settings = self.settings.replace("only = 'captures'", "checks = ['browser', 'captures']") + self.source(self.ready)
+        settings += "[screens.web]\nurl = 'missing.html'\n[sources.web]\nstate = 'unavailable'\n"
+        (self.output / "orders.png").write_bytes(self.ready)
+        self.check_config(settings, 0, "채택 캡처 대조 1개", names=["orders"])
+        self.check_config(settings, 1, "검사 대상에 없는 화면 이름", names=["unknown"])
+
+    def test_missing_decisions_scope_and_source_mismatch_fail_closed(self):
+        settings = self.settings + self.source(self.ready)
+        (self.output / "orders.png").write_bytes(self.ready)
+        index = self.index.read_text(encoding="utf-8")
+        (self.index.parent / "other.design").write_bytes(b"other")
+        for old, new, message in (
+                ("Accepted", "Draft", "Accepted 행"), ("tag:fixed", "tag:absent", "채택 버전"),
+                ("tag:fixed", "[고정](https://example.org/v1)", "커밋 해시"),
+                ("DEC-2", "없음", "범위 대조 근거"), ("DEC-1", "없음", "채택 근거"),
+                ("orders.design#ready", "other.design#ready", "노드 링크"),
+                ("[주문](orders.design)", "[주문](other.design)", "디자인 원본과 다릅니다"),
+                ("전체", "검색", "Accepted 행"), ("", "", "Accepted 행")):
+            with self.subTest(new=new):
+                self.index.write_text(index.replace(old, new) if old else index + index, encoding="utf-8")
+                docs_check.parse.cache_clear()
+                self.check_config(settings, 1, message)
+        self.index.write_text(index, encoding="utf-8")
+        docs_check.parse.cache_clear()
+        self.check_config(settings + "region = '없는 영역'\n", 1, "Accepted 행")
+        self.check_config(settings.replace("mobile/orders.md", "../orders.md"), 1, "상대 경로")
+        design = self.index.parent / "DESIGN.md"
+        design.write_text("| 항목 | 값 |\n| --- | --- |\n| 원본 대조 | HTML |\n", encoding="utf-8")
+        docs_check.parse.cache_clear()
+        self.check_config(settings, 1, "원본 대조가 '직접'")
+
+    def test_missing_file_in_adopted_commit_does_not_fall_back_to_worktree(self):
+        settings = self.settings + self.source(self.ready)
+        self.git("update-index", "--force-remove", "--", "docs/design/orders.design")
+        commit = self.git("commit-tree", self.git("write-tree"), "-m", "without design")
+        self.index.write_text(self.index.read_text(encoding="utf-8").replace("tag:fixed", commit), encoding="utf-8")
+        docs_check.parse.cache_clear()
+        self.check_config(settings, 1, "orders.design 파일이 없습니다")
+
+    def test_remote_version_is_verified_by_renderer_and_never_defaults_to_live_url(self):
+        settings = self.settings + self.source(self.ready, remote=True)
+        (self.output / "orders.png").write_bytes(self.ready)
+        self.check_config(settings, 0, "원격 고정 버전은 프로젝트 렌더러가 확인")
+        index = self.index.read_text(encoding="utf-8")
+        for link in ("", "#ready"):
+            self.index.write_text(index.replace("?revision=42", link), encoding="utf-8")
+            docs_check.parse.cache_clear()
+            self.check_config(settings, 1, "HTTPS 고정 버전 링크")
+
+    def test_source_renderer_requires_fresh_valid_output_and_success(self):
+        settings = self.settings + self.source(self.ready)
+        (self.output / "orders.png").write_bytes(self.ready)
+        self.check_config(settings, 0, "채택 캡처 대조 1개")
+        self.check_config(settings.replace(f"'{sys.executable}', 'source.py'", "'missing-renderer-executable'"),
+                          1, "sources.orders: 실행 명령을 찾을 수 없습니다")
+        for code, message in (("raise SystemExit(5)", "원본 렌더링 명령 실패: 종료 코드 5"),
+                              ("", "PNG 파일을 만들지 않았습니다"),
+                              ("import os, pathlib\npathlib.Path(os.environ['DESIGN_SOURCE_OUTPUT']).write_bytes(b'bad')",
+                               "PNG 파일이 올바르지 않습니다")):
+            self.renderer.write_text(code, encoding="utf-8")
+            self.check_config(settings, 1, message)
 
     def test_separate_changes_are_reported_as_separate_regions(self):
         before, after = Image.new("RGB", (40, 60), "white"), Image.new("RGB", (40, 60), "white")
@@ -455,6 +618,27 @@ class AdoptedMockupTests(BrowserProject):
 
 
 class BrowserTests(BrowserProject):
+    def test_direct_browser_uses_pinned_source_instead_of_stored_baseline(self):
+        self.config.update(tomllib.loads(self.source(png("white", size=(320, 240)))))
+        self.baseline.unlink()
+        self.assertEqual(self.render(self.html), [])
+        self.assertEqual(self.report[0]["version"], "tag:fixed")
+        self.baseline.write_bytes(png("red"))
+        self.assertEqual(self.render(self.html), [])
+        errors = self.render(self.html.replace("all: unset;", "all: unset; background: red;"))
+        self.assertIn("픽셀 변경 영역: (0, 0, 8, 8)", errors[0])
+        self.assertIn("공통 요소", self.render(self.html.replace('data-component="Button"', ""))[0])
+        self.config["screens"]["orders"]["mockup"] = "mockups/orders.html#ready"
+        with self.assertRaisesRegex(ValueError, "sources와 HTML"):
+            self.render(self.html)
+
+    def test_direct_browser_region_requires_implementation_selector(self):
+        self.config.update(tomllib.loads(self.source(png("white", size=(8, 8)), region="버튼")))
+        with self.assertRaisesRegex(ValueError, "screens.orders.area"):
+            self.render(self.html)
+        self.config["screens"]["orders"]["area"] = "#buy"
+        self.assertEqual(self.render(self.html), [])
+
     def test_identical_pixels_do_not_hide_duplicate_controls_and_overrides(self):
         self.assertEqual(self.render(self.html), [])
         errors = self.render(self.html.replace('data-component="Button"', 'style="color:inherit"'))

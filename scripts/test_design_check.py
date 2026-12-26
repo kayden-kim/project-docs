@@ -157,6 +157,54 @@ class DesignChecks(unittest.TestCase):
         self.put(SPEC_PATH, DIRECT_SPEC)
         self.put("docs/design/README.md", DIRECT_INDEX)
 
+    def test_legacy_design_metadata_does_not_replace_html_comparison(self):
+        for value in (f"[피그마]({SOURCE}) · 2026-01-01", "디자인팀 원본, 2025-07-01"):
+            with self.subTest(value=value):
+                self.put(SPEC_PATH, SPEC.replace("| HTML 시안 |", f"| 디자인 원본 | {value} |\n| HTML 시안 |"))
+                self.check()
+        self.put(MOCKUP, HTML.replace("오류", "대기"))
+        self.check("시안에 빠진 화면·상태", "스펙과 다른 시안 화면·상태")
+
+    def test_mixed_products_keep_separate_scopes_and_share_choices(self):
+        mobile_path = "docs/specs/mobile/orders.md"
+        mobile = DIRECT_SPEC.replace("DESIGN-EX-001", "없음")
+        self.put(mobile_path, mobile)
+        products = "\n| 제품 | 스펙 경로 | 시안 방식 | 원본 대조 | 시각 카탈로그 |\n| --- | --- | --- | --- | --- |\n"
+        design = DESIGN + products + f"| 앱 | mobile/ | Figma | 직접 | [앱]({SOURCE}) |\n"
+        mobile_rows = "\n".join(DIRECT_INDEX.splitlines()[-2:]).replace("../specs/shop/", "../specs/mobile/") + "\n"
+        index = with_evidence(INDEX + PARTIAL, "없음", "없음") + mobile_rows
+        self.put("docs/design/README.md", index)
+        for rules in (design, DIRECT_DESIGN + products + "| 웹 | shop/ | Figma | HTML | 기본 |\n"):
+            self.put("docs/design/DESIGN.md", rules)
+            self.assertIn("수동 확인 필요: SCR-001 / 정상 / 검색 도구", self.check())
+        self.put(mobile_path, DIRECT_SPEC.replace("LAY-001", "LAY-003"))
+        self.check("허용되지 않은 배치", "이 스펙·화면에 허용되지 않은 예외")
+        self.put(mobile_path, mobile)
+        self.put("docs/design/README.md", index + mobile_rows.replace("../specs/mobile/", "../specs/shop/"))
+        self.check("시안을 연결한 스펙과 대상 화면 스펙이 다릅니다")
+        self.put("docs/design/README.md", index + PARTIAL.replace("../specs/shop/", "../specs/mobile/"))
+        self.check("디자인 원본과 다릅니다")
+        self.put("docs/design/README.md", index.replace("#ready", "#gone", 1))
+        self.check("시안 장면을 찾을 수 없는 바로가기")
+
+        base = self.snapshot({"docs/design/DESIGN.md": design, "docs/design/README.md": index,
+                              SPEC_PATH: SPEC, MOCKUP: HTML, mobile_path: mobile})
+        self.put("docs/design/DESIGN.md", design.replace("| 상태 | Accepted |",
+                 f"| 상태 | Draft |\n| 이전 채택 커밋 | {base} |"))
+        self.put("docs/design/README.md", index.replace("Accepted", "Draft", 1))
+        self.put(mobile_path, mobile.replace("| 오류 |", "| 실패 |"))
+        self.put(SPEC_PATH, SECOND_SCREEN)
+        output = self.check()
+        self.assertIn(f"{mobile_path}의 화면 상태가", output)
+        self.assertIn(f"{SPEC_PATH}의 화면 상태가", output)
+        self.assertIn("오류 → 실패", output)
+        self.assertIn("추가 SCR-002 / 정상", output)
+
+    def test_unknown_document_cannot_add_an_approval_to_a_valid_html_index(self):
+        extra = PARTIAL.splitlines()[0].replace("shop/orders.html", "shop/missing.html")
+        self.put("docs/design/README.md", INDEX + PARTIAL + extra + "\n")
+        self.check("시안을 연결한 스펙과 대상 화면 스펙이 다릅니다")
+
     def test_direct_source_needs_inspection_even_with_a_fixed_version(self):
         self.use_direct()
         output = self.check()
@@ -219,16 +267,48 @@ class DesignChecks(unittest.TestCase):
         self.put(SPEC_PATH, DIRECT_SPEC.replace("| 상태 | Draft |", "| HTML 시안 | 없음 |\n| HTML 시안 원본 | 없음 |"))
         self.check()
 
-    def test_direct_approval_cannot_move_to_another_node_during_a_design_draft(self):
+    def direct_draft(self, files, index=DIRECT_INDEX):
         self.use_direct()
-        base = self.snapshot({"docs/design/DESIGN.md": DIRECT_DESIGN, "docs/design/README.md": DIRECT_INDEX})
+        base = self.snapshot({"docs/design/DESIGN.md": DIRECT_DESIGN, "docs/design/README.md": index, **files})
         self.put("docs/design/DESIGN.md", DIRECT_DESIGN.replace("| 상태 | Accepted |",
                  f"| 상태 | Draft |\n| 이전 채택 커밋 | {base} |"))
-        index = DIRECT_INDEX.replace("Accepted", "Draft", 1)
-        self.put("docs/design/README.md", index)
+        draft = index.replace("Accepted", "Draft", 1)
+        self.put("docs/design/README.md", draft)
+        return draft
+
+    def test_direct_approval_cannot_move_or_expand_during_a_design_draft(self):
+        index = self.direct_draft({SPEC_PATH: DIRECT_SPEC})
         self.check()
-        self.put("docs/design/README.md", index.replace("#ready", "#another"))
+        for changed in (index.replace("#ready", "#another"), index.replace("검색 도구", "전체"),
+                        index.replace("DEC-3", "DEC-4")):
+            self.put("docs/design/README.md", changed)
+            self.check("이전 채택 커밋의 시안 승인")
+        self.put(SPEC_PATH, DIRECT_SPEC + "| SCR-001 | 대기 | 조회 중 |\n")
+        self.put("docs/design/README.md", index + index.splitlines()[-2].replace("정상", "대기") + "\n")
+        self.check("이전 채택 커밋의 시안 승인", "화면 상태를 각각 명시")
+
+    def test_direct_draft_cannot_retarget_a_reference_link_without_editing_the_approval_row(self):
+        index = DIRECT_INDEX.replace(f"[정상]({SOURCE}#ready)", "[정상][ready]") + f"\n[ready]: {SOURCE}#ready\n"
+        draft = self.direct_draft({SPEC_PATH: DIRECT_SPEC}, index)
+        self.check()
+        self.put("docs/design/README.md", draft.replace("#ready", "#another"))
         self.check("이전 채택 커밋의 시안 승인")
+
+    def test_direct_draft_rejects_a_changed_original_even_if_both_links_change(self):
+        index = self.direct_draft({SPEC_PATH: DIRECT_SPEC}, DIRECT_INDEX.replace("Accepted | [주문]", "Draft | [주문]"))
+        other = "https://example.org/other"
+        self.put(SPEC_PATH, DIRECT_SPEC.replace(SOURCE, other))
+        self.put("docs/design/README.md", index.replace(SOURCE, other))
+        self.check("디자인 원본이 이전 채택 커밋과 다릅니다")
+
+    def test_direct_draft_needs_the_adopted_spec_for_existing_approvals(self):
+        self.direct_draft({})
+        self.check(f"{SPEC_PATH}:1: 이전 채택 커밋", "스펙으로 기존 시안을 대조할 수 없습니다")
+
+    def test_direct_draft_allows_a_new_unapproved_spec_without_a_previous_version(self):
+        self.direct_draft({}, INDEX)
+        self.put("docs/design/README.md", DIRECT_INDEX.replace("Accepted", "Draft"))
+        self.check()
 
     def test_full_and_disjoint_partial_decisions(self):
         self.check()

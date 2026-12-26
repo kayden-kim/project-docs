@@ -11,9 +11,10 @@ import re
 
 from PIL import Image, ImageChops
 
-from design_check import PNG, PNG_SIGNATURE, Scenes, scope_size
+from design_check import (PNG, PNG_SIGNATURE, Scenes, approval, check_source_scope, previous_commit,
+                          read_spec, scope_size)
 from design_compare import script_data
-from docs_check import local_target, rows
+from docs_check import design_modes, design_source, direct_spec, is_project_doc, local_target, rows
 
 
 STYLES = Path(__file__).with_name("catalog.css")
@@ -30,6 +31,82 @@ class AdoptedScene:
     version: str
     html: str
     captures: dict[str, bytes]
+
+
+@dataclass(frozen=True)
+class AdoptedSource:
+    address: str
+    version: str
+    file: Path | None
+    commit: bytes | None
+
+
+def adopted_sources(root, history, targets):
+    """Resolve only requested scopes, never the latest version of a design file."""
+    if not targets:
+        return {}
+    design = root / "docs/design/DESIGN.md"
+    index = design.with_name("README.md")
+    status = next((r.text("값") for r in rows(design) if r.text("항목") == "상태"), None)
+    base = previous_commit(design, status, history)
+    if status == "Draft" and not base:
+        raise ValueError("공통 디자인 채택 전에는 원본을 대조할 수 없습니다.")
+    modes = design_modes(root, design, text=history.text_at(base, design) if base else None)
+    previous = {approval(r, True) for r in rows(index, text=history.text_at(base, index))
+                if r.text("상태") == "Accepted"} if base else set()
+    accepted = defaultdict(list)
+    for row in rows(index):
+        if row.text("상태") == "Accepted" and (spec := row.link(root, "대상 화면 스펙")):
+            accepted[spec, row.text("화면 ID"), row.text("화면 상태"), row.text("영역")].append(row)
+
+    def error(path, line, message):
+        raise ValueError(f"{path.relative_to(root)}:{line}: {message}")
+
+    def notice(path, line, message):
+        print(f"design-implementation: {path.relative_to(root)}:{line}: {message}", flush=True)
+
+    specs, result = {}, {}
+    for name, target in targets.items():
+        if not isinstance(target, dict) or target.keys() - {"spec", "screen", "state", "region", "command"}:
+            raise ValueError(f"sources.{name}: spec, screen, state, region, command만 지정하세요.")
+        scope = target.get("screen"), target.get("state"), target.get("region", "전체")
+        if not all(isinstance(s, str) and s.strip() for s in (target.get("spec"), *scope)):
+            raise ValueError(f"sources.{name}: 대상 스펙과 화면 ID, 화면 상태, 영역을 지정하세요.")
+        path = Path(target["spec"])
+        spec = root / "docs/specs" / path
+        if (path.anchor or ".." in path.parts or path.suffix != ".md" or not is_project_doc(spec)
+                or not spec.is_file() or spec.resolve() != spec):
+            raise ValueError(f"sources.{name}: docs/specs 아래의 스펙 상대 경로가 필요합니다: {path}")
+        if not direct_spec(modes, spec):
+            raise ValueError(f"sources.{name}: 원본 대조가 '직접'인 스펙이 아닙니다: {path}")
+        matches = accepted[spec, *scope]
+        if len(matches) != 1 or (base and approval(matches[0], True) not in previous):
+            raise ValueError(f"sources.{name}: 일치하는 Accepted 행 하나가 필요합니다: {path} / {' / '.join(scope)}")
+        row = matches[0]
+        if spec not in specs:
+            source, scenes, _ = read_spec(root, spec, error, history.text_at(base, spec) if base else None, direct=True)
+            if not source:
+                raise ValueError(f"sources.{name}: {path}에 디자인 원본이 없습니다.")
+            specs[spec] = source, scenes
+        source, _ = specs[spec]
+        row.require(error, "채택 근거")
+        check_source_scope(root, row, scope, specs, {}, error, notice)
+        node = design_source(root, row, "화면·상태 바로가기")
+        file = row.link(root, "문서")
+        if file:
+            version = row.text("시안 버전")
+            if row.urls("시안 버전"):
+                error(index, row.line, "로컬 원본에는 채택 커밋 해시나 tag:태그가 필요합니다.")
+            kind, commit = history.commit(version)
+            if kind != "commit":
+                error(index, row.line, f"채택 버전을 로컬 Git에서 읽을 수 없습니다: {version} ({commit})")
+        else:
+            version = design_source(root, row, "시안 버전")
+            if not version or not version.startswith("https://") or version in (source, node):
+                error(index, row.line, "원본·노드와 다른 HTTPS 고정 버전 링크가 필요합니다.")
+            commit = None
+        result[name] = AdoptedSource(node, version, file, commit)
+    return result
 
 
 class CapturedScenes(Scenes):
@@ -74,7 +151,8 @@ def adopted_scenes(root, history, only=None):
     parsed = {}
     for row in rows(index):
         path = row.link(root, "문서") if row.text("상태") == "Accepted" else None
-        if path is None or not path.is_relative_to(index.parent / "mockups") or only not in (None, path):
+        if (path is None or path.suffix.lower() != ".html" or not path.is_relative_to(index.parent / "mockups")
+                or only not in (None, path)):
             continue
         name, version = path.relative_to(root).as_posix(), row.text("시안 버전")
         linked = bool(row.urls("시안 버전"))

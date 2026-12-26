@@ -17,6 +17,7 @@ import tempfile
 import tomllib
 from urllib.parse import quote, urlsplit
 
+from PIL import Image
 from playwright.sync_api import Error as BrowserError, sync_playwright
 import tinycss2
 from tinycss2.color4 import parse_color
@@ -24,8 +25,8 @@ from tinycss2.color4 import parse_color
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
-from design_adopted import (ELEMENTS, adopted_scene, adopted_scenes, comparison, element_changes,
-                            image_difference, summary, write_report)
+from design_adopted import (ELEMENTS, adopted_scene, adopted_scenes, adopted_sources, comparison,
+                            element_changes, image_difference, summary, write_report)
 from design_check import EVIDENCE, History
 from docs_check import rows
 
@@ -286,12 +287,57 @@ def compare_mockup(browser, options, root, history, name, screen, page):
     return entry
 
 
-def check_screen(browser, root, history, name, screen, components, seen, report):
+def renderer_command(command, key):
+    if not isinstance(command, list) or not command or not all(isinstance(part, str) and part for part in command):
+        raise ValueError(f'{key}.command에 실행 명령을 ["just", "design-capture"]처럼 목록으로 지정하세요.')
+    program = shutil.which(command[0])
+    if not program:
+        raise ValueError(f"{key}: 실행 명령을 찾을 수 없습니다: {command[0]}")
+    return [program, *command[1:]]
+
+
+def render_source(root, history, name, target, source):
+    command = renderer_command(target.get("command"), f"sources.{name}")
+    with tempfile.TemporaryDirectory(prefix="source-", dir=work_folder(root, "tmp")) as folder:
+        output = Path(folder) / "reference.png"
+        file = ""
+        if source.file:
+            data = history.bytes_at(source.commit, source.file)
+            if data.startswith(b"version https://git-lfs.github.com/spec/v1"):
+                raise ValueError(f"{name}: Git LFS 포인터는 채택 원본 파일이 아닙니다.")
+            file = Path(folder) / ("source" + source.file.suffix)
+            file.write_bytes(data)
+        else:
+            print(f"design-implementation: {name}: 원격 고정 버전은 프로젝트 렌더러가 확인해야 합니다.", flush=True)
+        done = subprocess.run(command, cwd=root, env={
+            **os.environ, "DESIGN_SOURCE_NAME": name, "DESIGN_SOURCE_NODE": source.address,
+            "DESIGN_SOURCE_VERSION": source.version, "DESIGN_SOURCE_FILE": str(file),
+            "DESIGN_SOURCE_OUTPUT": str(output)})
+        if done.returncode:
+            raise ValueError(f"{name}: 원본 렌더링 명령 실패: 종료 코드 {done.returncode}")
+        if not output.is_file() or output.resolve() != output:
+            raise ValueError(f"{name}: 원본 렌더러가 PNG 파일을 만들지 않았습니다.")
+        try:
+            with Image.open(output, formats=["PNG"]) as image:
+                if image.is_animated:
+                    raise ValueError("정적 PNG가 필요합니다.")
+                image.verify()
+        except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as exc:
+            raise ValueError(f"{name}: 원본 렌더러가 만든 PNG 파일이 올바르지 않습니다: {exc}") from exc
+        return output.read_bytes()
+
+
+def check_screen(browser, root, history, name, screen, components, seen, report, source, source_target):
     if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
         raise ValueError(f"화면 이름은 영문·숫자·밑줄·붙임표로 지정하세요: {name}")
     if unknown := screen.keys() - SCREEN_KEYS:
         raise ValueError(f"{name}: 지원하지 않는 설정: {', '.join(sorted(unknown))}")
-    if "mockup" not in screen and (extra := screen.keys() & {"area", "mockup_area", "mockup_theme", "approved_difference"}):
+    if source and screen.keys() & {"mockup", "mockup_area", "mockup_theme", "approved_difference"}:
+        raise ValueError(f"{name}: sources와 HTML 시안(mockup) 설정을 함께 쓸 수 없습니다.")
+    if source and source_target.get("region", "전체") != "전체" and not screen.get("area"):
+        raise ValueError(f"{name}: 부분 영역을 대조하려면 screens.{name}.area에 구현 영역을 지정하세요.")
+    if not source and "mockup" not in screen and (
+            extra := screen.keys() & {"area", "mockup_area", "mockup_theme", "approved_difference"}):
         raise ValueError(f"{name}: mockup과 함께 지정하세요: {', '.join(sorted(extra))}")
     url = screen["url"]
     address = urlsplit(url)
@@ -324,15 +370,19 @@ def check_screen(browser, root, history, name, screen, components, seen, report)
                 errors.append(f"공통 요소 {components[target]} 미사용: {target} → {', '.join(missing)}")
             if inline:
                 errors.append(f"공통 요소 인라인 스타일: {target} → {', '.join(inline)}")
-        full = page.screenshot(full_page=True, animations="disabled")
-        # The adopted mockup already covers a whole screen; anything it leaves out still needs a baseline.
+        # Direct comparison uses only the rendered source, even when a legacy PNG exists.
         partial = "mockup" not in screen or screen.keys() & {"area", "approved_difference"}
-        if partial or (root / "tests/design" / f"{name}.png").is_file():
-            if difference := compare_image(root, name, full):
+        if not source and (partial or (root / "tests/design" / f"{name}.png").is_file()):
+            if difference := compare_image(root, name, page.screenshot(full_page=True, animations="disabled")):
                 errors.append(difference)
         errors = [f"{name}: {message}" for message in errors]
-        if "mockup" in screen:
-            entry = compare_mockup(browser, options, root, history, name, screen, page)
+        if source or "mockup" in screen:
+            if source:
+                after = (page.locator(screen["area"]).screenshot(animations="disabled") if "area" in screen
+                         else page.screenshot(full_page=True, animations="disabled"))
+                entry = comparison(name, source, render_source(root, history, name, source_target, source), after)
+            else:
+                entry = compare_mockup(browser, options, root, history, name, screen, page)
             report.append(entry)
             if entry["approved"]:
                 print(f"{name}: 승인된 시안 차이 {len(entry['issues'])}건 ({entry['approved']})")
@@ -356,48 +406,53 @@ def check_screens(browser, root, config, report, names=()):
         raise ValueError(f"기준 브라우저 버전 불일치: {config['browser_version']} ≠ {browser.version}")
     errors, seen = [], set()
     selected = {name: screen for name, screen in screens.items() if not names or name in names}
+    targets = config.get("sources", {})
     with closing(History(root)) as history:
+        sources = adopted_sources(root, history, {k: targets[k] for k in selected if k in targets})
         for name, screen in selected.items():
             print(f"design-implementation: {name} 검사 시작", flush=True)
-            issues = check_screen(browser, root, history, name, screen, components, seen, report)
+            issues = check_screen(browser, root, history, name, screen, components, seen, report,
+                                  sources.get(name), targets.get(name))
             print(f"design-implementation: {name} 검사 {'실패' if issues else '통과'}", flush=True)
             errors.extend(issues)
     if not names:
         for selector in sorted(components.keys() - seen):
             errors.append(f"검사한 화면에 대상 요소 없음: {selector}")
-    adopted = sum("mockup" in screen for screen in selected.values())
+    adopted = len(sources) + sum("mockup" in screen for screen in selected.values())
     print(f"design-implementation: 채택 시안 대조 {adopted}/{len(selected)}개 화면", flush=True)
     return errors
 
 
 def check_captures(root, config, report, names=()):
-    """Run the project's own renderer and compare its images with those in the adopted mockups."""
-    command = config["captures"]["command"]
-    if not isinstance(command, list) or not command or not all(isinstance(part, str) and part for part in command):
-        raise ValueError('captures.command에 캡처 명령을 ["just", "design-capture"]처럼 목록으로 지정하세요.')
-    program = shutil.which(command[0])
-    if not program:
-        raise ValueError(f"캡처 명령을 찾을 수 없습니다: {command[0]}")
+    """Compare project captures with adopted HTML images or directly rendered sources."""
+    command = renderer_command(config["captures"]["command"], "captures")
+    screens = config.get("screens", {})
+    targets = {k: v for k, v in config.get("sources", {}).items() if k not in screens and (not names or k in names)}
     expected = {}
     with closing(History(root)) as history:
+        sources = adopted_sources(root, history, targets)
         for scene in adopted_scenes(root, history):
             for name, png in scene.captures.items():
+                if names and name not in names:
+                    continue
+                if name in config.get("sources", {}):
+                    raise ValueError(f"{name}: sources와 HTML 시안의 data-capture 이름이 겹칩니다.")
                 if name in expected:
                     raise ValueError(f"채택 시안의 캡처 이름이 겹칩니다: {name}")
                 expected[name] = scene, png
-    for name in config.get("screens", {}):
-        expected.pop(name, None)  # The browser check compares this capture with the real page.
+        for name in screens:
+            expected.pop(name, None)  # The browser checks this capture against the real page.
+        if names and (missing := names - expected.keys() - sources.keys()):
+            raise ValueError(f"검사 대상에 없는 화면 이름: {', '.join(sorted(missing))}")
+        for name, source in sources.items():
+            expected[name] = source, render_source(root, history, name, targets[name], source)
     if not expected:
         raise ValueError("채택된 시안에서 대조할 data-capture 이미지를 찾지 못했습니다.")
-    if names:
-        if missing := names - expected.keys():
-            raise ValueError(f"검사 대상에 없는 화면 이름: {', '.join(sorted(missing))}")
-        expected = {name: expected[name] for name in sorted(names)}
     errors = []
     # An empty folder per run: an image left from an earlier run cannot pass.
     with tempfile.TemporaryDirectory(prefix="captures-", dir=work_folder(root, "tmp")) as folder:
         print(f"design-implementation: 화면 캡처 시작 · 채택 {len(expected)}개", flush=True)
-        done = subprocess.run([program, *command[1:]], cwd=root, env={
+        done = subprocess.run(command, cwd=root, env={
             **os.environ, "DESIGN_CAPTURE_DIR": folder, "DESIGN_CAPTURE_NAMES": " ".join(expected)})
         if done.returncode:
             raise ValueError(f"캡처 명령 실패: 종료 코드 {done.returncode}")
@@ -414,20 +469,47 @@ def check_captures(root, config, report, names=()):
     return errors
 
 
+def enabled_checks(config):
+    only = config.get("only")
+    if only not in (None, *CHECKS):
+        raise ValueError(f"only에는 {', '.join(CHECKS)} 중 하나만 지정할 수 있습니다.")
+    if "checks" not in config:
+        if only:
+            print(f"design-implementation: {only}만 검사", flush=True)
+            return (only,)
+        return CHECKS if "captures" in config else ("css", "browser")
+    if only:
+        raise ValueError("checks와 only 중 하나만 지정하세요.")
+    enabled = config["checks"]
+    if (not isinstance(enabled, list) or not enabled or any(key not in CHECKS for key in enabled)
+            or len(set(enabled)) != len(enabled)):
+        raise ValueError(f"checks에는 {', '.join(CHECKS)} 중 하나 이상을 중복 없이 목록으로 지정하세요.")
+    for key, table in (("css", "css"), ("browser", "screens"), ("captures", "captures")):
+        if table in config and key not in enabled:
+            raise ValueError(f"{table} 검사 대상이 있지만 checks에 {key}가 없습니다.")
+    return enabled
+
+
 def main(root, names=()):
     names = set(names)
     report = []
     try:
         with (root / "design-check.toml").open("rb") as settings:
             config = tomllib.load(settings)
-        only = config.get("only")
-        if only not in (None, *CHECKS):
-            raise ValueError(f"only에는 {', '.join(CHECKS)} 중 하나만 지정할 수 있습니다.")
-        if only:
-            print(f"design-implementation: {only}만 검사", flush=True)
-        use_browser = only in (None, "browser")
-        use_captures = only == "captures" or (only is None and "captures" in config)
+        enabled = enabled_checks(config)
+        use_browser, use_captures = "browser" in enabled, "captures" in enabled
         screens = config.get("screens", {})
+        if "sources" in config:
+            sources = config["sources"]
+            if not isinstance(sources, dict) or not sources or not isinstance(screens, dict):
+                raise ValueError("sources에 이름별 원본 대조 설정을 지정하고 screens는 표로 작성하세요.")
+            for name in sources:
+                if names and name not in names:
+                    continue
+                if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+                    raise ValueError(f"원본 이름은 영문·숫자·밑줄·붙임표로 지정하세요: {name}")
+                if ("browser" if name in screens else "captures") not in enabled:
+                    raise ValueError(f"sources.{name}: 활성화된 검사 대상에 없는 화면 이름입니다.")
         # check_screens reports a malformed table.
         pages = {name for name in names if not isinstance(screens, dict) or name in screens} if use_browser else set()
         images = names - pages
@@ -437,7 +519,7 @@ def main(root, names=()):
             print(f"design-implementation: 일부 화면만 검사 · 완료 검증에는 전체 검사 필요: {', '.join(sorted(names))}", flush=True)
         result = work_folder(root, "captures/design-check") / "compare.html"
         result.unlink(missing_ok=True)
-        errors = check_styles(root, config) if only in (None, "css") else []
+        errors = check_styles(root, config) if "css" in enabled else []
         if not errors and use_browser and (pages or not names):
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(channel=os.environ.get("BROWSER_CHANNEL", "chrome"))

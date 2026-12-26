@@ -23,7 +23,8 @@ if __name__ == "__main__":
 from design_check import History, previous_design
 from design_compare import PAGES, checked_page, render_comparison, script_data
 from design_sources import Sources, check_states, mockup_html, read_text, relative_url
-from docs_check import MARKDOWN, design_source, design_url, is_project_doc, local_target, parse, project_files, rows
+from docs_check import (MARKDOWN, design_modes, design_source, design_url, direct_spec, is_project_doc,
+                        local_target, parse, project_files, rows)
 
 
 TEMPLATE = Path(__file__).with_name("catalog.html")
@@ -333,16 +334,66 @@ def render(template, data, page):
 
 def design_tables(sources, design):
     tables = list(rows(design, text=sources.read(design)))
-    metadata = {}
-    for row in tables:
-        if "값" not in row.cells:
-            continue
-        key = row.text("항목")
-        if key == "원본 대조" and (key in metadata or row.text("값") not in ("직접", "HTML")):
-            raise ValueError("DESIGN.md의 '원본 대조'에 직접 또는 HTML 중 하나만 지정하세요.")
-        metadata[key] = row
-    mode = metadata.get("원본 대조")
-    return tables, metadata, mode is not None and mode.text("값") == "직접"
+    metadata = {row.text("항목"): row for row in tables if "값" in row.cells}
+    return tables, metadata, design_modes(sources.root, design, tables=tables)
+
+
+def screen_specs(root):
+    folder = root / "docs/specs"
+    if folder.is_dir():
+        for path in project_files(root)[0]:
+            if path.is_relative_to(folder) and is_project_doc(path):
+                yield path
+
+
+def uses_html(modes, specs):
+    """Before the first screen, allow the configured HTML catalog to be prepared."""
+    if all(modes.values()):
+        return False
+    if not any(modes.values()):
+        return True
+    found = False
+    for spec in specs:
+        found = True
+        if not direct_spec(modes, spec):
+            return True
+    return not found
+
+
+def has_screen(spec):
+    for row in rows(spec):
+        if {"화면 ID", "상태", "진입 조건"} <= row.cells.keys():
+            return True
+        if row.text("항목") in {"디자인 원본", "HTML 시안", "HTML 시안 원본"} and row.text("값") not in {"", "없음"}:
+            return True
+    return False
+
+
+def catalog_targets(root, design, tables, metadata, modes, html, *, check=False):
+    """Only the shared catalog is generated. A product can reuse any default catalog."""
+    entry = design.parent / "catalog/index.html"
+    default = metadata.get("시각 카탈로그")
+    products = [row for row in tables if "스펙 경로" in row.cells]
+    inherits = any(row.text("시각 카탈로그") == "기본" for row in products)
+    generated = html and "원본 대조" not in metadata
+    if generated:
+        # Legacy projects can bootstrap the catalog before registering it.
+        if (check or (default and default.urls("값"))) and (not default or default.link(root, "값") != entry):
+            raise ValueError("DESIGN.md의 '시각 카탈로그'에 catalog/index.html을 연결하세요.")
+    targets = []
+    if not generated and (html or modes[root / "docs/specs"] or inherits):
+        if not default:
+            raise ValueError("DESIGN.md에 '시각 카탈로그'를 연결하세요.")
+        targets.append((default, "값"))
+    targets.extend((row, "시각 카탈로그") for row in products
+                   if row.text("시각 카탈로그") != "기본" and (html or row.text("원본 대조") == "직접"))
+    direct = []
+    for row, key in targets:
+        if html and row.link(root, key) == entry:
+            generated = True
+        else:
+            direct.append((row, key))
+    return generated, direct
 
 
 def accepted_catalog(design, root, ref, pinned):
@@ -352,11 +403,22 @@ def accepted_catalog(design, root, ref, pinned):
             raise ValueError("비교 기준이 DESIGN.md의 이전 채택 커밋과 다릅니다.")
         sources = Sources(root, partial(history.text_at, commit), partial(history.bytes_at, commit))
         folder = design.parent / "catalog"
-        tables, metadata, direct = design_tables(sources, design)
+        tables, metadata, modes = design_tables(sources, design)
+        index = design.with_name("README.md")
+        def registered_specs():
+            for row in rows(index, text=sources.read(index)):
+                if spec := row.link(root, "대상 화면 스펙"):
+                    yield spec
+
+        html = uses_html(modes, registered_specs())
+        generated, direct = catalog_targets(root, design, tables, metadata, modes, html)
         if direct:
-            link = metadata.get("시각 카탈로그")
-            source = one_link(link, "값")[1] if link else "DESIGN.md의 시각 카탈로그"
-            raise ValueError(f"기준 커밋 {commit.decode()}의 디자인 원본을 열어 직접 대조하세요: {source}")
+            # Do not resolve historical references against today's working tree.
+            urls = ", ".join(one_link(row, key)[1] for row, key in direct)
+            message = f"기준 커밋 {commit.decode()}의 디자인 원본을 열어 직접 대조하세요: {urls}"
+            if not generated:
+                raise ValueError(message)
+            print(f"design-compare: {message}")
         data = catalog(sources, design, folder, tables, metadata)
         document = document_rules(sources, design, tables, metadata)
         for page in PAGES:
@@ -380,24 +442,32 @@ def index_links(index):
                 yield child.attrGet("href")
 
 
-def direct_catalog(root, index, metadata, check):
-    row = metadata.get("시각 카탈로그")
-    source = design_source(root, row, "값") if row else None
-    if not source:
-        raise ValueError("DESIGN.md의 '시각 카탈로그'에 HTTPS 원본 또는 저장소 안의 원본 파일 하나를 연결하세요.")
-    if not check:
-        raise ValueError(f"HTML을 생성하지 않습니다. 디자인 원본을 열어 직접 대조하세요: {source}")
-    if not any(design_url(root, index, url) == source for url in index_links(index)):
-        raise ValueError("docs/design/README.md에 DESIGN.md의 '시각 카탈로그'와 같은 원본을 연결하세요.")
-    print(f"design-catalog: 원본 링크만 확인했습니다. 원본을 열어 시각 대조가 필요합니다: {source}")
+def catalog_links(root, design, generated, direct, check):
+    index = design.parent / "README.md"
+    if check and generated:
+        entry = design.parent / "catalog/index.html"
+        if not any((target := local_target(root, index, url)) and target[0] == entry for url in index_links(index)):
+            raise ValueError("docs/design/README.md에 catalog/index.html을 연결하세요.")
+    registered = {design_url(root, index, url) for url in index_links(index)} if check and direct else set()
+    sources = {}
+    for row, key in direct:
+        source = design_source(root, row, key)
+        if not source:
+            raise ValueError(f"DESIGN.md:{row.line}: '시각 카탈로그'에 HTTPS 원본 또는 저장소 안의 원본 파일 하나를 연결하세요.")
+        if check and source not in registered:
+            raise ValueError(f"docs/design/README.md에 DESIGN.md:{row.line}의 '시각 카탈로그'와 같은 원본을 연결하세요: {source}")
+        sources[source] = None
+    return ", ".join(sources)
 
 
-def mockup_outputs(sources, design, data):
+def mockup_outputs(sources, design, modes, metadata, data, paths):
     specs = sources.root / "docs/specs"
-    if not specs.exists():
-        return
-    for path in project_files(sources.root)[0]:
-        if not path.is_relative_to(specs) or not is_project_doc(path):
+    if data:
+        themes, css = data["themes"], data["css"]
+    else:
+        themes = None
+    for path in paths:
+        if direct_spec(modes, path):
             continue
         fields = {row.text("항목"): row for row in rows(path) if "값" in row.cells}
         source = fields.get("HTML 시안 원본")
@@ -410,7 +480,9 @@ def mockup_outputs(sources, design, data):
         _, url = one_link(source, "값")
         original = sources.source(path, url, {".html"})
         body = sources.fragment(original, output=output.parent)
-        yield output, mockup_html(body, data["themes"], data["css"], path.stem)
+        if themes is None:
+            _, themes, css = design_styles(sources, design, metadata)
+        yield output, mockup_html(body, themes, css, path.stem)
 
 
 def check_output(path):
@@ -449,30 +521,32 @@ def main(root, check=False, example=False, compare=None, mockups=False):
             entry = review / "compare.html"
             check_output(entry)
             entry.unlink(missing_ok=True)
-        tables, metadata, direct = design_tables(sources, design)
+        tables, metadata, modes = design_tables(sources, design)
         status = metadata.get("상태")
         if not status or status.text("값") not in ("Draft", "Accepted"):
             raise ValueError("DESIGN.md에 Draft 또는 Accepted 상태를 지정하세요.")
-        index = design.parent / "README.md"
-        if direct:
-            direct_catalog(root, index, metadata, check)
-            return 0
+        paths = screen_specs(root)
+        if len(modes) > 1 and any(modes.values()) and not all(modes.values()):
+            paths = list(paths)
+        html = uses_html(modes, (spec for spec in paths if has_screen(spec)))
+        generated, direct = catalog_targets(root, design, tables, metadata, modes, html, check=check)
+        manual = catalog_links(root, design, generated, direct, check)
+        if not generated and not check and not (mockups and html):
+            raise ValueError(f"HTML 카탈로그를 생성하지 않습니다. 디자인 원본을 열어 직접 대조하세요: {manual}")
+        if manual and (check or compare is not None):
+            print(f"design-catalog: 다음 카탈로그는 원본 링크만 확인했습니다. 원본을 열어 시각 대조가 필요합니다: {manual}")
         draft = status.text("값") == "Draft"
         if draft and mockups:
             raise ValueError("화면별 시안은 DESIGN.md 채택 후에 생성하세요.")
-        data = catalog(sources, design, folder, tables, metadata)
-        if mockups or (check and not draft):
-            screens = dict(mockup_outputs(sources, design, data))
+        data = catalog(sources, design, folder, tables, metadata) if generated and not mockups else None
+        if html and (mockups or (check and not draft)):
+            screens = dict(mockup_outputs(sources, design, modes, metadata, data, paths))
             emit(screens, check, "design-mockups")
             if mockups:
                 print(f"design-mockups: 시안 원본이 연결된 스펙 {len(screens)}개 생성")
                 return 0
-        if check:
-            if not any((target := local_target(root, index, url)) and target[0] == entry for url in index_links(index)):
-                raise ValueError("docs/design/README.md에 catalog/index.html을 연결하세요.")
-            link = metadata.get("시각 카탈로그")
-            if not link or link.link(root, "값") != entry:
-                raise ValueError("DESIGN.md의 '시각 카탈로그'에 catalog/index.html을 연결하세요.")
+        if not generated:
+            return 0
         styles = read_text(TEMPLATE.with_suffix(".css"))
         template = read_text(TEMPLATE).replace("__CATALOG_STYLES__", styles)
         outputs = {folder / (page + ".html"): render(template, data, page) for page in PAGES}

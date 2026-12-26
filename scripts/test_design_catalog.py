@@ -161,6 +161,127 @@ class DirectCatalogTests(CatalogProject):
         self.assertFalse((self.review / "compare.html").exists())
 
 
+class MixedCatalogTests(CatalogProject):
+    remote = "[공통](https://design.example.org/workspace#catalog)"
+
+    def configure(self, default, product, *, mode="직접", override="HTML", styles=True):
+        text = self.accepted if styles else f"| 항목 | 값 |\n| --- | --- |\n| 상태 | Accepted |\n| 시각 카탈로그 | {ENTRY} |\n"
+        if mode:
+            text = text.replace("| 상태 | Accepted |", f"| 상태 | Accepted |\n| 원본 대조 | {mode} |")
+        text = text.replace(ENTRY, default)
+        text += ("\n\n| 제품 | 스펙 경로 | 시안 방식 | 원본 대조 | 시각 카탈로그 |\n"
+                 "| --- | --- | --- | --- | --- |\n"
+                 f"| 모바일 | mobile/ | 앱 캡처 | {override} | {product} |\n")
+        self.design.write_text(text, encoding="utf-8")
+        index = self.folder / "README.md"
+        index.write_text(default if product == "기본" else f"{default}\n\n{product}", encoding="utf-8")
+        return index
+
+    def screen(self, product, *, fragment=True):
+        specs = self.root / "docs/specs" / product
+        specs.mkdir(parents=True)
+        text = ("| 항목 | 값 |\n| --- | --- |\n"
+                f"| HTML 시안 | [주문](../../design/mockups/{product}/orders.html) |\n")
+        if fragment:
+            text += "| HTML 시안 원본 | [장면](../../design/orders.html) |\n"
+        (specs / "orders.md").write_text(text, encoding="utf-8")
+        return self.folder / "mockups" / product / "orders.html"
+
+    def test_html_product_can_bootstrap_shared_catalog_and_compare_only_its_generated_pages(self):
+        index = self.configure(self.remote, ENTRY)
+        self.run_catalog()
+        base = self.snapshot()
+        self.assertIn("design.example.org", self.run_catalog(compare=base))
+        self.assertTrue((self.review / "compare.html").is_file())
+        index.write_text(self.remote, encoding="utf-8")
+        self.run_catalog("catalog/index.html", check=True)
+        index.write_text(ENTRY, encoding="utf-8")
+        self.run_catalog("design.example.org", check=True)
+        index.write_text(f"{ENTRY}\n\n{self.remote}", encoding="utf-8")
+        self.run_catalog(check=True)
+        (self.published / "layouts.html").unlink()
+        self.run_catalog("layouts.html", check=True)
+
+    def test_html_override_reuses_remote_without_copy_or_tokens_for_manual_screen(self):
+        self.git("init", "-q")
+        self.configure(self.remote, "기본", styles=False)
+        manual = self.screen("mobile", fragment=False)
+        manual.parent.mkdir(parents=True)
+        manual.write_text("<main>직접 작성</main>", encoding="utf-8")
+        self.run_catalog(check=True)
+        self.run_catalog(mockups=True)
+        self.assertEqual(manual.read_text(encoding="utf-8"), "<main>직접 작성</main>")
+        self.run_catalog("design.example.org")
+        self.run_catalog("design.example.org", compare="HEAD")
+        self.assertFalse(self.published.exists())
+
+    def test_only_html_specs_generate_and_check_fragments_even_with_external_catalog(self):
+        self.git("init", "-q")
+        mobile = self.screen("mobile")
+        desktop = self.screen("desktop")
+        self.configure(self.remote, "기본", styles=False)
+        self.run_catalog("토큰 원본", mockups=True)
+        self.configure(self.remote, "기본")
+        self.run_catalog(mockups=True)
+        self.assertIn("colors.primary", mobile.read_text(encoding="utf-8"))
+        self.assertFalse(desktop.exists())
+        self.run_catalog(check=True)
+        mobile.write_text("보존", encoding="utf-8")
+        self.run_catalog("orders.html", check=True)
+        self.configure(self.remote, "기본", mode="HTML", override="직접")
+        self.run_catalog(mockups=True)
+        self.run_catalog(check=True)
+        self.assertEqual(mobile.read_text(encoding="utf-8"), "보존")
+        self.assertTrue(desktop.is_file())
+        self.assertFalse(self.published.exists())
+
+    def test_only_resolved_direct_screens_do_not_activate_unmatched_html_default(self):
+        self.git("init", "-q")
+        specs = self.root / "docs/specs"
+        (specs / "mobile").mkdir(parents=True)
+        (specs / "mobile/orders.md").write_text(
+            f"| 항목 | 값 |\n| --- | --- |\n| 디자인 원본 | {self.remote} |\n", encoding="utf-8")
+        (specs / "service.md").write_text(
+            "| 항목 | 값 |\n| --- | --- |\n| HTML 시안 | 없음 |\n| 디자인 원본 | 없음 |\n",
+            encoding="utf-8")
+        for mode in (None, "HTML"):
+            with self.subTest(mode=mode):
+                self.configure(ENTRY, self.remote, mode=mode, override="직접", styles=False)
+                self.run_catalog(check=True)
+                self.run_catalog("직접 대조", mockups=True)
+                self.run_catalog("직접 대조")
+                self.assertFalse(self.published.exists())
+        self.configure(self.remote, "기본", mode=None, override="직접", styles=False)
+        self.run_catalog(check=True)
+        self.screen("shop")
+        self.run_catalog("catalog/index.html", check=True)
+        self.configure(ENTRY, self.remote, mode=None, override="직접")
+        self.run_catalog()
+        self.run_catalog(mockups=True)
+        self.run_catalog(check=True)
+        self.assertTrue((self.folder / "mockups/shop/orders.html").is_file())
+
+    def test_local_override_requires_file_and_matching_readme_anchor(self):
+        index = self.configure(ENTRY, "[모바일](app.fig#button)", mode=None, override="직접")
+        self.run_catalog("시각 카탈로그", check=True)
+        (self.folder / "app.fig").touch()
+        self.run_catalog()
+        index.write_text(f"{ENTRY}\n\n[모바일](app.fig#input)", encoding="utf-8")
+        self.run_catalog("README.md", check=True)
+        index.write_text(f"{ENTRY}\n\n[모바일](./app.fig#button)", encoding="utf-8")
+        self.run_catalog(check=True)
+
+    def test_remote_default_requires_explicit_mode_and_cannot_be_compared_as_local_base(self):
+        self.configure(self.remote, "기본", mode=None)
+        self.run_catalog("catalog/index.html", check=True)
+        self.configure(self.remote, "기본", mode="HTML", styles=False)
+        self.run_catalog(check=True)
+        base = self.snapshot()
+        self.configure(ENTRY, "기본", mode="HTML")
+        self.run_catalog("design.example.org", compare=base)
+        self.assertFalse((self.review / "compare.html").exists())
+
+
 class CatalogTests(CatalogProject):
     def compare_draft(self, text, base):
         self.design.write_text(text.replace("| 상태 | Accepted |", f"| 상태 | Draft |\n| 이전 채택 커밋 | {base} |"),

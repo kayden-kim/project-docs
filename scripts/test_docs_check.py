@@ -97,6 +97,41 @@ class TraceChecks(unittest.TestCase):
         self.put("design/README.md", index)
         self.check("로컬 문서 링크", "프로젝트 문서가 아닌 파일")
 
+    def test_only_the_configured_product_can_register_an_external_scene(self):
+        design = """| 항목 | 값 |
+| --- | --- |
+| 원본 대조 | HTML |
+
+| 제품 | 스펙 경로 | 시안 방식 | 원본 대조 | 시각 카탈로그 |
+| --- | --- | --- | --- | --- |
+| 모바일 | export/ | Figma | 직접 | [공통](https://www.figma.com/design/library) |
+"""
+        self.put("design/DESIGN.md", design)
+        self.put("design/mockups/import/file.html", "<main>주문</main>")
+        index = """| 문서 | 대상 화면 스펙 |
+| --- | --- |
+| [디자인](DESIGN.md) | 없음 |
+| [화면](https://www.figma.com/design/orders) | [내보내기](../specs/export/file.md) |
+| [읽기](mockups/import/file.html) | [읽기](../specs/import/file.md) |
+"""
+        self.put("design/README.md", index)
+        self.check()
+        self.put("design/README.md", index.replace("export/file.md", "import/file.md"))
+        self.check("로컬 문서 링크")
+        self.put("design/README.md", index)
+        for path, message in (("export/", "겹칩니다"), ("export/shop/", "겹칩니다"),
+                              ("../export/", "하위 폴더"), ("/export/", "하위 폴더"),
+                              ("export/file.md", "하위 폴더")):
+            with self.subTest(path=path):
+                self.put("design/DESIGN.md", design + f"| 웹 | {path} | 코드·HTML | HTML | 기본 |\n")
+                self.check(message)
+        for product, message in (("모바일 | shop/ | Figma | 직접 | 기본", "중복 제품"),
+                                 ("웹 | shop/ | Figma | 자동 | 기본", "직접 또는 HTML"),
+                                 ("웹 | shop/ | Figma | 직접 | 없음", "기본 또는 링크")):
+            with self.subTest(product=product):
+                self.put("design/DESIGN.md", design + f"| {product} |\n")
+                self.check(message)
+
     def test_multiple_prd_and_spec_targets_are_scoped_by_path(self):
         self.put("templates/PRD.template.md", PRD.replace("FR-1", "FR-99"))
         self.put("specs/example.template.md", SPEC)
