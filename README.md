@@ -13,6 +13,7 @@
 | 템플릿을 적용했고 첫 기능을 진행한다. | [적용 후 첫 기능](#적용-후-첫-기능) |
 | 기획과 개발을 나눠 진행한다. | [1인 개발과 역할 분담](#1인-개발과-역할-분담) |
 | 프런트엔드 디자인과 컴포넌트를 준비한다. | [프런트엔드 준비](#프런트엔드-준비) |
+| 동시 실행·재시도 같은 경계에서 규칙 위반을 찾거나 기존 검증을 갱신한다. | [형식 검증 적용](#형식-검증-적용) |
 | 템플릿 구조가 작업 상황마다 필요한 문서로 안내하는지 평가한다. | [템플릿 구조 검증](#템플릿-구조-검증) |
 | 지침을 줄이거나 바꾼 결과가 더 나은지 확인한다. | [템플릿 개선 전후 비교](#템플릿-개선-전후-비교) |
 | 적용한 프로젝트를 처음 인수한 사람이 코드를 따라갈 수 있는지 확인한다. | [구현 이해도 확인](#구현-이해도-확인) |
@@ -37,6 +38,7 @@
 | `.agents/skills/` | 대상 저장소에 복사하지 않는다. [스킬 설치](#스킬-설치)에 따라 사용자 디렉터리에 설치한다. |
 | `.gitignore`의 `/.work/` 항목 | [부수 파일 위치](AGENTS.md#부수-파일-위치)의 `.work/`가 Git에서 제외되도록 병합한다. |
 | 문서 검사(선택) | `scripts/docs_check.py`를 복사하고 루트 `justfile`의 `docs-check` 레시피를 병합한다. 기존 레시피와 셸 설정은 보존한다. |
+| [형식 검증 커버리지 집계](#형식-검증-커버리지-집계)(선택) | 규칙 목록을 관리하는 프로젝트에만 `scripts/formal_coverage.py`와 `formal-coverage` 레시피를 옮긴다. 기존 도구가 있으면 재사용한다. 아래 입력 형식과 실행 방법은 프로젝트 검증 how-to에 맞춰 옮긴다. |
 | 디자인 검사·카탈로그용 기본 도구(선택) | 기존 도구가 있으면 [같은 범위를 검사](docs/design/AGENTS.md#시각-카탈로그)하도록 재사용한다. 기본 도구를 쓰면 문서 검사와 함께 `scripts/`의 `design_check.py`, `design_catalog.py`, `design_sources.py`, `design_compare.py`, `catalog.css`, `catalog.html`, `catalog_compare.html`을 같은 버전으로 복사한다. `justfile`의 `design-compare`, `design-catalog`, `design-mockups`, `design-check`, `_design-docs`, `_design-catalog`를 병합한다. |
 | [제품 구현 검사](#제품-구현-검사) 기본 도구(선택) | [적용 판단과 구성](#화면-검사-자동-구성)은 필수다. 기본 도구를 쓸 때만 `scripts/`의 `docs_check.py`, `design_check.py`, `design_compare.py`, `design_implementation.py`, `design_adopted.py`, `design_report.html`, `catalog.css`와 `design-implementation` 레시피를 같은 버전으로 옮긴다. |
 
@@ -107,6 +109,75 @@ AGENTS.md 「2. 구현 전 계획」에 따라 PRD·용어집·스펙·도메인
 $simplify {{기능}}을 바꿀 때 같은 판단을 여러 곳에서 고치는 이유를 찾아 줘.
 유지·제거·통합의 영향을 비교해 줘. 이번에는 검토만 해 줘.
 ```
+
+## 형식 검증 적용
+
+[도입과 유지 절차](docs/how-to/AGENTS.md#형식-검증-도입과-유지)는 루트 지침과 `docs/`에 포함된다. 특정 언어·검증기나 별도 스킬 설치는 전제하지 않는다. 공용 스킬과 달리 대상 프로젝트에서 만든 검증 스킬·모델·증명은 그 프로젝트에 보존한다. 템플릿을 갱신해도 기존 검증 범위와 필수 검사를 유지한다.
+
+먼저 커버리지 보고서로 검증이 빠진 범위를 확인하고 필요한 항목만 요청한다. 에이전트는 [서브시스템별 검증 스킬](docs/how-to/AGENTS.md#서브시스템별-검증-스킬)에 검사를 추가한다. 이후 관련 코드를 변경할 때는 별도 요청 없이 기존 검증을 갱신하고 다시 실행한다.
+
+```text
+주문 취소의 형식 검증 커버리지를 보고해 줘. 응답 유실과 동시 요청도 구분해 줘.
+```
+
+```text
+보고서에서 부분 대응인 응답 유실 경로를 추가로 검증해 줘.
+취소를 재시도해도 환불이 중복되지 않는지 확인하고, 반례가 나오면 제품 수정 없이 재현 순서를 알려 줘.
+```
+
+[커버리지](docs/AGENTS.md#형식-검증-커버리지)를 요청할 때는 대상 기능과 비교할 기준 버전을 지정할 수 있다. `just docs-check`는 문서 연결을 검사할 뿐, 제품의 형식 검증이나 규칙 대응률을 계산하지 않는다.
+
+### 형식 검증 커버리지 집계
+
+`just formal-coverage`는 저장소 루트의 `formal-coverage.json`만 읽어 콘솔과 `.work/reports/formal-coverage/summary.json`에 집계한다. 이전 실행 파일이 남아 있어도 읽지 않는다. `just`와 `uv`가 필요하다. Python 3.11 이상이면 `python scripts/formal_coverage.py`로도 실행할 수 있다. 템플릿에는 실제 제품 규칙이 없으므로 목록을 만들기 전에는 입력 누락으로 종료한다.
+
+**1. 검토한 규칙 목록을 버전 관리한다.** 다음은 주문 취소 예시다. `revision`은 코드와 검증 설정을 대조한 버전이다. 작업 트리가 다르면 같은 이름을 재사용하지 않는다. 도구가 코드를 분석해 규칙이나 대응 수준을 정하지는 않는다.
+
+```json
+{
+  "revision": "orders-v2",
+  "rules": [
+    {
+      "id": "refund-once",
+      "basis": "orders.md:SCN-1",
+      "source": "orders:cancel",
+      "description": "같은 주문의 취소 요청이 겹쳐도 환불은 한 번만 한다.",
+      "coverage": "direct",
+      "checks": ["cancel/concurrent/RefundOnce", "cancel/retry/RefundOnce"],
+      "boundaries": [
+        {
+          "id": "lost-reply",
+          "description": "응답을 잃고 다시 취소한다.",
+          "coverage": "partial",
+          "checks": ["cancel/retry/RefundOnce"],
+          "note": "첫 재시도까지만 검사한다."
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `id`는 `/` 없이 규칙마다 고유하게, 경계조건은 같은 규칙 안에서 고유하게 정한다. `boundaries`는 생략할 수 있다. 경계조건은 규칙과 별도로 `규칙 ID/경계 ID`로 집계한다.
+- [대응 기준](docs/AGENTS.md#형식-검증-커버리지)에 따라 `direct`(직접), `partial`(부분), `none`(없음), `unclassified`(미분류)를 쓴다. 직접 이외에는 `note`로 이유를 적는다. 직접·부분에만 `checks`에 하나 이상의 검사 ID를 넣는다. 설정이 다르면 같은 속성도 다른 ID를 쓴다. 여러 검사에 연결된 규칙도 분모에서 한 번만 센다.
+
+**2. 이번 실행 결과를 연결한다.** 프로젝트의 검증 절차에서 정상 검사 결과를 아래 JSON으로 변환해 `.work/reports/formal-coverage/results.json`에 쓴다. 이전 실행 파일은 재사용하지 않는다. 검증기별 변환과 증거 원본 확인은 프로젝트가 맡는다. 결함 변형의 의도된 실패는 넣지 않는다.
+
+```json
+{
+  "revision": "orders-v2",
+  "results": {
+    "cancel/concurrent/RefundOnce": {"status": "passed", "evidence": "ci/42/concurrent.log"},
+    "cancel/retry/RefundOnce": {"status": "failed", "evidence": "ci/42/retry.trace"}
+  }
+}
+```
+
+**3. 결과를 읽는다.** `uv run --script scripts/formal_coverage.py --results .work/reports/formal-coverage/results.json`으로 이번 실행을 지정한다. 예시에서 규칙 직접 대응률은 100%지만 실행은 실패다. 연결한 검사 중 하나라도 `failed`면 실패, 그 외에는 모두 `passed`여야 통과다. `not_run`은 `evidence`에 미실행 사유를 쓴다. 결과를 지정하지 않거나 개별 결과가 빠지면 해당 검사는 미실행이며 빠진 ID를 `missing_results`에 표시한다. 연결이 없는 행은 `unmapped`, 분모가 0인 비율은 `null`이다.
+
+- 이전 목록과 비교: `uv run --script scripts/formal_coverage.py --baseline previous.json`. `comparison`에서 규칙과 경계조건별 추가·삭제 ID, 공통 ID의 변경 전후 필드를 확인한다. 검사 범위가 줄었는지는 변경 내용과 실제 설정을 대조한다.
+- CI에서 실행 확인: `uv run --script scripts/formal_coverage.py --results .work/reports/formal-coverage/results.json --strict`. 기본은 보고서 생성 성공 시 `0`이다. `--strict`는 연결된 검사가 0건이거나 실패·미실행이 있으면 보고서 생성 후 `1`을 반환한다. 미연결 규칙이나 낮은 대응률 자체는 실패 조건이 아니다.
+- 다른 목록은 위치 인수로, 다른 보고서 경로는 `--output`으로 지정한다. `--strict`에는 `--results`가 필수다. 지정한 파일 누락, 중복 ID, 알 수 없는 검사 결과, 버전 불일치, 입력 오류는 `2`다. 이때 이전 보고서를 이번 결과로 사용하지 않는다.
 
 ## 1인 개발과 역할 분담
 

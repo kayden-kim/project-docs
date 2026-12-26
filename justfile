@@ -8,6 +8,10 @@ default:
 docs-check:
     @uv run --script scripts/docs_check.py
 
+# 검토한 형식 검증 규칙·경계조건 집계 (검증기 실행·이전 결과 자동 반영 안 함)
+formal-coverage:
+    @uv run --script scripts/formal_coverage.py
+
 # 이전 채택 커밋 또는 대상 브랜치와 현재 디자인 비교
 design-compare base:
     @uv run --script scripts/design_catalog.py --compare "{{ if base =~ '^[[:alnum:]_./-]+$' { base } else { error('기준 브랜치 이름 또는 커밋 해시가 필요합니다.') } }}"
