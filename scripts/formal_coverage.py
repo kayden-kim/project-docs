@@ -160,17 +160,22 @@ def report(data, results=None, baseline=None):
     return result
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('inventory', type=Path, nargs='?', help='규칙 목록 (기본: formal-coverage.json)')
-    parser.add_argument('--results', type=Path, help='이번 실행 결과 JSON (지정하면 필수)')
+    sources = parser.add_mutually_exclusive_group()
+    sources.add_argument('--results', type=Path, help='이번 실행 결과 JSON (지정하면 필수)')
+    sources.add_argument('--current', action='store_true', help='현재 입력과 일치하는 스킬별 실행 근거만 반영')
+    parser.add_argument('--check', action='store_true', help='파일을 쓰지 않고 기존 보고서와 대조')
     parser.add_argument('--baseline', type=Path, help='비교할 이전 규칙 목록 JSON')
     parser.add_argument('--output', type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument('--strict', action='store_true', help='검사 0건, 실패 또는 미실행이면 종료 코드 1')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     results = args.results
-    if args.strict and not results:
-        parser.error('--strict에는 이번 실행의 --results 파일이 필요합니다')
+    if args.strict and not (results or args.current):
+        parser.error('--strict에는 --results 또는 --current가 필요합니다')
+    if args.current and args.inventory:
+        parser.error('--current는 작업 트리의 formal-coverage.json에만 쓸 수 있습니다')
     try:
         inputs = (args.inventory or Path('formal-coverage.json'), results, args.baseline)
         if any(path and path.resolve() == args.output.resolve() for path in inputs):
@@ -178,9 +183,19 @@ def main():
         data, run, previous = (read(path) if path else None for path in inputs)
         if (results and run is None) or (args.baseline and previous is None):
             raise ValueError('실행 결과와 비교 목록은 null일 수 없습니다')
+        if args.current:
+            sys.dont_write_bytecode = True
+            from formal import current_results
+            inventory(data)
+            run = current_results(data['revision'])
         result = report(data, run, previous)
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        if args.check:
+            if not args.output.is_file() or read(args.output) != result:
+                print(f'formal-coverage: 보고서 누락 또는 불일치: {args.output}', file=sys.stderr)
+                return 1
+        else:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     except (OSError, ValueError) as error:
         print(f'formal-coverage: {error}', file=sys.stderr)
         return 2

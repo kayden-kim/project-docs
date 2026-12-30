@@ -8,9 +8,16 @@ default:
 docs-check:
     @uv run --script scripts/docs_check.py
 
-# 검토한 형식 검증 규칙·경계조건 집계 (검증기 실행·이전 결과 자동 반영 안 함)
-formal-coverage:
-    @uv run --script scripts/formal_coverage.py
+# 스크립트마다 별도 환경을 만들면 같은 검사도 실행과 집계 시 PATH가 달라진다.
+formal_python := 'uv run --no-project --python ">=3.11" python'
+
+# 스킬별 입력이 바뀌었거나 통과 근거가 없는 검사 실행
+formal *args:
+    @{{formal_python}} scripts/formal.py {{ if args =~ '^[A-Za-z0-9_ -]*$' { args } else { error("옵션과 스킬 이름을 확인하세요.") } }}
+
+# 검증기 실행 없이 규칙·경계조건 집계. --current는 입력이 일치하는 결과만 연결
+formal-coverage *args:
+    @{{formal_python}} scripts/formal_coverage.py {{ if args =~ '^(--(current|strict|check)( |$))*$' { args } else { error("--current, --strict, --check만 지정하세요.") } }}
 
 # 이전 채택 커밋 또는 대상 브랜치와 현재 디자인 비교
 design-compare base:

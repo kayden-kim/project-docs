@@ -38,7 +38,8 @@
 | `.agents/skills/` | 대상 저장소에 복사하지 않는다. [스킬 설치](#스킬-설치)에 따라 사용자 디렉터리에 설치한다. |
 | `.gitignore`의 `/.work/` 항목 | [부수 파일 위치](AGENTS.md#부수-파일-위치)의 `.work/`가 Git에서 제외되도록 병합한다. |
 | 문서 검사(선택) | `scripts/docs_check.py`를 복사하고 루트 `justfile`의 `docs-check` 레시피를 병합한다. 기존 레시피와 셸 설정은 보존한다. |
-| [형식 검증 커버리지 집계](#형식-검증-커버리지-집계)(선택) | 규칙 목록을 관리하는 프로젝트에만 `scripts/formal_coverage.py`와 `formal-coverage` 레시피를 옮긴다. 기존 도구가 있으면 재사용한다. 아래 입력 형식과 실행 방법은 프로젝트 검증 how-to에 맞춰 옮긴다. |
+| [형식 검증 선택 실행](#변경된-스킬만-실행하기) | 검증 스킬이 있으면 기존 실행기를 연결한다. 기본 도구를 쓰면 `scripts/formal.py`, `scripts/formal_coverage.py`, `justfile`의 `formal_python` 변수와 `formal` 레시피를 옮긴다. 단일 프로세스 Python 검사는 `scripts/formal_python.py`도 옮긴다. |
+| [형식 검증 커버리지 집계](#형식-검증-커버리지-집계)(선택) | 규칙 목록을 관리하면 기존 집계기를 연결하거나 `scripts/formal_coverage.py`, `formal_python` 변수와 `formal-coverage` 레시피를 옮긴다. `--current`에는 위 실행기도 필요하다. 실행 방법은 프로젝트 검증 how-to에 남긴다. |
 | 디자인 검사·카탈로그용 기본 도구(선택) | 기존 도구가 있으면 [같은 범위를 검사](docs/design/AGENTS.md#시각-카탈로그)하도록 재사용한다. 기본 도구를 쓰면 문서 검사와 함께 `scripts/`의 `design_check.py`, `design_catalog.py`, `design_sources.py`, `design_compare.py`, `catalog.css`, `catalog.html`, `catalog_compare.html`을 같은 버전으로 복사한다. `justfile`의 `design-compare`, `design-catalog`, `design-mockups`, `design-check`, `_design-docs`, `_design-catalog`를 병합한다. |
 | [제품 구현 검사](#제품-구현-검사) 기본 도구(선택) | [적용 판단과 구성](#화면-검사-자동-구성)은 필수다. 기본 도구를 쓸 때만 `scripts/`의 `docs_check.py`, `design_check.py`, `design_compare.py`, `design_implementation.py`, `design_adopted.py`, `design_report.html`, `catalog.css`와 `design-implementation` 레시피를 같은 버전으로 옮긴다. |
 
@@ -115,7 +116,7 @@ $simplify {{기능}}을 바꿀 때 같은 판단을 여러 곳에서 고치는 �
 
 [도입과 유지 절차](docs/how-to/AGENTS.md#형식-검증-도입과-유지)는 루트 지침과 `docs/`에 포함된다. 특정 언어·검증기나 별도 스킬 설치는 전제하지 않는다. 공용 스킬과 달리 대상 프로젝트에서 만든 검증 스킬·모델·증명은 그 프로젝트에 보존한다. 템플릿을 갱신해도 기존 검증 범위와 필수 검사를 유지한다.
 
-먼저 커버리지 보고서로 검증이 빠진 범위를 확인하고 필요한 항목만 요청한다. 에이전트는 [서브시스템별 검증 스킬](docs/how-to/AGENTS.md#서브시스템별-검증-스킬)에 검사를 추가한다. 이후 관련 코드를 변경할 때는 별도 요청 없이 기존 검증을 갱신하고 다시 실행한다.
+먼저 커버리지 보고서로 검증이 빠진 범위를 확인하고 필요한 항목만 요청한다. 에이전트는 [서브시스템별 검증 스킬](docs/how-to/AGENTS.md#서브시스템별-검증-스킬)에 검사를 추가한다. 이후 실행기는 입력이 달라진 스킬을 고른다. 에이전트는 별도 요청 없이 변경된 코드와 모델을 대조하고 필요한 검사와 의존성을 갱신한다.
 
 ```text
 주문 취소의 형식 검증 커버리지를 보고해 줘. 응답 유실과 동시 요청도 구분해 줘.
@@ -127,6 +128,45 @@ $simplify {{기능}}을 바꿀 때 같은 판단을 여러 곳에서 고치는 �
 ```
 
 [커버리지](docs/AGENTS.md#형식-검증-커버리지)를 요청할 때는 대상 기능과 비교할 기준 버전을 지정할 수 있다. `just docs-check`는 문서 연결을 검사할 뿐, 제품의 형식 검증이나 규칙 대응률을 계산하지 않는다.
+
+### 변경된 스킬만 실행하기
+
+기존 도구가 [선택 실행 기준](docs/how-to/AGENTS.md#형식-검증-선택-실행)을 충족하면 그대로 쓴다. 아래는 Git 작업 트리에서 `just`와 `uv`로 실행하는 기본 도구다. 검증 명령은 저장소 코드를 실행하므로 신뢰하는 변경에서만 사용한다. 템플릿 자체에는 제품 검증 스킬이 없다.
+
+**1. 스킬마다 실행 명세를 등록한다.** 기본 도구는 `.agents/skills/verify-*/`를 대상으로 한다. 다른 위치나 이름을 쓰는 프로젝트는 기존 스킬을 빠뜨리지 않도록 탐색 범위를 먼저 맞춘다. `SKILL.md`에서 모델 대조 기록(`coverage.json`)과 실행 명세(`manifest.json`)를 연결한다. 전자의 `sync_commit`은 사람이든 에이전트든 모델과 코드를 실제로 대조했을 때만 갱신한다.
+
+예를 들어 `.agents/skills/verify-cancel/manifest.json`에 다음처럼 적는다. `commands`의 키는 저장소에서 고유한 정상 검사 ID다. 명령은 루트에서 셸을 거치지 않고 인수 배열로 실행한다.
+
+```json
+{
+  "inputs": ["src/orders", "config/refunds.json", "scripts/formal_python.py", "uv.lock"],
+  "env": ["MARKET"],
+  "commands": {
+    "cancel/concurrent/RefundOnce": ["python", "scripts/formal_python.py", ".agents/skills/verify-cancel/check.py", "concurrent"],
+    "cancel/retry/RefundOnce": ["python", "scripts/formal_python.py", ".agents/skills/verify-cancel/check.py", "retry"]
+  }
+}
+```
+
+- `inputs`에는 제품 코드와 간접 의존성, 공통 검사 도구, 설정, 검증 자료, 버전 고정 파일을 루트 기준 경로로 적는다. 디렉터리는 하위 파일을 포함한다. 스킬 폴더는 `SKILL.md`와 `coverage.json`을 제외하고 자동으로 포함한다. 다른 스킬의 파일을 읽으면 그 경로도 입력이다.
+- `env`는 추가로 전달할 환경 변수 이름, `tools`는 명령이 내부에서 사용하는 실행 파일 이름의 배열이다. 둘 다 생략할 수 있다. 실행기는 기본 경로·홈·임시 폴더·언어 등과 지정한 환경을 해시로 비교한다. 명령의 실행 파일과 추가 도구는 실제 경로와 내용을 비교한다. 외부 패키지·런타임은 버전을 고정하고 설치 상태도 대조한다. 비밀 값은 명령이나 출력에 넣지 않는다.
+- 입력은 Git 추적 파일의 현재 내용과 무시하지 않은 새 파일에서 수집한다. `.work/`는 결과 전용이다. 어느 스킬에도 속하지 않은 경로가 바뀌면 전체를 실행한다. 루트 `README.md`·`formal-coverage.json`과 위의 스킬 안내·대조 기록은 직접 입력으로 지정하지 않는 한 제외한다. 명세나 필수 입력이 빠지면 실행 가능한 스킬을 모두 검사하고 오류로 종료한다.
+
+**2. 실행 중 실제로 읽은 입력을 확인한다.** 각 명령은 검사 전체를 수행했을 때만 `0`(통과) 또는 `1`(반례)을 반환하고, 도구 오류·검사 누락은 다른 종료 코드로 구분한다. 출력은 `.work/reports/formal/<스킬>/`에 저장한다. 관련 결과와 근거를 지우면 다음에 다시 실행한다.
+
+- 단일 프로세스 Python 검사에는 예시처럼 `scripts/formal_python.py`를 쓴다. Python의 `open` 이벤트에서 저장소 안의 파일과 불러온 모듈을 수집한다. 자식 프로세스를 띄우면 불완전한 기록으로 본다. 디렉터리 열거, 파일 존재 여부, 네이티브 코드의 직접 접근까지 추적하지는 않는다. 해당 경로 전체를 입력으로 선언하거나 도구에 맞는 수집기를 쓴다.
+- 다른 도구는 실행기가 환경 변수 `FORMAL_READS`로 전달한 파일에 실제 읽은 경로를 `{"files":["src/orders/cancel.py","config/refunds.json"],"complete":true}` 형식으로 쓴다. 검증기와 하위 프로세스의 입력을 확인한 경우에만 `true`로 표시한다. 명세를 그대로 복사하지 않는다. 미등록 경로가 있으면 실패한다. 기록이 없거나 불완전하면 실행은 가능하지만 결과를 재사용하거나 자동 집계하지 않는다.
+
+**3. 선정 이유와 결과를 확인한다.**
+
+| 명령 | 기대 결과 |
+| --- | --- |
+| `just formal --plan` | 검증기를 실행하거나 결과를 쓰지 않고 스킬별 실행·재사용 이유를 표시한다. |
+| `just formal` | 첫 실행에서는 모두 검사한다. 같은 입력으로 다시 실행하면 근거가 온전한 통과 결과만 재사용한다. |
+| `just formal --skill verify-cancel` | 지정한 스킬만 강제 실행한다. 다른 스킬의 미검증 변경은 그대로 남는다. |
+| `just formal --fresh` | 이전 결과와 무관하게 모든 스킬을 실행한다. |
+
+한 스킬의 설정만 바꾼 뒤 `--plan`에 그 스킬과 바뀐 경로만 실행 대상으로 나오는지 확인한다. 공통 입력을 바꾸면 사용하는 스킬이 모두 나와야 한다. 최신 실행이 실패·중단됐거나 실행 중 입력이 바뀌면 이전 통과 결과를 쓰지 않는다. 템플릿의 실행기 회귀 검사는 `uv run --script scripts/test_formal.py`로 실행한다.
 
 ### 형식 검증 커버리지 집계
 
@@ -162,7 +202,9 @@ $simplify {{기능}}을 바꿀 때 같은 판단을 여러 곳에서 고치는 �
 - `id`는 `/` 없이 규칙마다 고유하게, 경계조건은 같은 규칙 안에서 고유하게 정한다. `boundaries`는 생략할 수 있다. 경계조건은 규칙과 별도로 `규칙 ID/경계 ID`로 집계한다.
 - [대응 기준](docs/AGENTS.md#형식-검증-커버리지)에 따라 `direct`(직접), `partial`(부분), `none`(없음), `unclassified`(미분류)를 쓴다. 직접 이외에는 `note`로 이유를 적는다. 직접·부분에만 `checks`에 하나 이상의 검사 ID를 넣는다. 설정이 다르면 같은 속성도 다른 ID를 쓴다. 여러 검사에 연결된 규칙도 분모에서 한 번만 센다.
 
-**2. 이번 실행 결과를 연결한다.** 프로젝트의 검증 절차에서 정상 검사 결과를 아래 JSON으로 변환해 `.work/reports/formal-coverage/results.json`에 쓴다. 이전 실행 파일은 재사용하지 않는다. 검증기별 변환과 증거 원본 확인은 프로젝트가 맡는다. 결함 변형의 의도된 실패는 넣지 않는다.
+**2. 정상 검사 결과를 연결한다.** 기본 실행기를 쓰면 `just formal-coverage --current`로 현재 입력과 기록된 지문·로그를 대조해 검사 ID로 연결한다. 검증기를 실행하지 않는다. 현재 입력에 해당하는 반례는 실패이며, 입력 변경이나 근거 손상으로 연결할 수 없는 검사는 미실행이다. `just formal-coverage --current --check`는 같은 조건으로 만든 보고서가 이미 있는지 쓰기 없이 대조한다. 누락·불일치는 종료 코드 `1`이다.
+
+다른 실행기를 쓰면 이번에 확인한 결과만 아래 JSON으로 변환해 `.work/reports/formal-coverage/results.json`에 쓴다. 변환과 증거 원본 확인은 프로젝트가 맡는다. 결함 변형의 의도된 실패는 넣지 않는다.
 
 ```json
 {
@@ -178,7 +220,7 @@ $simplify {{기능}}을 바꿀 때 같은 판단을 여러 곳에서 고치는 �
 
 - 이전 목록과 비교: `uv run --script scripts/formal_coverage.py --baseline previous.json`. `comparison`에서 규칙과 경계조건별 추가·삭제 ID, 공통 ID의 변경 전후 필드를 확인한다. 검사 범위가 줄었는지는 변경 내용과 실제 설정을 대조한다.
 - CI에서 실행 확인: `uv run --script scripts/formal_coverage.py --results .work/reports/formal-coverage/results.json --strict`. 기본은 보고서 생성 성공 시 `0`이다. `--strict`는 연결된 검사가 0건이거나 실패·미실행이 있으면 보고서 생성 후 `1`을 반환한다. 미연결 규칙이나 낮은 대응률 자체는 실패 조건이 아니다.
-- 다른 목록은 위치 인수로, 다른 보고서 경로는 `--output`으로 지정한다. `--strict`에는 `--results`가 필수다. 지정한 파일 누락, 중복 ID, 알 수 없는 검사 결과, 버전 불일치, 입력 오류는 `2`다. 이때 이전 보고서를 이번 결과로 사용하지 않는다.
+- 다른 목록은 위치 인수로, 다른 보고서 경로는 `--output`으로 지정한다. `--strict`에는 `--results` 또는 `--current` 중 하나가 필요하다. `--current`는 작업 트리의 기본 목록에만 쓴다. 지정한 입력 누락, 중복 ID, 알 수 없는 검사 결과, 버전 불일치, 입력 오류는 `2`다. 이때 이전 보고서를 이번 결과로 사용하지 않는다.
 
 ## 1인 개발과 역할 분담
 
