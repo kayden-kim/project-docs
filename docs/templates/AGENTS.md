@@ -17,6 +17,7 @@
 | `DESIGN.template.md` | [design](../design/AGENTS.md) |
 | `coding-convention.template.md`, `frontend.template.md` | [conventions](../conventions/AGENTS.md) |
 | `how-to.template.md` | [how-to](../how-to/AGENTS.md) |
+| [formal-manifest.template.json](formal-manifest.template.json) | [형식 검증 스킬](../how-to/AGENTS.md#형식-검증-선택-실행)의 `manifest.json`. [공통 v1 스키마](formal-manifest.v1.schema.json)는 복제하지 않고 모든 스킬이 공유한다. |
 | `incident.template.md` | [incidents](../incidents/AGENTS.md) |
 
 ## 편집과 복제

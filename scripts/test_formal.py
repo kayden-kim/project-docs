@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = []
+# dependencies = ["jsonschema==4.25.1"]
 # ///
 """Exercise skill selection and current coverage in an isolated Git work tree."""
 
@@ -38,6 +38,44 @@ if value > limit:
 '''
 
 
+class ManifestTest(unittest.TestCase):
+    def test_copyable_template_and_minimal_manifest_use_the_same_contract(self):
+        validator = formal.manifest_validator()
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            path = folder / 'manifest.json'
+            shutil.copyfile(formal.MANIFEST_SCHEMA.with_name('formal-manifest.template.json'), path)
+            example = formal.manifest(folder, validator)
+            self.assertIn('cancel/retry/RefundOnce', example['commands'])
+            minimal = {'schema_version': 1, 'inputs': [], 'commands': {'check': ['verify']}}
+            path.write_text(json.dumps(minimal), encoding='utf-8')
+            self.assertEqual(formal.manifest(folder, validator), minimal)
+
+    def test_rejects_other_formats_before_resolving_tools(self):
+        validator = formal.manifest_validator()
+        base = {'schema_version': 1, 'inputs': ['src/orders'], 'commands': {'check': ['verify']}}
+        invalid = [
+            {key: value for key, value in base.items() if key != missing} for missing in base
+        ] + [dict(base, **change) for change in (
+            {'schema_version': 2}, {'schema_version': '1'}, {'schema_version': True}, {'extra': []},
+            {'inputs': 'src'}, {'inputs': ['../outside']}, {'inputs': ['C:/outside']}, {'inputs': ['']},
+            {'commands': {}}, {'commands': {'': ['verify']}}, {'commands': {'check': 'verify --all'}},
+            {'commands': {'check': []}}, {'commands': {'check': ['verify', 1]}},
+            {'commands': {'check': ['verify', ' ']}}, {'env': {'TOKEN': 'value'}},
+            {'env': ['TOKEN=value']}, {'tools': [None]}, {'tools': ['tool ']},
+        )]
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            path = folder / 'manifest.json'
+            for data in invalid:
+                with self.subTest(data=data), self.assertRaisesRegex(ValueError, 'manifest.json'):
+                    path.write_text(json.dumps(data), encoding='utf-8')
+                    formal.manifest(folder, validator)
+            path.write_text('{"schema_version":1,"inputs":[],"commands":{"check":["a"],"check":["b"]}}', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, '중복 키'):
+                formal.manifest(folder, validator)
+
+
 class FormalTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -47,6 +85,9 @@ class FormalTest(unittest.TestCase):
         self.env.update(PYTHONUTF8='1', FORMAL_REGION='us')
         self.cmd('git', 'init', '-q')
         (self.root / 'scripts').mkdir()
+        schema = self.root / formal.MANIFEST_SCHEMA
+        schema.parent.mkdir(parents=True)
+        shutil.copyfile(SOURCE.parent / formal.MANIFEST_SCHEMA, schema)
         for file in ('formal.py', 'formal_coverage.py', 'formal_python.py'):
             shutil.copyfile(SOURCE / file, self.root / 'scripts' / file)
         self.put('product.py', 'from rules import limit')
@@ -62,6 +103,7 @@ class FormalTest(unittest.TestCase):
             self.put(self.file(skill, 'coverage.json'), {'sync_commit': 'base'})
             self.put(self.file(skill, 'check.py'), CHECK)
             self.put(self.file(skill, 'manifest.json'), {
+                'schema_version': 1,
                 'inputs': [f'config/{skill}.txt', 'product.py', 'rules.py', 'scripts/formal_python.py'],
                 'env': ['FORMAL_REGION'] if skill == A else [],
                 'commands': {skill: [sys.executable, 'scripts/formal_python.py', self.file(skill, 'check.py'), skill]},
@@ -145,6 +187,37 @@ class FormalTest(unittest.TestCase):
         self.assertIn('manifest.json', self.formal(expected=2))
         self.runs(B)
         self.coverage(expected=2)
+
+    def test_schema_change_invalidates_every_skill_even_if_one_declares_it(self):
+        path = self.root / self.file(A, 'manifest.json')
+        data = json.loads(path.read_text(encoding='utf-8'))
+        data['inputs'].append(formal.MANIFEST_SCHEMA.as_posix())
+        self.put(path, data)
+        self.formal()
+        self.runs(A, B)
+        self.coverage('--strict')
+        schema = self.root / formal.MANIFEST_SCHEMA
+        definition = json.loads(schema.read_text(encoding='utf-8'))
+        definition['properties']['inputs']['minItems'] = 1
+        self.put(schema, definition)
+        self.coverage('--strict', expected=1)
+        summary = self.root / '.work/reports/formal-coverage/summary.json'
+        self.assertCountEqual(json.loads(summary.read_bytes())['missing_results'], [A, B])
+        self.formal()
+        self.runs(A, B)
+
+    def test_incompatible_version_blocks_execution_and_cached_coverage(self):
+        self.formal()
+        self.runs(A, B)
+        path = self.root / self.file(A, 'manifest.json')
+        data = json.loads(path.read_text(encoding='utf-8'))
+        data['schema_version'] = 2
+        self.put(path, data)
+        self.assertIn('schema_version', self.formal('--plan', expected=2))
+        self.coverage('--strict', expected=2)
+        self.runs()
+        self.formal(expected=2)
+        self.runs(B)
 
     def test_undeclared_runtime_input_fails_even_when_owned_by_another_skill(self):
         self.put(self.file(A, 'check.py'), CHECK + f"\nPath('config/{B}.txt').read_text()")

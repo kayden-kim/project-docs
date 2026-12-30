@@ -38,7 +38,7 @@
 | `.agents/skills/` | 대상 저장소에 복사하지 않는다. [스킬 설치](#스킬-설치)에 따라 사용자 디렉터리에 설치한다. |
 | `.gitignore`의 `/.work/` 항목 | [부수 파일 위치](AGENTS.md#부수-파일-위치)의 `.work/`가 Git에서 제외되도록 병합한다. |
 | 문서 검사(선택) | `scripts/docs_check.py`를 복사하고 루트 `justfile`의 `docs-check` 레시피를 병합한다. 기존 레시피와 셸 설정은 보존한다. |
-| [형식 검증 선택 실행](#변경된-스킬만-실행하기) | 검증 스킬이 있으면 기존 실행기를 연결한다. 기본 도구를 쓰면 `scripts/formal.py`, `scripts/formal_coverage.py`, `justfile`의 `formal_python` 변수와 `formal` 레시피를 옮긴다. 단일 프로세스 Python 검사는 `scripts/formal_python.py`도 옮긴다. |
+| [형식 검증 선택 실행](#변경된-스킬만-실행하기) | 모든 실행기는 `docs/templates/`의 [공통 스키마](docs/templates/formal-manifest.v1.schema.json)와 [명세 양식](docs/templates/formal-manifest.template.json)을 쓴다. 기본 도구를 쓰면 `scripts/formal.py`, `scripts/formal_coverage.py`, `justfile`의 `formal_python` 변수와 `formal` 레시피를 옮긴다. 단일 프로세스 Python 검사는 `scripts/formal_python.py`도 옮긴다. |
 | [형식 검증 커버리지 집계](#형식-검증-커버리지-집계)(선택) | 규칙 목록을 관리하면 기존 집계기를 연결하거나 `scripts/formal_coverage.py`, `formal_python` 변수와 `formal-coverage` 레시피를 옮긴다. `--current`에는 위 실행기도 필요하다. 실행 방법은 프로젝트 검증 how-to에 남긴다. |
 | 디자인 검사·카탈로그용 기본 도구(선택) | 기존 도구가 있으면 [같은 범위를 검사](docs/design/AGENTS.md#시각-카탈로그)하도록 재사용한다. 기본 도구를 쓰면 문서 검사와 함께 `scripts/`의 `design_check.py`, `design_catalog.py`, `design_sources.py`, `design_compare.py`, `catalog.css`, `catalog.html`, `catalog_compare.html`을 같은 버전으로 복사한다. `justfile`의 `design-compare`, `design-catalog`, `design-mockups`, `design-check`, `_design-docs`, `_design-catalog`를 병합한다. |
 | [제품 구현 검사](#제품-구현-검사) 기본 도구(선택) | [적용 판단과 구성](#화면-검사-자동-구성)은 필수다. 기본 도구를 쓸 때만 `scripts/`의 `docs_check.py`, `design_check.py`, `design_compare.py`, `design_implementation.py`, `design_adopted.py`, `design_report.html`, `catalog.css`와 `design-implementation` 레시피를 같은 버전으로 옮긴다. |
@@ -67,6 +67,7 @@
 | `docs/` 구조·폴더별 `README.md` | 모든 하위 디렉터리를 반영하고 기존 프로젝트 전용 폴더와 문서는 보존한다. 목록에는 실제 작성한 문서만 등록한다. 아키텍처의 구현 대조 기록과 how-to의 검증 환경·버전·일자는 해당 본문에서 찾을 수 있게 한 뒤 목록의 중복 열을 뺀다. |
 | 작업 지침 | 대상 루트 `AGENTS.md`의 프로젝트 규칙·링크·역할과 변경 관리 방식을 보존한다. [작업 방식 확인](AGENTS.md#작업-방식-확인)에 따라 빠졌거나 달라진 부분만 갱신한다. |
 | 저장소의 템플릿 스킬 사본 | 사본에 프로젝트에서 고친 내용이 있는지 확인한다. 프로젝트 규칙은 프로젝트 문서로 옮기고 사본은 제거한다. 스킬은 [스킬 설치](#스킬-설치)에 따라 사용자 디렉터리에서 갱신한다. 템플릿에 없는 프로젝트 전용 스킬은 보존한다. |
+| 형식 검증 스킬 | [공통 실행 명세로 전환](#변경된-스킬만-실행하기)하되 담당 규칙, 검사 ID와 모델 대조 기록은 보존한다. |
 | 흩어진 부수 파일 폴더 | [작업 보고](AGENTS.md#작업-보고) 기준에 따라 위치를 알린다. 지우거나 `.work/`로 옮기기 전에 사용자에게 확인한다. |
 | 원본에서 삭제·이동한 파일 | 프로젝트의 사용 여부와 참조를 확인하고 필요한 대체 경로를 연결한다. |
 
@@ -131,24 +132,15 @@ $simplify {{기능}}을 바꿀 때 같은 판단을 여러 곳에서 고치는 �
 
 ### 변경된 스킬만 실행하기
 
-기존 도구가 [선택 실행 기준](docs/how-to/AGENTS.md#형식-검증-선택-실행)을 충족하면 그대로 쓴다. 아래는 Git 작업 트리에서 `just`와 `uv`로 실행하는 기본 도구다. 검증 명령은 저장소 코드를 실행하므로 신뢰하는 변경에서만 사용한다. 템플릿 자체에는 제품 검증 스킬이 없다.
+기존 도구가 [선택 실행 기준](docs/how-to/AGENTS.md#형식-검증-선택-실행)을 충족하면 그대로 쓴다. 실행 명세의 형식은 도구에 관계없이 [JSON Schema v1](docs/templates/formal-manifest.v1.schema.json)으로 고정한다. 기본 실행기는 Git 작업 트리에서 `just`와 `uv`를 사용하며 처음 실행할 때 스키마 검사 도구를 설치할 수 있다. 신뢰하는 저장소에서만 실행한다. 템플릿 자체에는 제품 검증 스킬이 없다.
 
 **1. 스킬마다 실행 명세를 등록한다.** 기본 도구는 `.agents/skills/verify-*/`를 대상으로 한다. 다른 위치나 이름을 쓰는 프로젝트는 기존 스킬을 빠뜨리지 않도록 탐색 범위를 먼저 맞춘다. `SKILL.md`에서 모델 대조 기록(`coverage.json`)과 실행 명세(`manifest.json`)를 연결한다. 전자의 `sync_commit`은 사람이든 에이전트든 모델과 코드를 실제로 대조했을 때만 갱신한다.
 
-예를 들어 `.agents/skills/verify-cancel/manifest.json`에 다음처럼 적는다. `commands`의 키는 저장소에서 고유한 정상 검사 ID다. 명령은 루트에서 셸을 거치지 않고 인수 배열로 실행한다.
+[주문 취소 예시 양식](docs/templates/formal-manifest.template.json)을 각 스킬의 `manifest.json`으로 복제하고 실행 명령과 입력을 프로젝트에 맞게 바꾼다. `commands`의 키는 저장소에서 고유한 정상 검사 ID다. 명령은 루트에서 셸을 거치지 않고 인수 배열로 실행한다.
 
-```json
-{
-  "inputs": ["src/orders", "config/refunds.json", "scripts/formal_python.py", "uv.lock"],
-  "env": ["MARKET"],
-  "commands": {
-    "cancel/concurrent/RefundOnce": ["python", "scripts/formal_python.py", ".agents/skills/verify-cancel/check.py", "concurrent"],
-    "cancel/retry/RefundOnce": ["python", "scripts/formal_python.py", ".agents/skills/verify-cancel/check.py", "retry"]
-  }
-}
-```
+**기존 명세 전환:** 버전이 없는 명세에는 `"schema_version": 1`을 넣고, 프로젝트 전용 필드는 별도 설정 파일로 옮겨 `inputs`에 연결한다. 명세 생성기와 실행기·집계기를 함께 갱신한다. `just formal --plan`에서 형식 오류가 없고 기존 필수 검사가 모두 포함됐는지 확인한 뒤 실행한다. 호환되지 않으면 명세와 도구를 함께 이전 버전으로 되돌린다. 버전 누락·불일치를 허용하거나 과거 통과 기록으로 대신하지 않는다.
 
-- `inputs`에는 제품 코드와 간접 의존성, 공통 검사 도구, 설정, 검증 자료, 버전 고정 파일을 루트 기준 경로로 적는다. 디렉터리는 하위 파일을 포함한다. 스킬 폴더는 `SKILL.md`와 `coverage.json`을 제외하고 자동으로 포함한다. 다른 스킬의 파일을 읽으면 그 경로도 입력이다.
+- `inputs`에는 제품 코드와 간접 의존성, 공통 검사 도구, 설정, 검증 자료, 버전 고정 파일을 루트 기준 경로로 적는다. 디렉터리는 하위 파일을 포함한다. 스킬 폴더는 `SKILL.md`와 `coverage.json`을 제외하고 자동으로 포함한다. 다른 스킬의 파일을 읽으면 그 경로도 입력이다. `docs/templates/formal-manifest.v1.schema.json`은 이 경로 그대로 한 번만 복사한다. 모든 스킬의 공통 입력으로 자동 등록된다.
 - `env`는 추가로 전달할 환경 변수 이름, `tools`는 명령이 내부에서 사용하는 실행 파일 이름의 배열이다. 둘 다 생략할 수 있다. 실행기는 기본 경로·홈·임시 폴더·언어 등과 지정한 환경을 해시로 비교한다. 명령의 실행 파일과 추가 도구는 실제 경로와 내용을 비교한다. 외부 패키지·런타임은 버전을 고정하고 설치 상태도 대조한다. 비밀 값은 명령이나 출력에 넣지 않는다.
 - 입력은 Git 추적 파일의 현재 내용과 무시하지 않은 새 파일에서 수집한다. `.work/`는 결과 전용이다. 어느 스킬에도 속하지 않은 경로가 바뀌면 전체를 실행한다. 루트 `README.md`·`formal-coverage.json`과 위의 스킬 안내·대조 기록은 직접 입력으로 지정하지 않는 한 제외한다. 명세나 필수 입력이 빠지면 실행 가능한 스킬을 모두 검사하고 오류로 종료한다.
 

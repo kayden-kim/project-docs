@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = []
+# dependencies = ["jsonschema==4.25.1"]
 # ///
 """Select verification skills by their inputs, not by the model's sync commit."""
 
@@ -14,11 +14,15 @@ import subprocess
 import sys
 import tempfile
 
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError, ValidationError
+
 sys.dont_write_bytecode = True
 from formal_coverage import fields, read, text
 
 
 SKILLS = Path('.agents/skills')
+MANIFEST_SCHEMA = Path('docs/templates/formal-manifest.v1.schema.json')
 OUTPUT = Path('.work/reports/formal')
 BASE_ENV = ('PATH', 'SystemRoot', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'LANG')
 
@@ -38,18 +42,24 @@ def strings(values, where):
     return [text(value, where) for value in values]
 
 
-def manifest(folder):
+def manifest_validator():
+    schema = read(MANIFEST_SCHEMA)
+    try:
+        Draft202012Validator.check_schema(schema)
+    except SchemaError as error:
+        raise ValueError(f'{MANIFEST_SCHEMA} {error.json_path}: {error.message}') from error
+    return Draft202012Validator(schema)
+
+
+def manifest(folder, validator):
     path = folder / 'manifest.json'
     data = read(path)
-    fields(data, {'inputs', 'commands'}, {'env', 'tools'}, path)
-    for key in ('inputs', 'env', 'tools'):
-        strings(data.get(key, []), f'{path}: {key}')
-    commands = data['commands']
-    if not isinstance(commands, dict) or not commands:
-        raise ValueError(f'{path}: 실행할 검사 ID와 명령이 필요합니다')
-    for name, command in commands.items():
-        if not strings(command, text(name, path)):
-            raise ValueError(f'{path}: {name} 명령이 비어 있습니다')
+    try:
+        validator.validate(data)
+    except ValidationError as error:
+        # Do not echo arguments or accidentally supplied environment values.
+        detail = error.message if error.validator in ('required', 'additionalProperties') else error.validator
+        raise ValueError(f'{path} {error.json_path}: 실행 명세 v1 규격 위반 ({detail})') from error
     return data
 
 
@@ -86,7 +96,7 @@ def inputs(folder, data, files):
     selected = {name for name in files if name.startswith(own) and name not in (own + 'SKILL.md', own + 'coverage.json')}
     if own + 'manifest.json' not in selected:
         raise ValueError('실행 명세가 Git 작업 트리의 수집 범위에 없습니다')
-    for path in data['inputs']:
+    for path in (MANIFEST_SCHEMA.as_posix(), *data['inputs']):
         if path in files:
             selected.add(path)
         else:
@@ -99,13 +109,14 @@ def inputs(folder, data, files):
 
 
 def snapshot():
+    validator = manifest_validator()
     files = workspace()
     plans, errors, owners, tools = {}, {}, {}, {}
     for folder in sorted(SKILLS.glob('verify-*')):
         if not folder.is_dir():
             continue
         try:
-            data = manifest(folder)
+            data = manifest(folder, validator)
             selected = inputs(folder, data, files)
             for check in data['commands']:
                 if check in owners:

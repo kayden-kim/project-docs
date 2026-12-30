@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "inputs": ["src/orders", "config/refunds.json", "scripts/formal_python.py", "uv.lock"],
+  "env": ["MARKET"],
+  "tools": [],
+  "commands": {
+    "cancel/concurrent/RefundOnce": ["python", "scripts/formal_python.py", ".agents/skills/verify-cancel/check.py", "concurrent"],
+    "cancel/retry/RefundOnce": ["python", "scripts/formal_python.py", ".agents/skills/verify-cancel/check.py", "retry"]
+  }
+}

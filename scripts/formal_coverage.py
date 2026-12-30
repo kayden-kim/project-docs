@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = []
+# dependencies = ["jsonschema==4.25.1"]
 # ///
 """Aggregate reviewed formal coverage mappings, independently of verifier outcomes."""
 
