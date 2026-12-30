@@ -9,7 +9,8 @@ docs-check:
     @uv run --script scripts/docs_check.py
 
 # 스크립트마다 별도 환경을 만들면 같은 검사도 실행과 집계 시 PATH가 달라진다.
-formal_python := 'uv run --no-project --python ">=3.11" --with jsonschema==4.25.1 python'
+# `uv run --with`는 실행할 때마다 임의 이름의 환경을 PATH에 넣어 결과를 재사용할 수 없다.
+formal_python := 'uvx --python ">=3.11" --with jsonschema==4.25.1 python'
 
 # 스킬별 입력이 바뀌었거나 통과 근거가 없는 검사 실행
 formal *args:
