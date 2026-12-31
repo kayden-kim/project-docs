@@ -88,7 +88,7 @@ jobs:
           python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r "$root/requirements.txt"
           rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
 
-          curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.16/apache-maven-3.9.16-bin.zip -o "$root/maven.zip"
+          curl -fsSL --retry 3 https://archive.apache.org/dist/maven/maven-3/3.9.16/binaries/apache-maven-3.9.16-bin.zip -o "$root/maven.zip"
           if ((Get-FileHash "$root/maven.zip" -Algorithm SHA512).Hash -ne 'ed41650d42485cfc243fad22158caf9cbb5dc408ce7a09ddb94dd42a019de929ca43065bfa450612cf12bf78b5cafa3884b96c090de326ff590448c933454af3') { throw 'Unexpected Maven archive' }
           Expand-Archive "$root/maven.zip" $root
           curl -fsSL --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o $env:TLA2TOOLS

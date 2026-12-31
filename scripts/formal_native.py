@@ -163,8 +163,9 @@ def ancestor_files(source, names):
 
 def cargo_inputs(event, tally):
     """Observe local crates and the dep-info of what Cargo built. Return whether dep-info was read."""
-    manifest = Path(event['manifest_path'])
-    if not manifest.is_relative_to(Path.cwd()):
+    root = Path.cwd().resolve()
+    manifest = Path(event['manifest_path']).resolve()
+    if not manifest.is_relative_to(root):
         # Registry and git crates are pinned by Cargo.lock; a path dependency is not.
         if 'path+' in event.get('package_id', ''):
             tally.gaps.append(f'작업 트리 밖의 경로 의존성: {manifest}')
@@ -172,8 +173,8 @@ def cargo_inputs(event, tally):
     tally.inputs.update((manifest, Path(event['target']['src_path'])))
     tally.locks.update(ancestor_files(manifest, CARGO_CONFIG))
     for name in event['filenames']:
-        artifact = Path(name)
-        if not artifact.is_relative_to(Path.cwd()):
+        artifact = Path(name).resolve()
+        if not artifact.is_relative_to(root):
             continue
         stem = artifact.stem
         if artifact.suffix in ('.rlib', '.rmeta'):
@@ -519,6 +520,8 @@ def collect_parts(folder, tally):
     """Merge disjoint generated batches, never test method counts or configured case budgets."""
     from formal_contract import add_generated_workload, fields, read, text
 
+    # Windows can hand us a short name or a junction for the working directory.
+    root = Path.cwd().resolve()
     total = {}
     for path in sorted(folder.iterdir()):
         if path.suffix != '.json' or path.is_symlink() or not path.is_file():
@@ -529,7 +532,7 @@ def collect_parts(folder, tally):
             raise ValueError(f'{path.name}: 계측 항목과 올바른 files 배열이 필요합니다')
         for raw in part.get('files', []):
             source = Path(text(raw, path.name)).resolve(strict=True)
-            if not source.is_relative_to(Path.cwd()) or source.is_relative_to(Path.cwd() / '.work') or not source.is_file():
+            if not source.is_relative_to(root) or source.is_relative_to(root / '.work') or not source.is_file():
                 raise ValueError(f'{path.name}: 작업 트리 입력이 아닙니다: {raw}')
             tally.inputs.add(source)
         if 'not_run' in part:

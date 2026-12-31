@@ -483,6 +483,25 @@ class JUnitTest(AdapterCase):
                 self.check(self.jvm(**options), 'passed', 1, 1, 0)
                 self.assertFalse(self.complete(), self.log)
 
+    def test_worker_inputs_in_a_linked_working_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            alias = Path(tmp) / 'linked'
+            if os.name == 'nt':
+                subprocess.run(['cmd', '/d', '/c', 'mklink', '/J', alias, self.root],
+                               capture_output=True, check=True)
+            else:
+                alias.symlink_to(self.root, target_is_directory=True)
+            self.root = alias
+            for path, expected in [('data.txt', 'passed'), ('.work/data.txt', 'not_run')]:
+                with self.subTest(path):
+                    part = json.dumps({'files': [path]})
+                    result = self.jvm(self.trace_of(), extra=(
+                        f'Path({path!r}).write_text("1")\n'
+                        f'Path(os.environ["FORMAL_PARTS"], "a.json").write_text({part!r})\n'))
+                    self.check(result, expected, 1, 1, 0)
+                    if expected == 'passed':
+                        self.assertFalse(self.complete(), self.log)  # New input not declared in the trace.
+
     def test_bad_trace_never_stays_complete(self):
         for trace in ('{', '[]', '{"files":[]}', '{"files":"pom.xml","complete":true}',
                       '{"files":[1],"complete":true}', '{"files":[],"complete":"yes"}',
