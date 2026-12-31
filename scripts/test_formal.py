@@ -175,7 +175,7 @@ class FormalTest(unittest.TestCase):
         self.runs(A, B)
         path = self.root / 'new_entry.py'
         self.put(path, 'from product import limit')
-        self.formal()
+        self.assertIn('미분류 new_entry.py', self.formal())
         self.runs(A, B)
         path.rename(self.root / 'moved.py')
         self.formal()
@@ -187,6 +187,31 @@ class FormalTest(unittest.TestCase):
         self.assertIn('manifest.json', self.formal(expected=2))
         self.runs(B)
         self.coverage(expected=2)
+
+    def test_declaring_an_unclassified_file_reruns_the_others_only_if_it_also_changed(self):
+        manifest = self.root / self.file(A, 'manifest.json')
+        data = json.loads(manifest.read_text(encoding='utf-8'))
+        for name, edited, expected in (('same.py', False, (A,)), ('edited.py', True, (A, B))):
+            with self.subTest(name=name):
+                self.put(name, 'before')
+                self.formal()
+                self.runs(A, B)
+                data['inputs'].append(name)
+                self.put(manifest, data)
+                if edited:
+                    self.put(name, 'after')
+                self.formal()
+                self.runs(*expected)
+
+    def test_a_record_of_another_runner_version_is_rerun(self):
+        self.formal()
+        self.runs(A, B)
+        path = self.root / f'.work/reports/formal/{A}/last.json'
+        record = json.loads(path.read_text(encoding='utf-8'))['record']
+        record['inputs'].update({'실행기': 'older', '미분류 경로': 'one digest for all'})
+        self.put(path, {'record': record, 'digest': formal.digest(record)})
+        self.assertIn(f'실행 {A}: 실행기', self.formal())
+        self.runs(A)
 
     def test_schema_change_invalidates_every_skill_even_if_one_declares_it(self):
         path = self.root / self.file(A, 'manifest.json')
