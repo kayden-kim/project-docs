@@ -175,7 +175,7 @@ def _compare(pairs, order):
 def summarize(catalog, runs, report):
     """Return per-axis detection counts and per-mutation verdicts without touching the report.
 
-    Verdicts and counts come from `mutations` alone. `repeats` only adds measurements to the cost comparison.
+    Counts use the first round. Track missed primary detections separately from the unit comparison.
     """
     axes = {'design': report, 'properties': report['properties']}
     if not isinstance(catalog, dict):
@@ -212,18 +212,17 @@ def summarize(catalog, runs, report):
             raise ValueError(f'변이 목록에 없는 실행 결과: {sorted(unknown)}')
         if 'rounds' in runs or 'repeats' in runs:
             order, repeats = runs.get('rounds'), runs.get('repeats', [])
-            if not isinstance(order, list) or len(order) < 2 or any(first not in ORDERS for first in order):
-                raise ValueError(f'rounds: 반복 측정은 회차마다 {ORDERS} 중 하나를 2개 이상 선언해야 합니다')
+            paired = any('unit_check' in spec for spec in catalog.values())
+            orders = ORDERS if paired else ('check_only',)
+            if not catalog or not isinstance(order, list) or len(order) < 2 or any(first not in orders for first in order):
+                raise ValueError(f'rounds: 등록된 변형에 대해 {orders} 중 하나를 회차마다 2개 이상 선언해야 합니다')
             if not isinstance(repeats, list) or len(repeats) >= len(order) or not all(
                     isinstance(repeat, dict) for repeat in repeats):
                 raise ValueError('repeats: 2회차부터의 변이 ID별 객체를 rounds의 회차 안에서 적어야 합니다')
-            paired = {key for key, spec in catalog.items() if 'unit_check' in spec}
-            if not paired:
-                raise ValueError('rounds: 반복 측정에는 unit_check를 연결한 변이가 필요합니다')
             for repeat in repeats:
-                if unknown := repeat.keys() - paired:
-                    raise ValueError(f'repeats: 비교하지 않는 변이의 실행 결과: {sorted(unknown)}')
-            # A declared round without results stays in the comparison as unmeasured.
+                if unknown := repeat.keys() - catalog.keys():
+                    raise ValueError(f'repeats: 변이 목록에 없는 실행 결과: {sorted(unknown)}')
+            # Missing rounds must remain visible both to the protection gate and to cost comparisons.
             repeats = repeats + [{}] * (len(order) - 1 - len(repeats))
 
     used_evidence = {result['evidence'] for data in axes.values() for result in data['results'].values()}
@@ -235,13 +234,17 @@ def summarize(catalog, runs, report):
         policies = report['check_policy']
         item = items[key] = {**spec, **_attempt(key, records, key, spec, results, policies, used_evidence)}
         counts[spec['axis']][item['verdict']] += 1
-        if 'unit_check' not in spec:
+        if order is None and 'unit_check' not in spec:
             continue
         attempts = [item]
         if order is not None:
             item['repeats'] = [_attempt(f'repeats[{index}].{key}', repeat, key, spec, results, policies, used_evidence)
                                for index, repeat in enumerate(repeats)]
-            attempts += item['repeats']
+            attempts.extend(item['repeats'])
+            item['unmet_rounds'] = [number for number, attempt in enumerate(attempts, 1)
+                                    if attempt['verdict'] != 'detected']
+        if 'unit_check' not in spec:
+            continue
         hashes = {row['mutant_hash'] for attempt in attempts for row in (attempt, attempt['unit'])} - {None}
         if len(hashes) > 1:
             raise ValueError(f'{key}: 두 검사와 모든 회차의 mutant_hash가 같아야 합니다')

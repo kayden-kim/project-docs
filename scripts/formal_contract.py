@@ -3,12 +3,14 @@
 import hashlib
 import json
 import math
+import re
 from collections import Counter
 from datetime import datetime
 
 
 LEVELS = ('direct', 'partial', 'none', 'unclassified')
 STATUSES = ('passed', 'failed', 'not_run')
+SUBSYSTEM = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]*')
 MINIMUM_FIELDS = {'cases', 'depth_limit', 'sequence_limit', 'concurrency'}
 CASE_TIMES = {'setup_ns', 'judge_ns'}
 REQUIRED_STAT = {'generated': 'cases', 'model': 'states', 'proof': 'proofs'}
@@ -70,7 +72,8 @@ def unique_ids(values, where):
 
 
 def inventory(data, implementation=False):
-    fields(data, {'revision', 'rules', 'check_policy'}, {'scenario_exclusions', 'protection', 'mutations', 'minimums'}, '목록')
+    fields(data, {'revision', 'rules', 'check_policy'},
+           {'scenario_exclusions', 'protection', 'mutations', 'minimums', 'rule_reviews'}, '목록')
     text(data['revision'], 'revision')
     rows = {'rules': {}, 'boundaries': {}}
 
@@ -220,6 +223,21 @@ def catalog(data):
     protected = set(unique_ids(protection['rules'], 'protection.rules'))
     if missing := protected - groups['properties']['rules'].keys():
         raise ValueError(f'protection.rules: 현재 목록에 없는 보호 대상: {sorted(missing)}')
+    reviews = data.get('rule_reviews', {})
+    fields(reviews, set(), protected, 'rule_reviews')
+    for rule, review in reviews.items():
+        where = f'rule_reviews.{rule}'
+        fields(review, {'change_hash', 'design', 'properties'}, set(), where)
+        fingerprint = text(review['change_hash'], f'{where}.change_hash')
+        if len(fingerprint) != 64 or any(c not in '0123456789abcdef' for c in fingerprint):
+            raise ValueError(f'{where}.change_hash: 소문자 SHA-256 지문이 필요합니다')
+        for axis in ('design', 'properties'):
+            notes = review[axis]
+            if not isinstance(notes, dict):
+                raise ValueError(f'{where}.{axis}: 검사 ID별 대조 근거가 필요합니다')
+            for check, note in notes.items():
+                text(check, f'{where}.{axis}')
+                text(note, f'{where}.{axis}.{check}')
     contracts = {check: {'policy': entry, 'minimums': minimums.get(check, {})}
                  for check, entry in policy.items()}
     # Protection follows a rule to every boundary and to checks shared with other rules.
@@ -366,6 +384,89 @@ def add_generated_workload(total, stats, source):
             total[key] = value
 
 
+def validate_selection(batch, *, required_groups=None):
+    """An external partial report may omit selection. Never infer 'all' from the checks that ran."""
+    implementation = batch.get('properties')
+    if 'selection' not in batch:
+        if required_groups is not None and implementation:
+            raise ValueError('완료 검사에는 구현 원본마다 전체 기본 구현 실행 범위(selection)가 필요합니다')
+        return
+    selection = batch['selection']
+    fields(selection, {'mode', 'groups'}, set(), 'selection')
+    mode = selection['mode']
+    groups = unique_ids(selection['groups'], 'selection.groups')
+    if mode not in ('all', 'subsystem', 'changed', 'no_changes'):
+        raise ValueError('selection.mode: 알 수 없는 실행 범위입니다')
+    if required_groups is not None and mode != 'all':
+        raise ValueError('완료 검사에는 전체 기본 구현 검사 결과가 필요합니다 (selection.mode=all)')
+    for group in groups:
+        if group != 'properties' and not (group.startswith('properties/') and
+                                          SUBSYSTEM.fullmatch(group.removeprefix('properties/'))):
+            raise ValueError(f'selection.groups: 기본 구현 검사 묶음이 아닙니다: {group}')
+    if mode == 'no_changes':
+        if groups or batch['results'] or implementation:
+            raise ValueError('selection: 변경 없음 기록에 선택 묶음 또는 실행 결과가 있습니다')
+    elif not groups or not implementation:
+        raise ValueError('selection: 선택한 구현 검사 묶음과 실행 결과가 필요합니다')
+    if mode == 'subsystem' and (len(groups) != 1 or groups[0] == 'properties'):
+        raise ValueError('selection: 서브시스템 묶음 하나가 필요합니다')
+    if required_groups is not None and groups != required_groups:
+        raise ValueError(f'전체 기본 구현 명세와 selection.groups 불일치: 기대 {required_groups}, 제출 {groups}')
+
+
+def validate_batch_id(items, expected):
+    """The producer of a batch, not one of its workers, determines its identity."""
+    batch = text(expected, '기대 실행.properties_batch')
+    if not items:
+        raise ValueError('properties_batch에 해당하는 구현 검사 결과가 없습니다')
+    for check, item in items.items():
+        if item['run'].get('batch_id') != batch:
+            raise ValueError(f'{check}: run.batch_id가 기대한 전체 구현 실행(properties_batch)과 다릅니다')
+
+
+def runner_batch(batch, scope, path, *, required_groups=None):
+    """Validate one default runner receipt. Reused design checks keep their own original IDs."""
+    fields(batch, {'revision', 'inventory_hash', 'results', 'properties', 'metrics'}, {'selection', 'ci'}, path)
+    implementation = scope == 'properties'
+    axis, other = ('properties', 'results') if implementation else ('results', 'properties')
+    items, metrics = batch[axis], batch['metrics']
+    if (not isinstance(items, dict) or batch[other] != {} or not isinstance(metrics, dict)
+            or ('selection' in batch) != implementation):
+        raise ValueError(f'{path}: {scope} 단일 배치의 결과와 selection이 필요합니다')
+    validate_selection(batch, required_groups=required_groups)
+    if implementation:
+        groups = batch['selection']['groups']
+        if 'reasons' in metrics and (not isinstance(metrics['reasons'], dict) or set(groups) != metrics['reasons'].keys()):
+            raise ValueError(f'{path}: selection.groups와 선택 이유가 다릅니다')
+        target = groups[0] if batch['selection']['mode'] == 'subsystem' else None
+        if metrics.get('target') != target:
+            raise ValueError(f'{path}: selection과 metrics.target이 다릅니다')
+    # Historical receipts need not belong to today's catalog. Coverage also checks the adopted policy.
+    contract = {'policy': {}}
+    executed = reused = 0
+    run_id = None
+    for check, item in items.items():
+        validate_evidence(item, check, batch['revision'], axis, contract)
+        run = item['run']
+        if run['origin'] == 'previous':
+            raise ValueError(f'{path}: {check}는 이번 배치의 실행 근거가 아닙니다')
+        if run['origin'] == 'reused':
+            reused += 1
+        else:
+            if run_id is not None and run_id != run['id']:
+                raise ValueError(f'{path}: 다른 실행의 검사 결과가 섞였습니다')
+            run_id = run['id']
+            executed += 1
+    if (any(type(metrics.get(key)) is not int or metrics[key] < 0 for key in ('executed', 'reused', 'excluded'))
+            or metrics['executed'] != executed or metrics['reused'] != reused
+            or (metrics['excluded'] and batch.get('selection', {}).get('mode') not in ('changed', 'no_changes'))):
+        raise ValueError(f'{path}: 검사별 기록과 배치 집계 불일치')
+    # Old local measurements predate batch_id; their executed run IDs still have to agree.
+    if implementation and any('batch_id' in item['run'] for item in items.values()):
+        validate_batch_id(items, run_id)
+    return items
+
+
 def validate_evidence(result, key, revision, axis, contract):
     fields(result, {'status', 'collected', 'executed', 'skipped', 'evidence', 'run'},
            {'reason', 'replay', 'test_ids'}, key)
@@ -373,7 +474,11 @@ def validate_evidence(result, key, revision, axis, contract):
     text(result['evidence'], f'{key}.evidence')
     run = result['run']
     fields(run, {'id', 'at', 'revision', 'scope', 'origin', 'observed', 'input_hash', 'log_hash'},
-           {'duration_ms', 'workload', 'source_revision'}, f'{key}.run')
+           {'duration_ms', 'workload', 'source_revision', 'batch_id'}, f'{key}.run')
+    if 'batch_id' in run:
+        if axis != 'properties':
+            raise ValueError(f'{key}: batch_id는 구현 검사에만 지정합니다')
+        text(run['batch_id'], f'{key}.run.batch_id')
     if 'source_revision' in run:
         source = text(run['source_revision'], f'{key}.run.source_revision')
         if run['origin'] != 'reused' or source == revision:

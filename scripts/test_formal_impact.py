@@ -156,7 +156,10 @@ class ImpactTest(unittest.TestCase):
         self.assertEqual(set(boundary['checks']), {'orders/model'})
         self.assertEqual(set(self.impact('--scenario', THREE)['checks']), {'pay/model'})
         self.assertEqual(set(self.impact('--check', 'pay/model')['rules']), {'charge'})
-        for output in (json.dumps(result), self.run_query('--rule', 'refund')):
+        text = self.run_query('--rule', 'refund')
+        self.assertIn(f'코드 대조 기록: {ORDERS}/coverage.json', text)
+        self.assertIn('just properties → .work/reports/formal/properties.json', text)
+        for output in (json.dumps(result), text):
             self.assertNotIn('SECRET-VALUE', output)
 
     def test_baseline_keeps_removed_moved_and_unprotected_links(self):
@@ -196,6 +199,59 @@ class ImpactTest(unittest.TestCase):
         same = self.impact('--baseline', 'formal-coverage.json')
         self.assertEqual((same['changes'], same['rules'], same['checks']), ([], {}, {}))
 
+    def test_maintenance_recreates_only_the_selected_axes_and_never_lists_outputs_as_sources(self):
+        design = self.impact('--check', 'pay/model')['maintenance']
+        self.assertEqual([(row['refresh'], row['paths']) for row in design['generated']], [
+            ('just formal', ['.work/reports/formal/formal.json', '.work/reports/formal/verify-payments/last.json']),
+            ('just formal-coverage --current', ['.work/reports/formal-coverage/summary.json'])])
+        self.assertEqual(design['review'], {'catalog': ['formal-coverage.json'], 'specs': ['docs/specs/orders.md'],
+                                            'code_maps': [], 'inputs': ['src/shared.py']})
+        self.assertEqual(design['manifests'], {
+            f'{PAYMENTS}/manifest.json': f'just formal-manifest {PAYMENTS}/manifest.json --check'})
+
+        # The same check runs in the basic and extended suites; their manifests are not ordinary inputs.
+        result = self.impact('--path', 'tests/properties/orders/corpus')
+        plan = result['maintenance']
+        self.assertEqual({row['scope']: row['paths'][1:] for row in plan['generated']}, {
+            'properties': ['.work/reports/formal/properties/orders/last.json'],
+            'properties-extended': ['.work/reports/formal/properties-extended/orders/last.json'],
+            'coverage': []})
+        self.assertEqual(set(plan['manifests']), {MAIN, EXTRA})
+        self.assertEqual(plan['review']['inputs'], [
+            'src/orders.py', 'tests/properties/orders/corpus', 'tests/properties/orders/test_refund.py'])
+
+        # A previous catalog that a manifest happens to read is still not something to edit.
+        self.put('previous.json', dict(CATALOG, revision='r1', minimums={'orders/model': {'depth_limit': 1}}))
+        self.manifest(f'{PAYMENTS}/manifest.json', ['src/shared.py', 'previous.json'], {'pay/model': ['pay']})
+        # The manifest schema forbids .work inputs, but an old code map may still reference generated logs.
+        outputs = ['.work/reports/formal/formal.json', '.work/reports/formal/verify-orders/1.log']
+        self.put(f'{ORDERS}/coverage.json', {'covers': [{'path': name} for name in outputs]})
+        previous = str(Path('previous.json').resolve())
+        result = self.impact('--baseline', previous, '--check', 'pay/model')
+        self.assertEqual([item['path'] for item in result['implementation_locations']], outputs)
+        changed = result['maintenance']['review']
+        self.assertNotIn('previous.json', changed['inputs'])
+        self.assertFalse(any(name.startswith('.work/reports/') for name in changed['inputs']))
+        self.assertEqual(changed['code_maps'], [f'{ORDERS}/coverage.json'])
+
+        for args in (('--baseline', 'formal-coverage.json'), ('--path', 'README.md')):
+            with self.subTest(args=args):
+                empty = self.impact(*args)['maintenance']
+                self.assertEqual(empty, {'review': {'catalog': [], 'specs': [], 'code_maps': [], 'inputs': []},
+                                         'manifests': {}, 'generated': []})
+                self.assertIn('검토·재생성 대상이 없습니다', self.run_query(*args))
+
+    def test_review_only_change_keeps_the_protected_rule_and_its_checks_visible(self):
+        self.put('previous.json', CATALOG)
+        self.put('formal-coverage.json', dict(CATALOG, rule_reviews={'refund': {
+            'change_hash': '1' * 64, 'design': {'orders/model': '재시도 전이 대조'},
+            'properties': {'orders/prop': '중복 요청 사례 대조'}}}))
+        result = self.impact('--baseline', 'previous.json')
+        self.assertEqual(result['changes'], [{'kind': 'review', 'id': 'refund', 'change': 'added'}])
+        self.assertEqual(set(result['rules']), {'refund', 'refund/lost-reply'})
+        self.assertEqual(set(result['checks']), {'orders/model', 'orders/prop'})
+        self.assertEqual(result['maintenance']['review']['catalog'], ['formal-coverage.json'])
+
     def test_missing_ownership_stays_visible(self):
         unowned = self.impact('--path', 'README.md')
         self.assertEqual(self.gaps(unowned, 'unowned_path'), ['README.md'])
@@ -211,6 +267,10 @@ class ImpactTest(unittest.TestCase):
         orphan = self.impact('--rule', 'charge')
         self.assertEqual(self.gaps(orphan, 'no_manifest'), ['pay/model'])
         self.assertEqual(orphan['checks']['pay/model']['manifests'], [])
+
+    def test_execution_output_cannot_become_a_manifest_input(self):
+        self.manifest(MAIN, ['.work/reports/formal/properties.json'], {'orders/prop': ['unit']})
+        self.assertIn('실행 명세 v1 규격 위반', self.run_query('--rule', 'refund', expected=2))
 
     def test_invalid_selection_or_catalog_is_an_error_and_nothing_is_written(self):
         before = self.files()

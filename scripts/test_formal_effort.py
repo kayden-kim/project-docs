@@ -1,17 +1,37 @@
 # /// script
 # requires-python = ">=3.11"
 # ///
-"""Regression cases for parallel work and unobserved time."""
+"""Regression cases for parallel work, unobserved time and recording that must not lose entries."""
 
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
-from formal_effort import measure
+import formal_effort
+from formal_effort import measure, start, stop
 
 
 WORK = dict(rule='credit', change='retry', actor='A', kind='human', activity='review',
             start='2026-01-01T09:00:00+09:00', end='2026-01-01T09:01:00+09:00')
+SCRIPT = Path(__file__).with_name('formal_effort.py')
+
+
+def at(second):
+    return datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=second)
+
+
+def begin(records, second, change='retry', actor='A', rule='credit', kind='human'):
+    return start(records, rule, change, actor, kind, 'review', at(second))
+
+
+def starting(change='retry', actor='A'):
+    return ('--start', '--change', change, '--actor', actor, '--kind', 'human', '--activity', 'review')
 
 
 class EffortTest(unittest.TestCase):
@@ -39,6 +59,177 @@ class EffortTest(unittest.TestCase):
                        dict(start=WORK['end']), dict(end='2026-01-01T09:01:00'), dict(end=None)]:
             with self.subTest(update), self.assertRaises(ValueError):
                 measure([WORK, dict(WORK, **update)], 'credit')
+
+    def test_repeated_and_overlapping_recordings_count_only_finished_time(self):
+        rows = []
+        begin(rows, 0)
+        begin(rows, 30, actor='B')
+        stop(rows, 'credit', 'A', None, at(60))
+        stop(rows, 'credit', 'B', 'retry', at(90))
+        begin(rows, 100, change='restart')
+        stop(rows, 'credit', 'A', None, at(110))
+        begin(rows, 120)
+        stop(rows, 'credit', 'A', None, at(150))
+        begin(rows, 200, actor='B')
+        report = measure(rows, 'credit')
+        self.assertEqual(report['changes']['retry']['human'],
+                         dict(actor_seconds=150, elapsed_seconds=120, actors={'A': 90, 'B': 60}))
+        self.assertEqual(report['changes']['restart']['human']['actor_seconds'], 10)
+        self.assertEqual([(row['actor'], row['start']) for row in report['unfinished']], [('B', at(200).isoformat())])
+
+    def test_only_unfinished_work_is_listed_without_a_duration(self):
+        rows = []
+        begin(rows, 0)
+        report = measure(rows, 'credit')
+        self.assertEqual(report['changes'], {})
+        self.assertEqual(len(report['unfinished']), 1)
+
+    def test_double_start_and_wrong_stop_are_refused(self):
+        rows = []
+        begin(rows, 10)
+        for attempt in [lambda: begin(rows, 20), lambda: begin(rows, 20, change='restart', rule='refund'),
+                        lambda: stop(rows, 'credit', 'B', None, at(20)),
+                        lambda: stop(rows, 'refund', 'A', None, at(20)),
+                        lambda: stop(rows, 'credit', 'A', 'restart', at(20))]:
+            with self.assertRaises(ValueError):
+                attempt()
+        self.assertEqual(len(rows), 1)
+        self.assertNotIn('end', rows[0])
+        with self.assertRaises(ValueError):
+            stop([], 'credit', 'A', None, at(20))
+
+    def test_a_clock_that_moved_back_cannot_produce_an_interval(self):
+        rows = []
+        begin(rows, 10)
+        with self.assertRaises(ValueError):
+            stop(rows, 'credit', 'A', None, at(9))
+        self.assertNotIn('end', rows[0])
+        stop(rows, 'credit', 'A', None, at(12))
+        self.assertEqual(measure(rows, 'credit')['changes']['retry']['human']['actor_seconds'], 2)
+        closed = [dict(WORK, start=at(0).isoformat(), end=at(60).isoformat())]
+        with self.assertRaises(ValueError):
+            begin(closed, 30, change='restart')
+
+
+class RecordingTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.file = Path(folder.name) / 'cost' / 'intervals.json'
+
+    def spawn(self, *args, rule='credit'):
+        process = subprocess.Popen([sys.executable, '-B', str(SCRIPT), str(self.file), '--rule', rule, *args],
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding='utf-8')
+        self.addCleanup(process.communicate)
+        self.addCleanup(process.kill)
+        return process
+
+    def cli(self, *args, rule='credit', code=0):
+        process = self.spawn(*args, rule=rule)
+        output, error = process.communicate(timeout=30)
+        self.assertEqual(process.returncode, code, output + error)
+        return json.loads(output) if code == 0 else error
+
+    def test_adoption_compares_same_scope_and_only_observed_time(self):
+        self.file.parent.mkdir()
+        current = dict(WORK, change='retry-v2', start=at(60).isoformat(), end=at(100).isoformat())
+        rows = [WORK, dict(WORK, actor='B'), current, dict(current, actor='bot', kind='agent')]
+        self.file.write_text(json.dumps(rows), encoding='utf-8')
+        side = dict(change='retry', evidence='run-1', scope=['lost', 'duplicate'], detected=['double'])
+        pair = dict(basis='동일한 응답 유실 규칙 검토', before=side,
+                    after=dict(side, change='retry-v2', scope=['duplicate', 'lost'], evidence='run-2'))
+        plan = dict(product='shop', rule='credit', adopted_at=at(60).isoformat(), pairs=[pair])
+        path = self.file.with_name('pairs.json')
+        path.write_text(json.dumps(plan), encoding='utf-8')
+        result = self.cli('--compare', path)['pairs'][0]
+        self.assertEqual(result['delta']['human'], {'actor_seconds': -80, 'elapsed_seconds': -20})
+        self.assertIsNone(result['delta']['agent'])
+        self.assertEqual(result['costs']['after']['agent']['actor_seconds'], 40)
+        for changes in (dict(scope=['lost']), dict(detected=[]), dict(detected=['other']), dict(change='not-recorded')):
+            with self.subTest(changes=changes):
+                altered = dict(pair, after=dict(pair['after'], **changes))
+                report = formal_effort.compare(rows, 'credit', dict(plan, pairs=[altered]))['pairs'][0]
+                self.assertTrue(report['blocked'])
+                self.assertIsNone(report['delta']['human'])
+
+        begin(rows, 101, change='retry-v2')
+        self.file.write_text(json.dumps(rows), encoding='utf-8')
+        proc = self.spawn('--compare', path)
+        output, err = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 1, err)
+        self.assertIsNone(json.loads(output)['pairs'][0]['delta']['human'])
+        for changes in (dict(rule='other'), dict(adopted_at=at(59).isoformat()),
+                        dict(adopted_at=at(61).isoformat()), dict(pairs=[pair, pair])):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                formal_effort.compare(rows, 'credit', dict(plan, **changes))
+
+    def test_recording_persists_across_invocations_and_reading_changes_nothing(self):
+        self.cli(*starting())
+        before = self.file.read_bytes()
+        self.assertEqual([row['actor'] for row in self.cli('--status')['unfinished']], ['A'])
+        self.assertEqual(self.cli('--status', rule='refund')['unfinished'], [])
+        self.assertEqual(self.cli()['changes'], {})
+        self.cli(*starting('restart'), code=2)
+        self.cli('--stop', '--actor', 'B', code=2)
+        self.cli('--stop', '--actor', 'A', '--change', 'restart', code=2)
+        self.cli('--stop', '--actor', 'A', '--kind', 'human', code=2)
+        self.cli('--actor', 'A', code=2)
+        self.assertEqual(self.file.read_bytes(), before)
+
+        self.cli('--stop', '--actor', 'A')
+        report = self.cli()
+        self.assertEqual(report['unfinished'], [])
+        self.assertGreater(report['changes']['retry']['human']['actor_seconds'], 0)
+
+    def test_invalid_files_are_never_rewritten(self):
+        self.file.parent.mkdir()
+        for content in ['', '[{"rule":"credit"', '{}', json.dumps([dict(WORK, extra='x')])]:
+            with self.subTest(content):
+                self.file.write_text(content, encoding='utf-8')
+                self.cli(*starting(actor='B'), code=2)
+                self.cli('--stop', '--actor', 'A', code=2)
+                self.assertEqual(self.file.read_text(encoding='utf-8'), content)
+
+    def test_stopping_a_missing_file_creates_nothing(self):
+        self.cli('--stop', '--actor', 'A', code=2)
+        self.assertFalse(self.file.parent.exists())
+
+    def test_interrupted_write_keeps_the_previous_records(self):
+        self.file.parent.mkdir()
+        self.file.write_text(json.dumps([WORK]), encoding='utf-8')
+        before = self.file.read_bytes()
+        unrelated = self.file.with_suffix('.json.tmp')
+        unrelated.write_bytes(b'unpublished report')
+
+        def interrupted(records, handle, **options):
+            handle.write('[')
+            raise KeyboardInterrupt
+
+        edit = lambda records, now: start(records, 'credit', 'retry', 'B', 'human', 'review', now)
+        with mock.patch.object(formal_effort.json, 'dump', interrupted), self.assertRaises(KeyboardInterrupt):
+            formal_effort.update(self.file, edit)
+        self.assertEqual(self.file.read_bytes(), before)
+        formal_effort.update(self.file, edit)
+        self.assertEqual([row['actor'] for row in json.loads(self.file.read_bytes())], ['A', 'B'])
+        self.assertEqual(unrelated.read_bytes(), b'unpublished report')
+
+    def test_a_concurrent_writer_waits_and_keeps_the_other_entry(self):
+        self.file.parent.mkdir()
+        with formal_effort.exclusive(self.file.resolve()):
+            process = self.spawn(*starting(actor='B'))
+            with self.assertRaises(subprocess.TimeoutExpired):
+                process.wait(timeout=1)
+            self.file.write_text(json.dumps([WORK]), encoding='utf-8')
+        _, error = process.communicate(timeout=30)
+        self.assertEqual(process.returncode, 0, error)
+        self.assertEqual([row['actor'] for row in json.loads(self.file.read_bytes())], ['A', 'B'])
+
+    def test_simultaneous_starts_keep_every_actor_and_one_per_actor(self):
+        processes = [self.spawn(*starting(actor=actor)) for actor in ('A', 'B', 'C', 'D', 'D', 'D')]
+        for process in processes:
+            process.communicate(timeout=30)
+        self.assertEqual(sorted(process.returncode for process in processes), [0, 0, 0, 0, 2, 2])
+        self.assertEqual(sorted(row['actor'] for row in json.loads(self.file.read_bytes())), ['A', 'B', 'C', 'D'])
 
 
 if __name__ == '__main__':

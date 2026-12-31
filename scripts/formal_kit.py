@@ -15,11 +15,15 @@ import sys
 import tarfile
 import tempfile
 
+sys.dont_write_bytecode = True  # Checking a product must not leave __pycache__ among its inputs.
+
 
 LOCK = 'formal-kit.lock.json'
 RECIPES = 'formal-kit.just'
 INSTALLER = 'scripts/formal_kit.py'
 COMMIT = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})')
+# The same grammar the formal-verify recipe accepts for formal_evidence.
+EVIDENCE = re.compile(r'(?:--(?:guard [A-Za-z0-9_./-]+|(?:scenario|mutation)-target [A-Za-z_][A-Za-z0-9_-]*)(?: |$))*')
 RUNNER = ('scripts/formal.py', 'scripts/formal_contract.py', 'scripts/formal_workspace.py',
           'docs/templates/formal-manifest.v1.schema.json')
 REPORT = ('scripts/docs_check.py', 'scripts/formal_contract.py', 'scripts/formal_coverage.py',
@@ -127,6 +131,89 @@ def drift(root, record):
             yield f'수정: {name}'
 
 
+def dump(justfile):
+    """Parse a justfile without evaluating its expressions or running any recipe."""
+    proc = subprocess.run(['just', '--justfile', str(justfile), '--dump', '--dump-format', 'json'],
+                          capture_output=True)
+    if proc.returncode:
+        raise ValueError(f'just 설정을 읽을 수 없습니다: {proc.stderr.decode(errors="replace").strip()}')
+    return json.loads(proc.stdout)
+
+
+def walk(recipes, name, order):
+    """Record the order in which just first runs each recipe reached through dependencies."""
+    if name in order or name not in recipes:
+        return
+    recipe = recipes[name]
+    dependencies = [item['recipe'] for item in recipe['dependencies']]
+    for dependency in dependencies[:recipe['priors']]:
+        walk(recipes, dependency, order)
+    order[name] = len(order)
+    for dependency in dependencies[recipe['priors']:]:
+        walk(recipes, dependency, order)
+
+
+def completion_problems(root, features):
+    """Compare a formal-verify product's wiring with its rule list. Tool files must already match the lock."""
+    from formal_contract import catalog, read
+
+    product = dump(root / 'justfile')
+    with tempfile.TemporaryDirectory() as folder:
+        alone = Path(folder) / 'justfile'
+        alone.write_text("formal_inventory := ''\nformal_evidence := ''\n"
+                         f'import {json.dumps((root / RECIPES).as_posix(), ensure_ascii=False)}\n', encoding='utf-8')
+        pinned = dump(alone)
+    recipes, aliases = product['recipes'], product['aliases']
+    values = {name: item['value'] for name, item in product['assignments'].items()}
+
+    # just's allow-duplicate settings let the product silently replace what the import provides.
+    problems = [f'공통 레시피를 제품에서 덮어썼습니다: {name}' for name, recipe in pinned['recipes'].items()
+                if any(recipes.get(name, {}).get(key) != recipe[key] for key in ('parameters', 'dependencies', 'body'))]
+    if values.get('formal_python') != pinned['assignments']['formal_python']['value']:
+        problems.append('공통 변수를 제품에서 덮어썼습니다: formal_python')
+    order = {}
+    walk(recipes, aliases.get('verify', {}).get('target', 'verify'), order)
+    if not {'formal-kit-check', 'formal-verify'} <= order.keys() or order['formal-kit-check'] > order['formal-verify']:
+        problems.append('verify의 의존 관계에서 formal-kit-check 다음에 formal-verify를 실행해야 합니다')
+    if values.get('formal_inventory') != '--require-inventory':
+        problems.append("formal_inventory := '--require-inventory'로 고정해야 합니다")
+
+    inventory = root / 'formal-coverage.json'
+    if not inventory.is_file():
+        return [*problems, 'formal-verify에는 채택한 formal-coverage.json이 필요합니다']
+    data = read(inventory)
+    _, checks, _ = catalog(data)
+    if not any(checks.values()):
+        problems.append('규칙 목록에 연결한 필수 검사가 없습니다')
+    problems.extend(f'규칙 목록에 {axis} 검사가 있으므로 {axis} 기능을 설치해야 합니다'
+                    for axis, ids in checks.items() if ids and axis not in features)
+
+    evidence = values.get('formal_evidence')
+    pairs = re.findall(r'--(\S+) (\S+)', evidence) if isinstance(evidence, str) else []
+    options = dict(pairs)
+    if (not isinstance(evidence, str) or not EVIDENCE.fullmatch(evidence) or len(options) != len(pairs)
+            or options.get('guard', '').startswith('-')):
+        return [*problems, 'formal_evidence는 --guard, --scenario-target, --mutation-target을 '
+                           '한 번씩만 지정하는 문자열로 고정해야 합니다']
+    protection = data.get('protection', {})
+    required = [name for name, needed in (('guard', any(protection.values())),
+                                          ('scenario-target', protection.get('scenarios')),
+                                          ('mutation-target', protection.get('mutations'))) if needed]
+    problems.extend(f'보호 대상이 있으므로 formal_evidence에 --{name}이 필요합니다'
+                    for name in required if name not in options)
+    for option, target in options.items():
+        if option == 'guard':  # The baseline is provisioned with the evidence, possibly after this check.
+            continue
+        recipe = recipes.get(aliases.get(target, {}).get('target', target))
+        if recipe is None:
+            problems.append(f'--{option}: just 타깃이 없습니다: {target}')
+            continue
+        positional = [item for item in recipe['parameters'] if not item.get('long') and not item.get('short')]
+        if not positional or sum(item['default'] is None and item['kind'] != 'star' for item in positional) > 1:
+            problems.append(f'--{option}: 결과 경로 인수 하나를 받는 타깃이어야 합니다: {target}')
+    return problems
+
+
 def check(root, record, args):
     problems = list(drift(root, record))
     if args.commit and record['commit'] != args.commit:
@@ -139,10 +226,15 @@ def check(root, record, args):
     justfile = local(root, 'justfile') or b''
     if not re.search(rb'''^import +(['"])formal-kit\.just\1[ \t]*$''', justfile, re.M):
         problems.append("제품 justfile에 import 'formal-kit.just'가 필요합니다")
+    gated = 'formal-verify' in record['features']
+    if gated and not problems:
+        problems = completion_problems(root, record['features'])
     if problems:
         print('\n'.join(problems), file=sys.stderr)
         return 1
     print(f"공통 검증 도구 일치: {record['commit']} ({len(record['sha256'])}개 파일)")
+    print('완료 설정 일치: 검사는 실행하지 않았으며 검증 통과가 아닙니다' if gated
+          else 'formal-verify 미채택: 완료 설정은 확인하지 않았습니다')
     return 0
 
 

@@ -115,6 +115,62 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual((totals['then']['median_old_ns'], totals['then']['old_ns_per_detection']), (200, None))
         self.assertEqual(totals['generated']['old_ns_per_detection'], 200)
 
+    def comparison(self, *extra, code=0):
+        path = self.output / 'history.json'
+        path.write_text(json.dumps(self.data), encoding='utf-8')
+        result = subprocess.run([sys.executable, '-B', CLI, path, *extra, '--compare', *SIDES],
+                                capture_output=True, encoding='utf-8')
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return result.stderr if code == 2 else json.loads(result.stdout)['comparison']
+
+    def second_archive(self, *, violation='refund-after-cancel', kind='unit'):
+        data = deepcopy(self.data)
+        data['sides']['then']['kind'] = kind
+        defect = data['defects'].pop('D1')
+        defect['sides'] = dict.fromkeys(SIDES, violation)
+        data['defects']['D2'] = defect
+        for row in data['runs']:
+            raw = (self.output / row['log']).read_bytes()
+            name = f"second-{row['log']}"
+            content = b'archive2 ' + raw.replace(VIOLATION.encode(), violation.encode())
+            (self.output / name).write_bytes(content)
+            row.update(defect='D2', log=name, log_hash=sha(content))
+        path = self.output / 'more.json'
+        path.write_text(json.dumps(data), encoding='utf-8')
+        return path
+
+    def test_comparison_counts_only_common_defects_not_rounds_or_uncertain_results(self):
+        self.data['sides']['then']['provenance'] = 'regression'
+        second = self.second_archive()
+        pair = self.comparison(second)
+        self.assertEqual(pair['detected'], {'then': 0, 'generated': 2})
+        self.assertEqual(pair['groups']['right_only'], ['1:D1', '2:D2'])
+        self.record('generated', 2, 'old')
+        partial = self.comparison(second, code=1)
+        self.assertEqual((partial['paired'], partial['total']), (1, 2))
+        self.assertEqual(partial['excluded']['1:D1']['generated'], 'unstable')
+        self.record('generated', 2, 'old', status='violation', violation=VIOLATION)
+        self.data['sides'].pop('then')
+        self.data['defects']['D1']['sides'].pop('then')
+        self.data['runs'] = [row for row in self.data['runs'] if row['side'] != 'then']
+        missing = self.comparison(second, code=1)
+        self.assertEqual(missing['paired'], 1)
+        self.assertEqual(missing['excluded']['1:D1'], {'then': 'absent', 'generated': 'detected'})
+
+    def test_comparison_reports_but_does_not_gate_on_an_unselected_control(self):
+        self.data['sides']['then']['provenance'] = 'regression'
+        self.data['sides']['original'] = {'kind': 'unit', 'provenance': 'then'}
+        self.data['defects']['D1']['sides']['original'] = VIOLATION
+        self.assertEqual(self.report(1)['sides']['original']['inconclusive'], 1)
+        self.assertEqual(self.comparison()['groups']['right_only'], ['1:D1'])
+
+    def test_comparison_does_not_mix_provenance_or_recount_archives(self):
+        self.assertIn('따로 비교', self.comparison(code=2))
+        self.data['sides']['then']['provenance'] = 'regression'
+        self.assertIn('다시 썼습니다', self.comparison(self.output / 'history.json', code=2))
+        self.assertIn('이미 집계', self.comparison(self.second_archive(violation=VIOLATION), code=2))
+        self.assertIn('검사 종류', self.comparison(self.second_archive(kind='conformance'), code=2))
+
     def test_only_the_expected_violation_is_a_detection(self):
         for changes in ({'status': 'violation', 'violation': 'other-rule'}, {'status': 'error'},
                         {'status': 'violation', 'violation': VIOLATION, 'cases': 0},

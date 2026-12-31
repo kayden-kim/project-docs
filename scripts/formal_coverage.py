@@ -17,10 +17,12 @@ if __name__ == '__main__':
 
 if __package__:
     from .formal_contract import (LEVELS, STATUSES, catalog, fields, inventory, read, read_inventory,
-                                  text, unique_ids, validate_evidence, validate_workload)
+                                  text, unique_ids, validate_batch_id, validate_evidence, validate_selection,
+                                  validate_workload)
 else:
     from formal_contract import (LEVELS, STATUSES, catalog, fields, inventory, read, read_inventory,
-                                 text, unique_ids, validate_evidence, validate_workload)
+                                 text, unique_ids, validate_batch_id, validate_evidence, validate_selection,
+                                 validate_workload)
 
 
 DEFAULT_OUTPUT = Path('.work/reports/formal-coverage/summary.json')
@@ -59,23 +61,7 @@ def merge_results(parts, revision, inventory_hash, *, required_properties):
         fields(part, {'revision', 'inventory_hash', 'results'}, {'properties', 'selection', 'metrics', 'ci'}, '실행 결과')
         if part['inventory_hash'] != inventory_hash:
             raise ValueError('실행 결과와 규칙 목록의 inventory_hash가 다릅니다')
-        if complete and part.get('properties') and 'selection' not in part:
-            raise ValueError('완료 검사에는 구현 원본마다 전체 기본 구현 실행 범위(selection)가 필요합니다')
-        if 'selection' in part:
-            selection = part['selection']
-            fields(selection, {'mode', 'groups'}, set(), 'selection')
-            groups = unique_ids(selection['groups'], 'selection.groups')
-            if selection['mode'] not in ('all', 'subsystem', 'changed', 'no_changes'):
-                raise ValueError('알 수 없는 실행 범위입니다')
-            if complete and selection['mode'] != 'all':
-                raise ValueError('완료 검사에는 전체 기본 구현 검사 결과가 필요합니다')
-            if selection['mode'] == 'no_changes':
-                if groups or part['results'] or part.get('properties'):
-                    raise ValueError('변경 없음 기록에 실행 결과가 있습니다')
-            elif not groups:
-                raise ValueError('선택한 구현 검사 묶음이 없습니다')
-            if complete and part.get('properties') and groups != required_groups:
-                raise ValueError(f'전체 기본 구현 명세와 selection.groups 불일치: 기대 {required_groups}, 제출 {groups}')
+        validate_selection(part, required_groups=required_groups)
         if part['revision'] != revision:
             raise ValueError('규칙 목록과 실행 결과의 revision이 다릅니다')
         for axis in ('results', 'properties'):
@@ -95,7 +81,7 @@ def read_receipts(paths, expected, inventory_hash):
         return [read(path) for path in paths]
     from formal_workspace import ci_identity
     fields(expected, {'revision', 'inventory_hash', 'checks', 'result_hashes', 'ci'},
-           {'mutations_hash', 'scenario_hash', 'scenario_run'}, '기대 실행')
+           {'mutations_hash', 'scenario_hash', 'scenario_run', 'properties_batch'}, '기대 실행')
     ci = ci_identity()
     if not ci or expected['ci'] != ci:
         raise ValueError('기대 실행의 ci가 대상 커밋 또는 FORMAL_CI_JOB_ID와 다릅니다')
@@ -191,6 +177,8 @@ def verify_evidence_files(result, mutations, output):
 def verify_receipts(run, expected, inventory_hash, *, complete):
     """Local receipts have a current original. Remote receipts need an independent CI record."""
     checks = run['results'].keys() | run['properties'].keys()
+    if expected is not None and (complete or 'properties_batch' in expected):
+        validate_batch_id(run['properties'], expected.get('properties_batch'))
     if expected is None:
         if not checks:
             return
@@ -444,6 +432,8 @@ def report(data, results=None, baseline=None, *, adopted, tests=None, previous_r
     if missing := set(scenarios) - design['scenarios'].keys():
         raise ValueError(f'protection.scenarios: 현재 목록에 없는 보호 대상: {sorted(missing)}')
     design['protection'] = {'rules': sorted(protection['rules']), 'scenarios': scenarios}
+    if 'rule_reviews' in data:
+        design['rule_reviews'] = data['rule_reviews']
     design['properties'] = properties
     if previous_report is not None:
         design['scenario_changes'] = scenario_changes(previous_report, design['scenarios'])
@@ -460,7 +450,8 @@ def report(data, results=None, baseline=None, *, adopted, tests=None, previous_r
         raise ValueError(f'protection.mutations: 등록하지 않은 변형: {sorted(missing)}')
     design['protection']['mutations'] = protected
     if protected:
-        design['mutations']['unmet'] = [key for key in protected if items[key]['verdict'] != 'detected']
+        design['mutations']['unmet'] = [key for key in protected
+                                        if items[key]['verdict'] != 'detected' or items[key].get('unmet_rounds')]
     return design
 
 
@@ -613,6 +604,9 @@ def main(argv=None):
             print(f'  미검토: {tag}')
     for tag, delta in result.get('scenario_changes', {}).items():
         print(f"  {delta['change']} {tag}: 규칙 {delta['rules']}, 설계 {delta['design']}, 구현 {delta['properties']}")
+    for rule, change in result.get('review_changes', {}).items():
+        print(f"보호 규칙 재검토 {rule} ({change['status']}): {change['change_hash']} · "
+              f"설계 {change['design']}, 구현 {change['properties']}")
     if tests is not None:
         print(f"일반 테스트: {dict(Counter(item['status'] for item in tests['tests'].values()))}")
     if 'mutations' in result:
@@ -624,6 +618,9 @@ def main(argv=None):
                   f"미검출 {stats['survived']}, 판정 불가 {stats['inconclusive']}, 미실행 {stats['not_run']}")
         if costs := result['mutations'].get('comparison'):
             print_costs(costs)
+        for key in result['mutations'].get('unmet', []):
+            if rounds := result['mutations']['items'][key].get('unmet_rounds'):
+                print(f'필수 결함 {key}: 검출하지 못한 회차 {rounds}', file=sys.stderr)
     for skip in result.get('exploration_skipped', []):
         period = '이전' if skip['missing'] == 'previous' else '현재'
         print(f"탐색 비교 제외: {skip['check']} {skip['metric']} ({period} 보고서 미측정)")

@@ -131,6 +131,86 @@ class Refund(unittest.TestCase):
         self.write('scripts/formal_python.py', 'raise RuntimeError("drift")')
         self.assertIn('scripts/formal_python.py', self.command('just', 'verify', code=1))
 
+    def wire(self, verify='verify: formal-kit-check formal-verify', evidence="''",
+             inventory="'--require-inventory'", extra=''):
+        self.write('justfile', f'''set windows-shell := ["cmd.exe", "/D", "/C"]
+formal_inventory := {inventory}
+formal_evidence := {evidence}
+import 'formal-kit.just'
+
+{verify}
+{extra}''')
+
+    def rules(self, design=True, **protection):
+        row = {'id': 'r', 'source': 's', 'description': 'd', 'scenarios': [], 'basis': 'b',
+               'properties': {'coverage': 'direct', 'checks': ['unit']},
+               **({'coverage': 'direct', 'checks': ['model']} if design
+                  else {'coverage': 'not_applicable', 'note': 'n'})}
+        policy = {'unit': {'kind': 'test'}, **({'model': {'kind': 'model'}} if design else {})}
+        self.write('formal-coverage.json', {'revision': 'v1', 'rules': [row], 'check_policy': policy,
+                                            'protection': {'rules': [], 'scenarios': [], **protection}})
+
+    def test_completion_wiring_is_checked_without_running_the_product(self):
+        self.install('properties', 'formal-verify')
+        self.wire()
+        self.assertIn('formal-coverage.json', self.kit('check', code=1))
+        self.write('formal-coverage.json', {'revision': 'v1', 'rules': [], 'check_policy': {}})
+        self.assertIn('필수 검사가 없습니다', self.kit('check', code=1))
+        self.rules()
+        self.assertIn('formal 기능', self.kit('check', code=1))
+        self.rules(design=False)  # An unused axis needs no recipe.
+        self.kit('check')
+
+        self.install('formal', 'properties', 'formal-verify')
+        self.rules()
+        self.command('just', 'formal-kit-check')
+        self.assertFalse((self.root / 'scripts/__pycache__').exists())
+        self.wire('alias verify := ci\nci: lint formal-verify\nlint: formal-kit-check')
+        self.kit('check')
+        for verify in ('verify: formal-verify formal-kit-check', 'verify: formal-verify && formal-kit-check',
+                       'verify: formal-kit-check', 'verify:\n    just formal-kit-check\n    just formal-verify'):
+            with self.subTest(verify=verify):
+                self.wire(verify)
+                self.assertIn('의존 관계', self.kit('check', code=1))
+        self.wire(inventory="''")
+        self.assertIn('formal_inventory', self.kit('check', code=1))
+        for evidence in ("'--guard'", "'--guard --guard'", "'--results a.json'", "'--guard a.json --guard b.json'",
+                         '`echo ran > marker`'):
+            with self.subTest(evidence=evidence):
+                self.wire(evidence=evidence)
+                self.assertIn('formal_evidence', self.kit('check', code=1))
+        self.assertFalse((self.root / 'marker').exists())
+        for name, override in (('formal-verify', 'set allow-duplicate-recipes\nformal-verify:\n    @echo ok'),
+                               ('formal_python', "set allow-duplicate-variables\nformal_python := 'echo'")):
+            with self.subTest(override=name):
+                self.wire(extra=override)
+                self.assertIn(f'덮어썼습니다: {name}', self.kit('check', code=1))
+        self.write('formal-coverage.json', '{}')
+        self.wire()
+        self.kit('check', code=2)
+
+    def test_protection_requires_its_guard_and_producers(self):
+        self.install('formal', 'properties', 'formal-verify')
+        guard = "'--guard .work/before.json'"  # Provisioned with the evidence; need not exist yet.
+        self.rules(rules=['r'])
+        self.wire()
+        self.assertIn('--guard', self.kit('check', code=1))
+        self.wire(evidence=guard)
+        self.kit('check')
+
+        self.rules(scenarios=['orders.md:SCN-1'], mutations=['m'])
+        output = self.kit('check', code=1)
+        self.assertIn('--scenario-target', output)
+        self.assertIn('--mutation-target', output)
+        evidence = "'--guard .work/before.json --scenario-target accept --mutation-target mutate'"
+        self.wire(evidence=evidence, extra='accept:\n    @echo no-output-argument')
+        output = self.kit('check', code=1)
+        self.assertIn('결과 경로 인수 하나를 받는 타깃이어야 합니다: accept', output)
+        self.assertIn('타깃이 없습니다: mutate', output)
+        self.wire(evidence=evidence, extra='alias accept := collect\ncollect out:\n    @echo {{out}}\n'
+                                           'mutate out mode="full":\n    @echo {{out}} {{mode}}')
+        self.kit('check')
+
     def test_upgrade_preserves_project_inputs_and_refuses_partial_migration(self):
         features = ('formal', 'formal-manifest', 'tlc')
         inventory = self.write('formal-coverage.json', 'product data')

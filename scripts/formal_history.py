@@ -23,7 +23,10 @@ start time) in each log: two equal logs are rejected.
 A side detects a defect when the old revision reports the expected violation and the fixed revision passes.
 It misses when both pass although some side reproduced the defect. Everything else is inconclusive.
 
-Exit: 0 every side judged, 1 some side is inconclusive or unstable, 2 invalid input.
+Use FILE [FILE ...] --compare unit generated to compare two named sides from one or more archives.
+Only stable results of the same defects, kind per side and provenance are paired. Times stay per archive.
+Exit: 0 complete, 1 incomplete, 2 invalid input. With --compare, every defect must have a stable pair.
+Without --compare, every declared side must be conclusive and stable.
 """
 
 import argparse
@@ -128,9 +131,9 @@ def receipt(content, where):
     return item
 
 
-def recorded_runs(data, folder, defects):
+def recorded_runs(data, folder, defects, files, hashes):
     """Read every log once. One log cannot stand for two runs, and a side cannot change between its runs."""
-    runs, files, hashes, conditions, order = {}, set(), set(), {}, {}
+    runs, conditions, order = {}, {}, {}
     require(isinstance(data['runs'], list), 'runs: 배열이 필요합니다')
     for index, run in enumerate(data['runs']):
         where = f'runs[{index}]'
@@ -248,7 +251,7 @@ def side_totals(name, spec, defects):
     return totals
 
 
-def evaluate(path):
+def evaluate(path, *, files=None, hashes=None):
     folder = path.resolve().parent
     data = read(path)
     fields(data, {'repository', 'rounds', 'sides', 'defects', 'runs'}, set(), path.name)
@@ -256,7 +259,8 @@ def evaluate(path):
     repository = folder / text(data['repository'], 'repository')
     require(git(repository, 'rev-parse', '--git-dir').returncode == 0, f'Git 저장소가 아닙니다: {repository}')
     sides, defects = declarations(data, repository)
-    runs, conditions, order = recorded_runs(data, folder, defects)
+    runs, conditions, order = recorded_runs(data, folder, defects, set() if files is None else files,
+                                           set() if hashes is None else hashes)
     verify_conditions(conditions, sides, defects, repository)
 
     report = {}
@@ -277,19 +281,68 @@ def evaluate(path):
             'sides': {name: side_totals(name, spec, report) for name, spec in sides.items()}}
 
 
+def compare(paths, left, right):
+    """Count each historical defect once, not once per check, archive or repetition."""
+    require(left != right, '서로 다른 검사 두 개가 필요합니다')
+    files, hashes, seen_ids, seen_violations = set(), set(), set(), set()
+    reports, labels = [], {}
+    groups = {key: [] for key in ('both', 'left_only', 'right_only', 'neither')}
+    excluded = {}
+    for path in paths:
+        report = evaluate(path, files=files, hashes=hashes)
+        reports.append({'file': str(path), **report})
+        for name in (left, right):
+            if name in report['sides']:
+                side = report['sides'][name]
+                label = {field: side[field] for field in ('kind', 'provenance')}
+                require(labels.setdefault(name, label) == label, f'{name}: 이력마다 검사 종류나 작성 시점이 다릅니다')
+        for key, defect in report['defects'].items():
+            sides = defect['sides']
+            # A copy with fewer sides must not be mistaken for a new example.
+            identity = defect['old'], defect['fixed'], key
+            violations = {(defect['old'], defect['fixed'], side['expected']) for side in sides.values()}
+            require(identity not in seen_ids and seen_violations.isdisjoint(violations),
+                    f'{key}: 이미 집계한 수정 전후와 결함입니다')
+            seen_ids.add(identity)
+            seen_violations.update(violations)
+            sample = f'{len(reports)}:{key}'
+            outcomes = {name: sides[name]['outcome'] if name in sides else 'absent' for name in (left, right)}
+            if not all(value in ('detected', 'missed') for value in outcomes.values()):
+                excluded[sample] = outcomes
+                continue
+            a, b = (outcomes[name] == 'detected' for name in (left, right))
+            groups['both' if a and b else 'left_only' if a else 'right_only' if b else 'neither'].append(sample)
+    require(len(labels) == 2, '비교할 두 검사 이름을 모두 이력에서 확인해야 합니다')
+    require(labels[left]['provenance'] == labels[right]['provenance'], '당시 검사와 사후 회귀 시험은 따로 비교하세요')
+    count = sum(map(len, groups.values()))
+    paired = {'left': left, 'right': right, 'sides': labels, 'total': count + len(excluded), 'paired': count,
+              'detected': {left: len(groups['both']) + len(groups['left_only']),
+                           right: len(groups['both']) + len(groups['right_only'])},
+              'groups': groups, 'excluded': excluded}
+    return {'comparison': paired, 'archives': reports}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('file', type=Path, help='history file (JSON)')
+    parser.add_argument('files', nargs='+', type=Path, help='history file (JSON)')
+    parser.add_argument('--compare', nargs=2, metavar=('LEFT', 'RIGHT'), help='같은 결함에 대한 두 검사의 검출 결과 비교')
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding='utf-8')
     sys.stderr.reconfigure(encoding='utf-8')
     try:
-        report = evaluate(args.file)
+        if args.compare:
+            report = compare(args.files, *args.compare)
+            incomplete = bool(report['comparison']['excluded'])
+        else:
+            if len(args.files) != 1:
+                parser.error('여러 이력을 함께 볼 때는 --compare가 필요합니다')
+            report = evaluate(args.files[0])
+            incomplete = any(side['inconclusive'] or side['unstable'] for side in report['sides'].values())
     except (OSError, ValueError) as error:
         print(error, file=sys.stderr)
         return 2
     print(json.dumps(report, ensure_ascii=False, indent=2))
-    return int(any(side['inconclusive'] or side['unstable'] for side in report['sides'].values()))
+    return int(incomplete)
 
 
 if __name__ == '__main__':

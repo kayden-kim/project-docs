@@ -1,34 +1,60 @@
 # /// script
 # requires-python = ">=3.11"
 # ///
-"""Count recorded intervals for a single rule. Omitted effort is unknown, never zero.
+"""Record and count work intervals for rule changes. Omitted effort is unknown, never zero.
 
 Each JSON array entry describes one uninterrupted interval:
   {"rule":"credit", "change":"retry", "actor":"A", "kind":"human", "activity":"review",
    "start":"2026-01-01T09:00:00+09:00", "end":"2026-01-01T09:05:00+09:00"}
-Record pauses separately, with kind wait and the same actor identifier. No inference from Git history.
+An entry without "end" is unfinished: it is listed, never counted.
+
+Record while working, with the current UTC clock:
+  FILE --rule credit --start --change retry --actor A --kind human --activity review
+  FILE --rule credit --stop --actor A [--change retry]
+  FILE --rule credit --status          unfinished entries of the rule
+  FILE --rule credit                   time per change; reads only
+  FILE --rule credit --compare PLAN    paired changes before and after adoption; reads only
+
+PLAN (JSON): {"product":"store","rule":"credit","adopted_at":"2026-01-01T00:00Z",
+ "pairs":[{"basis":"same retry rule and review steps","before":SIDE,"after":SIDE}]}
+SIDE: {"change":"retry","scope":["R1"],"detected":["D1"],"evidence":"run ID or report path"}.
+Both sides need the same scope and known detections. Unrecorded categories stay null.
+An actor has at most one unfinished entry. To record a pause, stop, then start kind wait
+with the same actor identifier. No inference from Git history.
 """
 
 import argparse
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import datetime, timezone
+from itertools import chain
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
+import time
+
+if os.name == 'nt':
+    import msvcrt
+else:
+    import fcntl
 
 sys.dont_write_bytecode = True
-from formal_contract import fields, read, text
+from formal_contract import fields, read, text, unique_ids
 
 
 KINDS = ('human', 'agent', 'automation', 'wait')
-KEYS = {'rule', 'change', 'actor', 'kind', 'activity', 'start', 'end'}
+KEYS = {'rule', 'change', 'actor', 'kind', 'activity', 'start'}
+UNBOUNDED = datetime.max.replace(tzinfo=timezone.utc)
+WAIT_SECONDS = 10
 
 
 def instant(value):
-    time = datetime.fromisoformat(value)
-    if time.tzinfo is None:
+    moment = datetime.fromisoformat(value)
+    if moment.tzinfo is None:
         raise ValueError(f'시간대가 필요합니다: {value}')
-    return time.astimezone(timezone.utc)
+    return moment.astimezone(timezone.utc)
 
 
 def seconds(intervals):
@@ -50,50 +76,232 @@ def cost(by_actor):
             'elapsed_seconds': seconds(row for rows in by_actor.values() for row in rows), 'actors': actors}
 
 
-def measure(records, rule):
+def parse(records, *, additions=()):
+    """Validate every entry. Returns (row, start, end) for each; end is None while unfinished."""
     if not isinstance(records, list):
         raise ValueError('작업 기록은 배열이어야 합니다')
-    timeline, changes = defaultdict(list), {}
-    for index, row in enumerate(records):
+    parsed, timeline, unfinished = [], defaultdict(list), set()
+    for index, row in enumerate(chain(records, additions)):
         where = f'기록 {index + 1}'
-        fields(row, KEYS, set(), where)
+        fields(row, KEYS, {'end'}, where)
         for key, value in row.items():
             text(value, f'{where}.{key}')
-        start, stop = instant(row['start']), instant(row['end'])
-        kind, actor, change = row['kind'], row['actor'], row['change']
-        if kind not in KINDS or start >= stop:
+        start = instant(row['start'])
+        end = instant(row['end']) if 'end' in row else None
+        kind, actor = row['kind'], row['actor']
+        if kind not in KINDS or end is not None and start >= end:
             raise ValueError(f'{where}: 작업 종류 또는 시작·종료 시각이 잘못됐습니다')
-        timeline[actor].append((start, stop, (row['rule'], change, kind)))
-        if row['rule'] == rule:
-            group = changes.setdefault(change, {})
-            group.setdefault(kind, defaultdict(list))[actor].append((start, stop))
-    if not changes:
-        raise ValueError(f'{rule}: 해당 규칙의 작업 기록이 없습니다')
+        if end is None:
+            if actor in unfinished:
+                raise ValueError(f'{actor}: 미완료 기록이 둘 이상입니다')
+            unfinished.add(actor)
+        parsed.append((row, start, end))
+        timeline[actor].append((start, end or UNBOUNDED, (row['rule'], row['change'], kind)))
     for actor, intervals in timeline.items():
-        end = previous = None
-        for start, stop, key in sorted(intervals):
-            if end is not None and start < end and key != previous:
+        latest = previous = None
+        for start, end, key in sorted(intervals):
+            if latest is not None and start < latest and key != previous:
                 raise ValueError(f'{actor}: 같은 시각에 작업 대상이나 종류가 다릅니다: {previous}, {key}')
-            if end is None or stop > end:
-                end, previous = stop, key
+            if latest is None or end > latest:
+                latest, previous = end, key
+    return parsed
+
+
+def measure(records, rule):
+    return _summary(parse(records), rule)
+
+
+def _summary(parsed, rule):
+    changes, unfinished = {}, []
+    for row, start, end in parsed:
+        if row['rule'] != rule:
+            continue
+        if end is None:
+            unfinished.append(row)
+            continue
+        group = changes.setdefault(row['change'], {})
+        group.setdefault(row['kind'], defaultdict(list))[row['actor']].append((start, end))
+    if not changes and not unfinished:
+        raise ValueError(f'{rule}: 해당 규칙의 작업 기록이 없습니다')
     return {'rule': rule, 'changes': {change: {kind: cost(group.get(kind)) for kind in KINDS}
-                                     for change, group in changes.items()}}
+                                     for change, group in changes.items()},
+            'unfinished': unfinished}
+
+
+def compare(records, rule, plan):
+    """Match actual intervals by change; don't price a reduction in assurance as a saving."""
+    fields(plan, {'product', 'rule', 'adopted_at', 'pairs'}, set(), '비교 계획')
+    text(plan['product'], 'product')
+    if plan['rule'] != rule or not isinstance(plan['pairs'], list) or not plan['pairs']:
+        raise ValueError(f'{rule}: 같은 규칙의 도입 전후 변경 쌍이 필요합니다')
+    adopted = instant(text(plan['adopted_at'], 'adopted_at'))
+    parsed = parse(records)
+    changes = _summary(parsed, rule)['changes']
+    periods = defaultdict(list)
+    for row, start, end in parsed:
+        if row['rule'] == rule:
+            periods[row['change']].append((start, end))
+
+    pairs, seen = [], set()
+    for pair in plan['pairs']:
+        fields(pair, {'basis', 'before', 'after'}, set(), '변경 쌍')
+        text(pair['basis'], 'basis')
+        blocked, costs = [], {}
+        for key in ('before', 'after'):
+            side = pair[key]
+            fields(side, {'change', 'scope', 'detected', 'evidence'}, set(), key)
+            change = text(side['change'], f'{key}.change')
+            text(side['evidence'], f'{key}.evidence')
+            for name in ('scope', 'detected'):
+                if not unique_ids(side[name], f'{key}.{name}'):
+                    blocked.append(f'{change}: {name} 근거 없음')
+            if change in seen:
+                raise ValueError(f'{change}: 같은 변경을 두 번 비교할 수 없습니다')
+            seen.add(change)
+            if not periods[change]:
+                blocked.append(f'{change}: 작업 기록 없음')
+            for start, end in periods[change]:
+                if (key == 'before' and (start >= adopted or (end is not None and end > adopted))
+                        or key == 'after' and start < adopted):
+                    raise ValueError(f'{change}: 도입 시점과 작업 구간이 맞지 않습니다')
+                if end is None:
+                    blocked.append(f'{change}: 미종료 구간')
+            costs[key] = changes.get(change, {})
+        for name in ('scope', 'detected'):
+            if set(pair['before'][name]) != set(pair['after'][name]):
+                blocked.append(f'도입 전후 {name} 불일치')
+
+        delta = {}
+        for kind in KINDS:
+            before, after = (costs[key].get(kind) for key in ('before', 'after'))
+            delta[kind] = None if blocked or not before or not after else {
+                metric: round(after[metric] - before[metric], 6) for metric in ('actor_seconds', 'elapsed_seconds')}
+        if not blocked and not any(delta.values()):
+            blocked.append('양쪽 모두 측정한 작업 종류 없음')
+        pairs.append({**pair, 'costs': costs, 'blocked': blocked, 'delta': delta})
+    return {**plan, 'pairs': pairs}
+
+
+def start(records, rule, change, actor, kind, activity, now):
+    row = dict(rule=rule, change=change, actor=actor, kind=kind, activity=activity, start=now.isoformat())
+    parse(records, additions=(row,))
+    records.append(row)
+    return row
+
+
+def stop(records, rule, actor, change, now):
+    for row, begin, end in parse(records):
+        if end is not None or row['actor'] != actor:
+            continue
+        if row['rule'] != rule or change not in (None, row['change']):
+            raise ValueError(f'{actor}: 진행 중인 구간은 {row["rule"]}/{row["change"]}입니다')
+        if now.tzinfo is None or now <= begin:
+            raise ValueError(f'{actor}: 종료 시각이 시작 시각보다 늦어야 합니다')
+        row['end'] = now.isoformat()
+        return row
+    raise ValueError(f'{actor}: 끝낼 구간이 없습니다')
+
+
+def retry(action):
+    """Windows refuses a locked or open file immediately; wait for the other process to let go."""
+    deadline = time.monotonic() + WAIT_SECONDS
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
+@contextmanager
+def exclusive(path):
+    """One writer at a time. The OS drops the lock when its holder dies, so none is ever stale."""
+    descriptor = os.open(f'{path}.lock', os.O_RDWR | os.O_CREAT, 0o666)
+    try:
+        if os.name == 'nt':
+            retry(lambda: msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1))
+            try:
+                yield
+            finally:
+                msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+        else:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            yield
+    finally:
+        os.close(descriptor)
+
+
+def save(path, records):
+    """Publish the whole file at once; an interrupted write leaves the previous content."""
+    with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+        temporary = Path(folder) / path.name
+        with temporary.open('w', encoding='utf-8', newline='\n') as handle:
+            json.dump(records, handle, ensure_ascii=False, indent=2)
+            handle.write('\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+        retry(lambda: os.replace(temporary, path))
+
+
+def update(path, edit, *, create=False):
+    """Apply edit(records, now) to the file, reading both the records and the clock under the lock."""
+    path = path.resolve()
+    if create:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        path.stat()
+    with exclusive(path):
+        records = read(path) if path.exists() else []
+        row = edit(records, datetime.now(timezone.utc))
+        save(path, records)
+    return row
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('file', type=Path)
     parser.add_argument('--rule', required=True)
+    mode = parser.add_mutually_exclusive_group()
+    for name in ('start', 'stop', 'status'):
+        mode.add_argument(f'--{name}', action='store_true')
+    mode.add_argument('--compare', type=Path, metavar='PLAN', help='도입 전후의 같은 규칙 변경 비용 비교')
+    for name in ('change', 'actor', 'activity'):
+        parser.add_argument(f'--{name}')
+    parser.add_argument('--kind', choices=KINDS)
     args = parser.parse_args()
+
+    action = next((name for name in ('start', 'stop', 'status', 'compare') if getattr(args, name)), 'summary')
+    required, optional = {'start': (('change', 'actor', 'kind', 'activity'), ()),
+                          'stop': (('actor',), ('change',))}.get(action, ((), ()))
+    for name in ('change', 'actor', 'kind', 'activity'):
+        given = getattr(args, name) is not None
+        if name in required and not given:
+            parser.error(f'--{action}에는 --{name}이 필요합니다')
+        if given and name not in required + optional:
+            parser.error(f'--{name}은 {"요약" if action == "summary" else f"--{action}"}에 쓸 수 없습니다')
     try:
-        report = measure(read(args.file), args.rule)
+        if action == 'start':
+            report = {'started': update(args.file, lambda records, now: start(
+                records, args.rule, args.change, args.actor, args.kind, args.activity, now), create=True)}
+        elif action == 'stop':
+            report = {'stopped': update(args.file, lambda records, now: stop(
+                records, args.rule, args.actor, args.change, now))}
+        elif action == 'compare':
+            report = compare(read(args.file), args.rule, read(args.compare))
+        elif action == 'status':
+            report = {'rule': args.rule, 'unfinished': [row for row, _, end in parse(read(args.file))
+                                                        if end is None and row['rule'] == args.rule]}
+        else:
+            report = measure(read(args.file), args.rule)
     except (ValueError, OSError) as error:
         print(f'formal-effort: {error}', file=sys.stderr)
         return 2
     print(json.dumps(report, ensure_ascii=False, indent=2))
-    return 0
+    return int(action == 'compare' and any(pair['blocked'] for pair in report['pairs']))
 
 
 if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf-8')
+    sys.stderr.reconfigure(encoding='utf-8')
     sys.exit(main())

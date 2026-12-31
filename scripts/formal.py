@@ -13,7 +13,6 @@ import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -25,7 +24,8 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError, ValidationError
 
 sys.dont_write_bytecode = True
-from formal_contract import catalog, fields, pass_problem, read, read_inventory, text, validate_counts, validate_workload
+from formal_contract import (SUBSYSTEM, catalog, fields, pass_problem, read, read_inventory, runner_batch, text,
+                             validate_counts, validate_workload)
 from formal_workspace import Workspace, ci_identity, file_hash
 
 
@@ -174,7 +174,7 @@ def property_folders():
     if any((PROPERTIES / name).exists() for name in ('manifest.json', 'extended.json')):
         folders.add(PROPERTIES)
     for folder in folders:
-        if folder != PROPERTIES and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', folder.name):
+        if folder != PROPERTIES and not SUBSYSTEM.fullmatch(folder.name):
             raise ValueError(f'잘못된 서브시스템 이름: {folder.name}')
     return sorted(folders)
 
@@ -469,23 +469,18 @@ def current_results(revision, inventory_hash, *, explicit=False, complete=False)
         path = OUTPUT / f'{scope}.json'
         if path.is_file():
             batch = read(path)
-            fields(batch, {'revision', 'inventory_hash', 'results', 'properties'}, {'selection', 'metrics', 'ci'}, path)
+            if not isinstance(batch, dict) or 'revision' not in batch or 'inventory_hash' not in batch:
+                raise ValueError(f'{path}: revision과 inventory_hash가 있는 실행 결과 객체가 필요합니다')
             if batch.get('ci') != ci:
                 raise ValueError(f'{path}: 현재 커밋 또는 CI 작업과 다른 실행 결과입니다')
             if (batch['revision'], batch['inventory_hash']) != identity:
                 print(f'미실행 {scope}: 규칙 목록 버전 또는 지문 변경', file=sys.stderr)
                 stale.add(axis)
                 continue
-            if not isinstance(batch[axis], dict):
-                raise ValueError(f'{path}: 검사별 실행 기록이 필요합니다')
+            groups = None
             if scope == 'properties' and complete:
                 groups = sorted(name for name in plans if not name.startswith('verify-'))
-                if batch.get('selection') != {'mode': 'all', 'groups': groups}:
-                    raise ValueError(f'{path}: 마지막 실행의 selection이 전체 기본 구현 명세와 다릅니다')
-            for check, item in batch[axis].items():
-                if not isinstance(item, dict) or not isinstance(item.get('run'), dict):
-                    raise ValueError(f'{path}: {check} 실행 근거 누락')
-                latest[check] = item
+            latest.update(runner_batch(batch, scope, path, required_groups=groups))
     for name, plan in plans.items():
         axis = 'results' if name.startswith('verify-') else 'properties'
         if axis in stale:
@@ -657,6 +652,9 @@ def run_check(task, *, pending, fingerprints, scope, run_id, revision):
             item['evidence'] = log.as_posix()
             item['run'] = dict(id=run_id, at=at, revision=revision, scope=scope, origin='executed', observed=complete,
                                input_hash=fingerprints[name][check], log_hash=file_hash(log), duration_ms=elapsed)
+            if scope == 'properties':
+                # This runner already allocates one execution ID per batch. External workers may have their own IDs.
+                item['run']['batch_id'] = run_id
             if details is not None:
                 item['run']['workload'] = details
     except (OSError, ValueError) as error:

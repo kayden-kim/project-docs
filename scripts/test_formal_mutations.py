@@ -156,25 +156,57 @@ class DetectionCostTest(unittest.TestCase):
                 self.assertEqual((costs['budget_ns'], costs['unit'], costs['generated']), (None, None, None))
                 self.assertEqual([(row['unit'], row['generated']) for row in costs['rounds']], [(None, None)] * 3)
 
-    def test_repeats_never_change_detection_counts_or_required_detection(self):
-        repeats = [{'m': self.pair('m', number=number)} for number in (2, 3)]
+    def protected_report(self, value, mutations=None):
         data = copy.deepcopy(DATA)
         data['check_policy'].update(self.base['check_policy'])
         data['rules'][0]['properties']['checks'].append('unit')
-        data.update(mutations={'m': self.spec}, protection={'rules': [], 'scenarios': [], 'mutations': ['m']})
+        if mutations is None:
+            mutations = {'m': self.spec}
+        data.update(mutations=mutations, protection={'rules': [], 'scenarios': [], 'mutations': list(mutations)})
         checks = self.base['properties']['results']
         checks['prop']['run']['workload'] = {'cases': 1}
         results = {'revision': 'v2', 'results': {}, 'properties': checks}
+        return report(data, results, adopted={SCENARIO: {}}, mutations=value)
+
+    def test_repeats_cannot_rescue_a_missed_first_detection(self):
+        repeats = [{'m': self.pair('m', number=number)} for number in (2, 3)]
         for first, verdict in ((self.pair('m', generated='passed'), 'survived'), (None, 'not_run')):
             with self.subTest(verdict=verdict):
                 value = dict(runs(**({'m': first} if first else {})), repeats=repeats,
                              rounds=['unit_first', 'generated_first', 'unit_first'])
-                output = report(data, results, adopted={SCENARIO: {}}, mutations=value)['mutations']
+                output = self.protected_report(value)['mutations']
                 self.assertEqual(output['items']['m']['verdict'], verdict)
                 self.assertEqual(output['summary']['properties']['detected'], 0)
                 self.assertEqual(output['summary']['properties']['total'], 1)
                 self.assertEqual(output['unmet'], ['m'])
                 self.assertEqual(output['comparison']['incomplete'], ['m'])
+
+    def test_protected_detection_requires_every_declared_primary_attempt_not_the_unit_comparator(self):
+        first = runs(m=self.pair('m'))
+        baseline = self.protected_report(first)
+        second = self.pair('m', number=2)
+        third = {'m': self.pair('m', number=3)}
+        cases = [
+            ([{'m': second}, third], []),
+            ([{'m': self.pair('m', number=2, unit='passed')}, third], []),
+            ([{'m': self.pair('m', number=2, generated='passed')}, third], [2]),
+            ([{'m': dict(second, failure='unrelated')}, third], [2]),
+            ([{'m': record('not_run', 'prop')}, third], [2]),
+            ([{}], [2, 3]),
+        ]
+        for repeats, missed in cases:
+            with self.subTest(repeats=repeats):
+                current = self.protected_report(dict(first, rounds=['unit_first', 'generated_first', 'unit_first'],
+                                                     repeats=repeats))
+                mutations = current['mutations']
+                self.assertEqual(mutations['summary']['properties']['detected'], 1)
+                self.assertEqual(mutations['items']['m']['unmet_rounds'], missed)
+                self.assertEqual(mutations['unmet'], ['m'] if missed else [])
+                problems = regressions(baseline, current)
+                if missed:
+                    self.assertIn(f'회차 {missed}', problems[0])
+                else:
+                    self.assertEqual(problems, [])
 
     def test_forged_or_unfixed_repeats_are_rejected(self):
         first, second = {'a': self.pair('a')}, self.pair('a', number=2)
@@ -197,11 +229,34 @@ class DetectionCostTest(unittest.TestCase):
         summarize(catalog, good, self.base)
         for change in ({'rounds': ['unit_first']}, {'rounds': ['unit_first', 'random']}, {'rounds': 2},
                        {'repeats': {}}, {'repeats': [None]}, {'repeats': [{'a': second}, {}]},
-                       {'repeats': [{'plain': record(check='prop')}]}, {'repeats': [{'unknown': second}]}):
+                       {'rounds': ['unit_first', 'check_only']}, {'repeats': [{'unknown': second}]}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 summarize(catalog, {**good, **change}, self.base)
         with self.assertRaisesRegex(ValueError, 'rounds'):
             summarize(catalog, {key: value for key, value in good.items() if key != 'rounds'}, self.base)
+
+    def test_unpaired_protected_repeat_blocks_completion_but_not_a_stable_cost_comparison(self):
+        catalog = {'a': self.spec, 'plain': mutant('properties', 'refund', 'prop')}
+        first = runs(a=self.pair('a'), plain=record(check='prop', name='first'))
+        baseline = self.protected_report(first, catalog)
+        for status in ('failed', 'passed', None):
+            with self.subTest(status=status):
+                second = {'a': self.pair('a', number=2)}
+                if status:
+                    second['plain'] = record(status, 'prop', 'second')
+                batch = dict(first, rounds=['unit_first', 'generated_first'], repeats=[second])
+                current = self.protected_report(batch, catalog)
+                output = current['mutations']
+                self.assertEqual(output['comparison']['total'], 1)
+                self.assertEqual(output['comparison']['both'], ['a'])
+                self.assertEqual(output['comparison']['generated']['detected'], 1)
+                if status == 'failed':
+                    self.assertEqual(output['unmet'], [])
+                    self.assertEqual(regressions(baseline, current), [])
+                else:
+                    self.assertEqual(output['unmet'], ['plain'])
+                    self.assertEqual(output['items']['plain']['unmet_rounds'], [2])
+                    self.assertIn('변형 plain: 필수 결함을 검출하지 못한 회차 [2]', regressions(baseline, current))
 
     def test_every_round_needs_its_own_unchanged_log(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
@@ -388,6 +443,38 @@ class MutationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'protection.mutations'):
             aggregate(dict(catalog, mutations={}))
 
+    def test_protected_standalone_model_and_implementation_need_every_round(self):
+        catalog = dict(DATA, mutations={'m': mutant(), 'p': mutant('properties', 'refund', 'prop')},
+                       protection={'rules': [], 'scenarios': [], 'mutations': ['m', 'p']})
+        results = {'revision': 'v2', 'results': {'model': normal('model')},
+                   'properties': {'prop': normal('prop', scope='properties')}}
+        first = runs(m=record(), p=record(check='prop', name='p'))
+        baseline = report(catalog, results, adopted={SCENARIO: {}}, mutations=first)
+
+        def aggregate(second):
+            third = {'m': record(name='m3'), 'p': record(check='prop', name='p3')}
+            repeated = dict(first, rounds=['check_only'] * 3, repeats=[second, third])
+            return report(catalog, results, adopted={SCENARIO: {}}, mutations=repeated)
+
+        good = {'m': record(name='m2'), 'p': record(check='prop', name='p2')}
+        stable = aggregate(good)
+        self.assertEqual(regressions(baseline, stable), [])
+        self.assertNotIn('comparison', stable['mutations'])
+        for key, check in (('m', 'model'), ('p', 'prop')):
+            for status in ('passed', 'failed', 'not_run', None):
+                second = good.copy()
+                if status:
+                    second[key] = record(status, check, 'other', failure='different')
+                else:
+                    del second[key]
+                with self.subTest(key=key, status=status):
+                    current = aggregate(second)
+                    self.assertEqual(current['mutations']['unmet'], [key])
+                    self.assertEqual(current['mutations']['items'][key]['unmet_rounds'], [2])
+                    self.assertIn(f'변형 {key}: 필수 결함을 검출하지 못한 회차 [2]', regressions(baseline, current))
+        with self.assertRaisesRegex(ValueError, 'baseline_run'):
+            aggregate(dict(good, m=dict(good['m'], baseline_run='old')))
+
     def test_same_rule_is_judged_separately_per_axis(self):
         catalog = {'design-key': mutant(), 'code-key': mutant('properties', 'refund/timeout', 'prop')}
         current = make_report()
@@ -520,6 +607,19 @@ class MutationTest(unittest.TestCase):
                 cli(expected, '--mutations', 'mutations.json', *args)
 
             judge(0, m=good, other=other)
+            before = root / 'before.json'
+            before.write_bytes((root / '.work/reports/formal-coverage/summary.json').read_bytes())
+            second = write('logs/second.log', b'passed')
+            missed = dict(record('passed'), evidence='logs/second.log', log_hash=digest(second))
+            repeated = write('repeated.json', dict(runs(m=good), ci=ci, rounds=['check_only'] * 2,
+                                                   repeats=[{'m': missed}]))
+            write('expected.json', {**binding, 'checks': {'model': identity},
+                                    'result_hashes': [digest(run)], 'mutations_hash': digest(repeated)})
+            cli(1, '--mutations', repeated)
+            cli(1, '--mutations', repeated, '--guard', before, '--complete')
+            with second.open('ab') as log_file:
+                log_file.write(b'changed')
+            cli(2, '--mutations', repeated)
             judge(2, m={k: v for k, v in good.items() if k != 'log_hash'})
             judge(2, m=dict(good, log_hash='0' * 64))
             for evidence in (str(log), os.path.relpath(outside, root), 'logs/missing.log'):

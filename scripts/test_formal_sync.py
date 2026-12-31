@@ -209,6 +209,115 @@ class SyncTest(unittest.TestCase):
     def test_outside_git_is_an_error(self):
         self.assertTrue(self.report(2)['errors'])
 
+    def known_change(self):
+        """A reviewed change with a kept symbol, a new caller and an unchanged file; return its case."""
+        before = self.start({'.gitignore': '.work/\n', 'src/a.py': 'def cancel(): pass\n',
+                             'src/b.py': 'LIMIT = 1\n', 'model.py': 'STATE = 0\n'},
+                            [{'path': 'src/a.py', 'symbols': ['cancel']}])
+        self.put('src/a.py', 'def cancel(): return 1\n')
+        self.put('src/caller.py', 'cancel()\n')
+        after = self.commit()
+        self.put('.work/sync.json', self.run_cli('--json', '--skill', 'verify-a', code=1))
+        # Record paths are relative to the evaluation file, code and model paths to the repository.
+        self.put('.work/evidence.md', 'confirmed\n')
+        self.put('.work/review.json', {'reviewer': 'r', 'findings': [
+            {'id': 'f1', 'code': ['src/a.py'], 'model': ['model.py'], 'claim': 'cancel now returns early'},
+            {'id': 'f2', 'code': ['src/a.py'], 'model': [], 'claim': 'lock is no longer held'}]})
+        mismatch = lambda name, *paths: {'id': name, 'code': list(paths), 'model': ['model.py']}
+        return {'id': 'known', 'skill': 'verify-a', 'before': before, 'after': after,
+                'report': 'sync.json', 'review': 'review.json', 'evidence': ['evidence.md'],
+                'mismatches': [mismatch('m1', 'src/a.py'), mismatch('m2', 'src/a.py', 'src/b.py'),
+                               mismatch('m3', 'src/caller.py')],
+                'verdicts': {'f1': 'm1', 'f2': None}}
+
+    def evaluate(self, code, *cases):
+        self.put('.work/eval.json', {'version': 1, 'adjudicator': 'owner', 'cases': list(cases)})
+        return json.loads(self.run_cli('--evaluate', '.work/eval.json', code=code))
+
+    def test_evaluation_separates_listed_files_from_understood_meaning(self):
+        known = self.known_change()
+        self.put(A, {'sync_commit': known['after'], 'covers': [{'path': 'src/a.py', 'symbols': ['cancel']}]})
+        self.put('src/a.py', 'def cancel(): return 1  # same behavior\n')
+        after = self.commit()
+        self.put('.work/control.json', self.run_cli('--json', code=1))
+        self.put('.work/control-review.json', {'reviewer': 'r', 'findings': [
+            {'id': 'f1', 'code': ['src/a.py'], 'model': [], 'claim': 'comment changes the rule'}]})
+        control = {**known, 'id': 'control', 'before': known['after'], 'after': after,
+                   'report': 'control.json', 'review': 'control-review.json',
+                   'mismatches': [], 'verdicts': {'f1': None}}
+        index = (self.root / '.git/index').read_bytes()
+        result = self.evaluate(1, known, control)
+        self.assertEqual(result['status'], 'review')
+        summary = result['summary']
+        self.assertEqual((summary['cases'], summary['controls'], summary['mismatches']), (2, 1, 3))
+        self.assertEqual(summary['candidates'],
+                         {'mapped': ['known/m1', 'known/m2'], 'unmapped_only': ['known/m3'],
+                          'missed_files': ['known/m2:src/b.py'], 'extra_files': 1})
+        self.assertEqual(summary['meaning'],
+                         {'found': 1, 'missed': ['known/m2', 'known/m3'], 'findings': 3,
+                          'false_positives': ['control/f1', 'known/f2'],
+                          'control_false_positives': ['control/f1'],
+                          'same_symbol_false_positives': ['control/f1', 'known/f2']})
+        self.assertEqual(self.evaluate(1, control, known)['summary'], summary)
+        self.assertEqual((self.root / '.git/index').read_bytes(), index)
+
+    def test_evaluation_never_matches_meaning_without_a_verdict(self):
+        known = self.known_change()
+        # The findings cite the very files of the mismatch, yet were not judged to mean it.
+        result = self.evaluate(1, {**known, 'verdicts': {'f1': None, 'f2': None}})
+        self.assertEqual(result['summary']['meaning']['missed'], ['known/m1', 'known/m2', 'known/m3'])
+
+    def test_evaluation_reads_preserved_records_outside_the_repository(self):
+        known = self.known_change()
+        outside = tempfile.TemporaryDirectory(dir=WORK, prefix='formal-sync-records-')
+        self.addCleanup(outside.cleanup)
+        folder = Path(outside.name)
+        for name in ('sync.json', 'review.json', 'evidence.md'):
+            (self.root / '.work' / name).rename(folder / name)
+        case = {**known, 'mismatches': known['mismatches'][:1], 'verdicts': {'f1': 'm1', 'f2': 'm1'}}
+        (folder / 'eval.json').write_text(
+            json.dumps({'version': 1, 'adjudicator': 'owner', 'cases': [case]}), encoding='utf-8')
+        result = json.loads(self.run_cli('--evaluate', str(folder / 'eval.json'), code=0))
+        self.assertEqual((result['status'], result['summary']['meaning']['found']), ('clean', 1))
+
+    def test_repeating_a_case_or_citing_its_findings_cannot_add_evidence(self):
+        known = self.known_change()
+        duplicate = self.evaluate(2, known, dict(known, id='other'))
+        self.assertIn('한 사례', duplicate['errors'][0])
+        self.assertIsNone(duplicate['summary'])
+        cited = self.evaluate(2, dict(known, evidence=['review.json']))
+        self.assertIn('별개', cited['errors'][0])
+        self.assertIsNone(cited['summary'])
+
+    def test_evaluation_rejects_answers_not_tied_to_the_recorded_change(self):
+        known = self.known_change()
+        report = json.loads((self.root / '.work/sync.json').read_text(encoding='utf-8'))
+        trimmed = json.loads(json.dumps(report))
+        trimmed['skills'][0]['unmapped'] = []
+        dirty = json.loads(json.dumps(report))
+        dirty['skills'][0]['mapped'][0]['layers'] = ['committed', 'unstaged']
+        self.put('.work/trimmed.json', trimmed)
+        self.put('.work/dirty.json', dirty)
+        for message, change in (
+                ('finding ID', {'verdicts': {'f1': 'm1'}}),
+                ('mismatch ID', {'verdicts': {'f1': 'm9', 'f2': None}}),
+                ('evidence', {'evidence': []}),
+                ('파일이 아닙니다', {'evidence': ['none.md']}),
+                ('head', {'after': known['before'], 'before': known['after']}),
+                ('빠졌습니다', {'report': 'trimmed.json'}),
+                ('커밋하지 않은', {'report': 'dirty.json'}),
+                ('없는 경로', {'mismatches': [{'id': 'm1', 'code': ['src/typo.py'], 'model': ['model.py']}]}),
+                # The model under review is the earlier one; a file added by the change is not it.
+                ('없는 경로', {'mismatches': [{'id': 'm1', 'code': ['src/a.py'], 'model': ['src/caller.py']}]}),
+                ('바뀐 파일', {'mismatches': [{'id': 'm1', 'code': ['src/b.py'], 'model': ['model.py']}]}),
+        ):
+            with self.subTest(message):
+                result = self.evaluate(2, {**known, **change}, {**known, 'id': 'valid'})
+                self.assertIsNone(result['summary'])
+                error, = result['errors']
+                self.assertIn('known:', error)
+                self.assertIn(message, error)
+
 
 if __name__ == '__main__':
     unittest.main()

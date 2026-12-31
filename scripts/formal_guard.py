@@ -1,5 +1,8 @@
 """Reject shrinkage of explicitly protected rules and required scenario tests between two coverage reports."""
 
+import hashlib
+import json
+
 if __package__:
     from .formal_contract import HIT_FIELDS, hit_counts, validate_minimums
 else:
@@ -138,10 +141,62 @@ def scenario_regressions(tag, old, new):
     return found
 
 
+def _rule_review(rule, previous, current, old, new):
+    """Compare business content, not test results, table order, or requirement links."""
+    if rule not in old[0]['rules'] or rule not in new[0]['rules']:
+        return None
+    keys = [rule, *sorted(key for key in old[0]['boundaries'].keys() | new[0]['boundaries'].keys()
+                          if key.startswith(f'{rule}/'))]
+
+    def content(axes, report):
+        rows = {}
+        for key in keys:
+            row = axes[0]['boundaries' if '/' in key else 'rules'].get(key)
+            if row is None:
+                rows[key] = None
+                continue
+            rows[key] = {field: row.get(field) for field in ('description', 'source', 'basis')}
+            rows[key]['scenarios'] = sorted(linked_scenarios(axes[0], key, 'review'))
+        specs = {}
+        for tag in {tag for row in rows.values() if row for tag in row['scenarios']}:
+            entry = mapping(report['scenarios'].get(tag), f'{tag}: 연결된 시나리오')
+            spec = mapping(entry.get('spec'), f'{tag}.spec')
+            specs[tag] = {field: value for field, value in spec.items()
+                          if field not in ('시나리오 ID', '요구사항 ID', '화면 ID')}
+        return rows, specs
+
+    before, old_specs = content(old, previous)
+    after, new_specs = content(new, current)
+    changed = [key for key in keys if before[key] != after[key]]
+    tags = sorted(tag for tag in old_specs.keys() | new_specs.keys() if old_specs.get(tag) != new_specs.get(tag))
+    if not changed and not tags:
+        return None
+
+    checks = {}
+    for axis, table in zip(('design', 'properties'), new):
+        parent = mapping(table['rules'].get(rule), f'{rule}.{axis}')
+        rows = [parent, *(row for key, row in table['boundaries'].items() if key.startswith(f'{rule}/'))]
+        checks[axis] = sorted({check for row in rows for check in row.get('checks', [])})
+    # Exclude review notes and execution data: writing the review must not change its own fingerprint.
+    payload = [rule, before, old_specs, after, new_specs, checks]
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    review = current.get('rule_reviews', {}).get(rule)
+    if not review:
+        status = 'missing'
+    elif review['change_hash'] != digest:
+        status = 'stale'
+    elif any(set(review[axis]) != set(ids) for axis, ids in checks.items()):
+        status = 'incomplete'
+    else:
+        status = 'reviewed'
+    return {'change_hash': digest, 'status': status, 'rows': changed, 'scenarios': tags, **checks}
+
+
 def regressions(previous, current):
     """List protected coverage losses from two `formal_coverage.report` outputs carrying `protection`.
 
     IDs protected by either report are checked, so removing protection cannot hide a loss.
+    Record review requirements on the current report, always relative to this guard baseline.
     Raises ValueError when a report is malformed or the baseline protects nothing or unknown IDs.
     """
     old_rules, old_tags, old_axes, old_scenarios, old_mutants = load(previous, 'previous')
@@ -165,8 +220,15 @@ def regressions(previous, current):
                 found.append(f'변형 {key}: 필수 검출 조건 변경 ({", ".join(changed)})')
         if item['verdict'] != 'detected':
             found.append(f'변형 {key}: 필수 결함을 검출하지 못했습니다 ({item["verdict"]})')
+        elif rounds := item.get('unmet_rounds'):
+            found.append(f'변형 {key}: 필수 결함을 검출하지 못한 회차 {rounds}')
+    current['review_changes'] = {}
     for name in sorted(old_rules | new_rules):
         found += rule_regressions(name, old_axes, new_axes)
+        if change := _rule_review(name, previous, current, old_axes, new_axes):
+            current['review_changes'][name] = change
+            if change['status'] != 'reviewed':
+                found.append(f"규칙 {name}: 변경 전후 검사별 재검토 근거가 필요합니다 ({change['status']})")
     old_minimums = validate_minimums(previous.get('minimums', {}))
     new_minimums = validate_minimums(current.get('minimums', {}))
     old_policy = mapping(previous.get('check_policy', {}), 'previous.check_policy')

@@ -6,6 +6,7 @@
 and the paired serial and prefetch fingerprint measurement."""
 
 from contextlib import chdir, redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta
 import hashlib
 from io import StringIO
 import json
@@ -21,6 +22,7 @@ from unittest.mock import patch
 sys.dont_write_bytecode = True
 import formal
 import formal_bench
+from formal_coverage import merge_results
 
 
 SOURCE = Path(__file__).resolve().parent
@@ -137,6 +139,57 @@ class SeriesTest(unittest.TestCase):
         self.rejects(paths, 2, targeted, '대상을 지정')
         self.rejects(paths, 2, self.run_and_save('design'), '검사 범위')
 
+    def test_saved_measurements_and_current_receipts_reject_the_same_broken_batch(self):
+        source = self.run_and_save('full', '--scope', 'properties')
+        receipt = formal.OUTPUT / 'properties.json'
+        batch = formal.read(source)
+        self.assertEqual(formal.current_results(None, None, complete=True)['properties'], batch['properties'])
+        self.assertEqual(formal_bench.load_report(source)[2], batch['properties'])
+        for defect in ('batch', 'worker', 'skipped', 'workload', 'totals', 'revision', 'selection'):
+            changed = formal.read(source)
+            item = changed['properties']['impl-orders']
+            if defect == 'batch':
+                item['run']['batch_id'] = 'another-batch'
+            elif defect == 'worker':
+                item['run'].update(id='another-run', batch_id='another-run')
+            elif defect == 'skipped':
+                item.update(skipped=1, executed=0)
+            elif defect == 'workload':
+                item['run']['workload'] = {'cases': 0}
+            elif defect == 'totals':
+                changed['metrics']['excluded'] = 1
+            elif defect == 'revision':
+                item['run']['revision'] = 'old'
+            else:
+                changed['selection']['groups'][0] = 'properties-extended/orders'
+                with self.assertRaisesRegex(ValueError, 'selection'):
+                    merge_results([changed], None, None, required_properties=None)
+            receipt.write_text(json.dumps(changed))
+            with self.subTest(defect=defect, reader='benchmark'), self.assertRaises(ValueError):
+                formal_bench.load_report(receipt)
+            with self.subTest(defect=defect, reader='current'), self.assertRaises(ValueError):
+                formal.current_results(None, None, complete=True)
+
+    def test_legacy_measurements_cannot_mix_batch_formats_or_hide_an_invalid_design_pass(self):
+        source = self.run_and_save('old', '--scope', 'properties')
+        old = formal.read(source)
+        for check in old['properties'].values():
+            del check['run']['batch_id']
+        source.write_text(json.dumps(old))
+        self.assertEqual(formal_bench.load_report(source)[2], old['properties'])
+        run = old['properties']['impl-orders']['run']
+        run['batch_id'] = run['id']
+        source.write_text(json.dumps(old))
+        with self.assertRaisesRegex(ValueError, 'batch_id'):
+            formal_bench.load_report(source)
+
+        source = self.run_and_save('design', '--fresh')
+        design = formal.read(source)
+        design['results']['design-orders']['run']['workload'] = {'states': 0}
+        source.write_text(json.dumps(design))
+        with self.assertRaisesRegex(ValueError, 'states'):
+            formal_bench.load_report(source)
+
     def test_case_costs_do_not_infer_rejections_or_setup_from_elapsed_time(self):
         paths = self.series(['--scope', 'properties'], ['--scope', 'properties', '--changed'])
         full = formal.read(paths[0])
@@ -184,6 +237,94 @@ class SeriesTest(unittest.TestCase):
         batch['results']['design-refunds']['run']['origin'] = 'previous'
         other.write_text(json.dumps(batch))
         self.rejects(paths, 2, other, '실행 근거')
+
+    def trend_index(self, rows, **identity):
+        """Rows are a receipt or `(receipt, overrides)`; every entry gets the same identity."""
+        entries = []
+        for row in rows:
+            path, override = row if isinstance(row, tuple) else (row, {})
+            entries.append({'report': path.name, 'product': 'shop', 'environment': 'host-a',
+                            **identity, **override})
+        index = Path('.work/trend.json')
+        index.write_text(json.dumps(entries))
+        return index
+
+    def test_trend_summarizes_only_identified_windows_and_keeps_growth(self):
+        first = self.run_and_save('first', '--fresh')
+        idle = self.run_and_save('idle')
+        Path('added.txt').write_text('')
+        second = self.run_and_save('second', '--fresh')
+
+        raw = formal_bench.trend([first, idle, second])
+        self.assertEqual(raw['growth']['files']['last'] - raw['growth']['files']['first'], 1)
+        self.assertEqual([row['kind'] for row in raw['runs']], ['full', 'none', 'full'])
+        self.assertIsNone(raw['runs'][1]['at'])
+        window, = raw['series']['full']['windows']
+        self.assertEqual(window['insufficient'], ['제품 식별 근거 없음', '환경 식별 근거 없음'])
+        self.assertIsNone(window['elapsed_ms'])
+        self.assertIsNotNone(raw['series']['full']['insufficient'])
+
+        # A receipt without an executed check needs its time from the index.
+        started = min(datetime.fromisoformat(item['run']['at']) for item in formal.read(second)['results'].values())
+        idle_at = (started - timedelta(microseconds=1)).isoformat()
+        index = self.trend_index([first, (idle, {'at': idle_at}), second])
+        cli = subprocess.run([sys.executable, SOURCE / 'formal_bench.py', '--trend', index],
+                             capture_output=True, encoding='utf-8')
+        self.assertEqual(cli.returncode, 0, cli.stderr)
+        result = json.loads(cli.stdout)
+        window, = result['series']['full']['windows']
+        elapsed = [formal.read(path)['metrics']['elapsed_ms'] for path in (first, second)]
+        self.assertEqual((window['elapsed_ms']['first'], window['elapsed_ms']['last']), tuple(elapsed))
+        self.assertEqual(window['elapsed_ms']['median'], round(sum(elapsed) / 2, 3))
+        self.assertEqual(set(window['checks_ms']), {'design-orders', 'design-refunds'})
+        self.assertEqual(result['runs'][1]['at_source'], 'index')
+        self.assertEqual(result['series']['none']['windows'][0]['insufficient'], ['비교 가능한 표본 2개 미만'])
+        self.assertEqual(result['series']['partial'], {'runs': 0, 'insufficient': '비교 가능한 구간 없음',
+                                                       'windows': []})
+
+    def test_trend_starts_a_new_window_when_conditions_change(self):
+        paths = [self.run_and_save('first', '--fresh'), self.run_and_save('second', '--fresh')]
+        moved = self.run_and_save('moved', '--fresh')
+        self.group('.agents/skills/verify-refunds', 'design-returns', 'refunds')
+        renamed = self.run_and_save('renamed', '--fresh')
+        heavier = self.run_and_save('heavier', '--fresh')
+        batch = formal.read(heavier)
+        batch['results']['design-orders']['run']['workload'] = {'states': 2}
+        heavier.write_text(json.dumps(batch))
+        other = {'environment': 'host-b'}
+        index = self.trend_index([*paths, (moved, other), (renamed, other), (heavier, other)])
+
+        windows = formal_bench.trend([index])['series']['full']['windows']
+        self.assertEqual([window['changed_from_previous'] for window in windows],
+                         [[], ['environment'], ['workload'], ['workload']])
+        self.assertIsNotNone(windows[0]['elapsed_ms'])
+        self.assertTrue(all(window['elapsed_ms'] is None for window in windows[1:]))
+
+    def test_trend_rejects_mixed_duplicate_or_uncosted_receipts(self):
+        first = self.run_and_save('first', '--fresh')
+        second = self.run_and_save('second', '--fresh')
+
+        def rejects(rows, message):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                formal_bench.trend(rows)
+
+        rejects([first], '2개 이상')
+        rejects([first, first], '같은 실행')
+        rejects([first, self.altered(first, elapsed_ms=1)], '같은 실행')
+        rejects([second, first], '시각 순서')
+        rejects([self.trend_index([first, (second, {'at': '2025-03-01T00:00:00Z'})])], '색인 at')
+        rejects([first, self.run_and_save('impl', '--scope', 'properties')], '섞였습니다')
+        rejects([first, self.run_and_save('skill', '--skill', 'verify-orders')], '대상을 지정')
+        batch = formal.read(second)
+        batch['ci'] = {'commit': 'a' * 40, 'job_id': 'build'}
+        remote = Path('.work/remote.json')
+        remote.write_text(json.dumps(batch))
+        rejects([first, remote], '섞였습니다')
+        del batch['ci'], batch['metrics']['collect_ms']
+        remote.write_text(json.dumps(batch))
+        rejects([first, remote], 'collect_ms')
+        rejects([self.trend_index([first, (second, {'product': 'blog'})])], '서로 다른 제품')
+        rejects([self.trend_index([first, (second, {'revision': 'x'})])], '알 수 없는 필드')
 
     def test_wrong_change_labels_do_not_yield_a_cost_comparison(self):
         paths = self.series(['--fresh'], [])

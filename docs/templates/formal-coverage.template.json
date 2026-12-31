@@ -23,6 +23,7 @@
     "scenarios": ["orders.md:SCN-1", "orders.md:SCN-2"],
     "mutations": ["retry-without-history"]
   },
+  "rule_reviews": {},
   "mutations": {
     "retry-without-history": {
       "axis": "design",

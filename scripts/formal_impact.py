@@ -10,6 +10,7 @@ Reads the catalogs only: runs no check, writes nothing and never judges a result
 import argparse
 import json
 from pathlib import Path, PurePosixPath
+import re
 import sys
 
 if __name__ == '__main__':
@@ -18,7 +19,7 @@ if __name__ == '__main__':
 import formal
 import formal_sync
 from formal_contract import catalog, read, unique_ids
-from formal_coverage import adopted_scenarios, report
+from formal_coverage import DEFAULT_OUTPUT, adopted_scenarios, report
 
 AXES = {'formal': 'design', 'properties': 'implementation'}
 SPECS = 'docs/specs'
@@ -120,7 +121,7 @@ def changes(old, new):
                     found[key] = {'kind': 'rule', 'id': key, 'change': 'inherited'}
     result = [found[key] for key in sorted(found)]
     for kind, name in (('check_policy', 'check_policy'), ('minimums', 'minimums'), ('mutation', 'mutations'),
-                       ('exclusion', 'scenario_exclusions')):
+                       ('exclusion', 'scenario_exclusions'), ('review', 'rule_reviews')):
         result.extend(mapping_changes(kind, old.section(name), new.section(name)))
     for section in ('rules', 'scenarios', 'mutations'):
         before, after = old.protected(section), new.protected(section)
@@ -197,6 +198,36 @@ def related(entry, path):
 
 def spec_of(tag):
     return f'{SPECS}/{tag.rpartition(":")[0]}'
+
+
+def maintenance(owned, selected, specs, code_maps, locations, baseline, linked):
+    """Split what a person reviews from what the default runner recreates. Paths follow the runner."""
+    inputs = {entry for row in selected.values() for entry in row['inputs']}
+    inputs.update(row['path'] for row in locations)
+    inputs.difference_update(owned, specs, code_maps, (formal.INVENTORY.as_posix(), baseline))
+    inputs = sorted(name for name in inputs if not name.startswith(('.work/reports/', './.work/reports/')))
+    receipts = {}
+    for name in selected:
+        folder = owned[name]['folder']
+        if folder.is_relative_to(formal.SKILLS):
+            scope, group = 'formal', folder.name
+        else:
+            group = formal.property_group(folder, extended=owned[name]['tier'] == 'extended')
+            scope = group.partition('/')[0]
+        receipts.setdefault(scope, set()).add((formal.OUTPUT / group / 'last.json').as_posix())
+    generated = [{'scope': scope, 'refresh': f'just {scope}',
+                  'paths': [(formal.OUTPUT / f'{scope}.json').as_posix(), *sorted(paths)]}
+                 for scope, paths in sorted(receipts.items())]
+    if linked:
+        generated.append({'scope': 'coverage', 'refresh': 'just formal-coverage --current',
+                          'paths': [DEFAULT_OUTPUT.as_posix()]})
+    return {
+        'review': {'catalog': [formal.INVENTORY.as_posix()] if linked else [], 'specs': specs,
+                   'code_maps': code_maps, 'inputs': inputs},
+        'manifests': {name: f'just formal-manifest {name} --check' if re.fullmatch(r'[A-Za-z0-9_./-]+', name)
+                      else None for name in selected},
+        'generated': generated,
+    }
 
 
 def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None):
@@ -288,7 +319,7 @@ def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None):
                 mutation_ids.add(name)
             elif kind == 'exclusion':
                 select_tag(name)
-            elif item['section'] == 'rules':
+            elif kind == 'review' or item['section'] == 'rules':
                 full.update(subtree(name))
             elif item['section'] == 'scenarios':
                 select_tag(name)
@@ -388,11 +419,14 @@ def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None):
         gaps.update(('missing_input', f'{name}: {entry}') for entry in inputs
                     if entry not in files.names and not files.under(entry))
 
-    locations = []
+    locations, code_maps = [], []
     for folder, entries in records.items():
         selected = skill_checks[folder] & affected
         if not selected:
             continue
+        code_map = (folder / 'coverage.json').as_posix()
+        if code_map in files.names:
+            code_maps.append(code_map)
         known, wanted = labels_of(skill_checks[folder]), labels_of(selected)
         count = len(locations)
         for entry in entries or ():
@@ -416,14 +450,22 @@ def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None):
         return {name: 'current' if name in now and name in then else 'added' if name in now else 'removed'
                 for name in sorted((now | then) & relevant)}
 
+    specs = sorted({row['spec'] for row in scenario_rows.values()})
+    baseline_path = Path(baseline).as_posix() if baseline else None
+    previous_input = Path(baseline).resolve() if baseline else None
+    if previous_input and previous_input.is_relative_to(root):
+        previous_input = previous_input.relative_to(root).as_posix()
+
     return {
         'version': 1, 'note': NOTE, 'revision': current.data['revision'],
         'baseline_revision': previous.data['revision'] if previous else None,
         'selection': {'rule': list(rules), 'scenario': list(scenarios), 'check': list(checks),
-                      'path': selected_paths, 'baseline': Path(baseline).as_posix() if baseline else None},
+                      'path': selected_paths, 'baseline': baseline_path},
         'changes': found, 'rules': rule_rows, 'scenarios': scenario_rows,
-        'specs': sorted({row['spec'] for row in scenario_rows.values()}),
+        'specs': specs,
         'checks': check_rows, 'manifests': manifest_rows, 'implementation_locations': locations,
+        'maintenance': maintenance(owned, manifest_rows, specs, code_maps, locations, previous_input,
+                                   bool(found or rule_rows or scenario_rows or check_rows)),
         'protection': {'rules': protection('rules', {key.partition('/')[0] for key in keys}),
                        'scenarios': protection('scenarios', tags),
                        'mutations': protection('mutations', set(mutations))},
@@ -468,6 +510,20 @@ def render(result):
                    + (f' ↔ {row["unit_check"]}' if row['unit_check'] else '')
                    for name, row in result['mutations'].items()])
     section('빠진 대응', [f'{GAPS[item["gap"]]}: {item["id"]}' for item in result['gaps']])
+    plan = result['maintenance']
+    review = plan['review']
+    section('수동 검토·수정 후보 (전부 고치라는 뜻이 아님)',
+            [f'{title}: {", ".join(review[name])}'
+             for name, title in (('catalog', '규칙 목록'), ('specs', '연결 스펙'), ('code_maps', '코드 대조 기록'))
+             if review[name]]
+            + (['모델·시험·선언 입력: 위 「명세 입력」·「구현 위치」의 파일 (실행 명세는 아래)'] if review['inputs'] else []))
+    section('실행 명세 (생성 도구를 써도 검토 대상이며 수동 설정을 덮어쓰지 않음)',
+            [f'{name} → 대조: {command or "프로젝트 명세 대조 절차 사용"}'
+             for name, command in plan['manifests'].items()])
+    section('다시 생성할 결과 (직접 수정하지 않음, 기본 실행기 경로)',
+            [f'{row["refresh"]} → {", ".join(row["paths"])}' for row in plan['generated']])
+    if not review['catalog']:
+        lines.append('선택과 연결된 검토·재생성 대상이 없습니다. 영향이 없다는 뜻은 아닙니다.')
     return '\n'.join(lines)
 
 

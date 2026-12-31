@@ -1251,7 +1251,7 @@ subprocess.run([sys.executable, '-V'], check=True)
         (self.root / formal.INVENTORY).unlink()
         self.assertIn('formal-coverage.json', self.cmd('just', 'formal-verify', expected=2))
 
-    def test_guard_compares_scenario_meaning_unless_an_explicit_baseline_is_given(self):
+    def test_guard_requires_review_of_changed_meaning_even_with_a_separate_scenario_baseline(self):
         self.property_suite()
         data = formal.read(self.root / formal.INVENTORY)
         data['protection'] = {'rules': ['limit'], 'scenarios': []}
@@ -1264,13 +1264,27 @@ subprocess.run([sys.executable, '-V'], check=True)
         self.put(spec, spec.read_text(encoding='utf-8').replace('한도 내 허용', '한도 미만만 허용'))
         self.formal('--scope', 'required')
         args = ('--strict', '--guard', str(before))
-        self.assertIn('changed limits.md:SCN-1', self.coverage(*args))
+        self.assertIn('changed limits.md:SCN-1', self.coverage(*args, expected=1))
         self.assertEqual(formal.read(summary)['scenario_changes'], {
             'limits.md:SCN-1': {'change': 'changed', 'rules': ['limit'],
                                 'design': sorted([A, B]), 'properties': ['orders/limit']}})
         other = self.root / '.work/reviewed.json'
         summary.rename(other)
         # Comparing the new text to itself must not override the independent guard.
+        self.coverage(*args, '--scenario-baseline', str(other), expected=1)
+        result = formal.read(summary)
+        self.assertEqual(result['scenario_changes'], {})
+        change = result['review_changes']['limit']
+        self.assertEqual(change['status'], 'missing')
+        self.assertEqual(change['scenarios'], ['limits.md:SCN-1'])
+        data['rule_reviews'] = {'limit': {
+            'change_hash': change['change_hash'],
+            'design': {A: '경계 전이와 거절 조건 대조', B: '거절 시 잔액 보존 확인'},
+            'properties': {'orders/limit': '한도 바로 아래·동일·초과 입력의 기대 결과 대조'}}}
+        self.put(formal.INVENTORY, data)
+        self.formal('--scope', 'required')
+        self.invoke(formal_coverage.main, ('--complete', '--guard', str(before)), 0)
+        self.assertEqual(formal.read(summary)['review_changes']['limit']['status'], 'reviewed')
         old = formal.read(before)
         old['check_policy'][A]['required_predicates'] = ['LimitInclusive']
         self.put(before, old)

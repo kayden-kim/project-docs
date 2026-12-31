@@ -727,7 +727,7 @@ class CoverageTest(unittest.TestCase):
             (root / 'test.log').write_bytes(b'passed')
             identity = dict(id='ci-1', input_hash='1' * 64, log_hash=hashlib.sha256(b'passed').hexdigest())
             item = evidence('passed', 'properties')
-            item['run'].update(identity)
+            item['run'].update(identity, batch_id='whole-1')
             item['evidence'] = 'test.log'
             binding = dict(ci=ci, revision='v2', inventory_hash=hashlib.sha256(source.read_bytes()).hexdigest())
 
@@ -737,7 +737,7 @@ class CoverageTest(unittest.TestCase):
                     receipt['selection'] = {'mode': mode, 'groups': selected}
                 return receipt
 
-            def complete(code, *receipts):
+            def complete(code, *receipts, expected_batch='whole-1', identities=None):
                 args = [sys.executable, SCRIPT, '--complete', '--expected-runs', 'expected.json']
                 hashes = []
                 for index, receipt in enumerate(receipts):
@@ -746,7 +746,9 @@ class CoverageTest(unittest.TestCase):
                     (root / name).write_bytes(raw)
                     hashes.append(hashlib.sha256(raw).hexdigest())
                     args.extend(['--results', name])
-                expected = dict(binding, checks=dict.fromkeys(checks, identity), result_hashes=hashes)
+                expected = dict(binding, checks=identities or dict.fromkeys(checks, identity), result_hashes=hashes)
+                if expected_batch is not None:
+                    expected['properties_batch'] = expected_batch
                 (root / 'expected.json').write_bytes(json.dumps(expected).encode())
                 proc = subprocess.run(args, cwd=root, env=env, capture_output=True)
                 self.assertEqual(proc.returncode, code, proc.stderr)
@@ -758,6 +760,20 @@ class CoverageTest(unittest.TestCase):
                 manifest = {'schema_version': 1, 'inputs': [], 'commands': {check: ['python', f'{check}.py']}}
                 (folder / 'manifest.json').write_bytes(json.dumps(manifest).encode())
             complete(0, batch(groups[::-1]))
+            complete(2, batch(groups), expected_batch=None)
+            complete(2, batch(groups), expected_batch='whole-2')
+            complete(2, batch(groups), expected_batch=' ')
+            # Independently trusted worker IDs can differ, but each result must carry the same dispatch ID.
+            identities = dict(balance=identity, refund=dict(identity, id='worker-2'))
+            for batch_id, code in (('whole-1', 0), ('whole-2', 2), (None, 2), ('', 2)):
+                receipt = batch(groups)
+                worker = dict(item['run'], id='worker-2')
+                if batch_id is None:
+                    del worker['batch_id']
+                else:
+                    worker['batch_id'] = batch_id
+                receipt['properties']['refund'] = dict(item, run=worker)
+                complete(code, receipt, identities=identities)
             for mode in (None, 'changed', 'subsystem'):
                 complete(2, batch(groups, mode=mode))
             for wrong in ([], groups[:1], groups + ['extra'], ['properties', 'properties/typo'], groups * 2):
