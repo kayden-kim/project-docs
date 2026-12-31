@@ -1,0 +1,113 @@
+"""One snapshot of the Git work tree: names are listed eagerly, contents are hashed on first access."""
+
+from bisect import bisect_left
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+from time import perf_counter_ns
+
+
+def _hash(path):
+    digest, size = hashlib.sha256(), 0
+    # Not hashlib.file_digest: it zero-fills a 256 KiB buffer per call, and most inputs are small.
+    with open(path, 'rb', buffering=0) as stream:
+        while chunk := stream.read(1 << 16):
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
+
+
+def file_hash(path):
+    return _hash(path)[0]
+
+
+class Workspace:
+    """Hashes are cached per instance only, so take a new instance to observe later changes.
+
+    A hash reflects the content at first access: read every needed one before running commands.
+    """
+
+    def __init__(self):
+        start = perf_counter_ns()
+        self._root = Path.cwd().resolve()
+        listing = subprocess.run(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+                                 stdout=subprocess.PIPE)
+        if listing.returncode:
+            raise ValueError('Git 작업 트리의 입력 목록을 확인하지 못했습니다')
+        links = {}  # name -> is a symlink
+        checked_dirs = {''}
+        for raw in listing.stdout.split(b'\0'):
+            if not raw:
+                continue
+            name = raw.decode('utf-8')
+            # Unmerged index entries repeat a name.
+            if name in links or name == '.work' or name.startswith('.work/'):
+                continue
+            path = os.path.join(self._root, name)
+            try:
+                mode = os.lstat(path).st_mode
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError as error:
+                if getattr(error, 'winerror', None) == 123:  # A name Windows cannot check out.
+                    continue
+                raise
+            # lstat follows links and Windows junctions in all but the final component.
+            parent = name.rpartition('/')[0]
+            if parent not in checked_dirs:
+                if not (self._root / parent).resolve(strict=True).is_relative_to(self._root):
+                    raise ValueError(f'검증 입력 범위를 확인할 수 없습니다: {name}')
+                checked_dirs.add(parent)
+            link = stat.S_ISLNK(mode)
+            if link:
+                target = Path(path)
+                if not target.exists():
+                    continue
+                if not target.resolve(strict=True).is_relative_to(self._root):
+                    raise ValueError(f'검증 입력 범위를 확인할 수 없습니다: {name}')
+            elif not stat.S_ISREG(mode):
+                raise ValueError(f'검증 입력 범위를 확인할 수 없습니다: {name}')
+            links[name] = link
+        self._links = links
+        self._sorted = sorted(links)
+        self._hashes = {}
+        self.names = links.keys()
+        self.bytes_hashed = 0
+        self.elapsed_ns = perf_counter_ns() - start
+
+    def __getitem__(self, name):
+        value = self._hashes.get(name)
+        if value is None:
+            start = perf_counter_ns()
+            link = self._links[name]
+            path = os.path.join(self._root, name)
+            if link:
+                value = hashlib.sha256(json.dumps(os.readlink(path)).encode()).hexdigest()
+            else:
+                value, size = _hash(path)
+                self.bytes_hashed += size
+            self._hashes[name] = value
+            self.elapsed_ns += perf_counter_ns() - start
+        return value
+
+    def executable_hash(self, path):
+        # Tools must be compared by their bytes, not the name of a symlink.
+        if path.is_relative_to(self._root):
+            name = path.relative_to(self._root).as_posix()
+            if self._links.get(name) is False:
+                return self[name]
+        return file_hash(path)
+
+    @property
+    def hashed(self):
+        return len(self._hashes)
+
+    def under(self, path):
+        """Names below the directory, sorted."""
+        prefix = path.rstrip('/') + '/'
+        start = bisect_left(self._sorted, prefix)
+        # '0' follows '/', so this bounds exactly the names that start with the prefix.
+        return self._sorted[start:bisect_left(self._sorted, prefix[:-1] + '0', start)]

@@ -1,0 +1,16 @@
+{
+  "revision": "orders-v2",
+  "mutations": {
+    "retry-without-history": {
+      "baseline_run": "orders-model-42",
+      "status": "failed",
+      "failure": "RefundOnce",
+      "evidence": "ci/42/mutations/retry-without-history.log"
+    },
+    "remove-refund-check": {
+      "baseline_run": "orders-tests-42",
+      "status": "passed",
+      "evidence": "ci/42/mutations/remove-refund-check.log"
+    }
+  }
+}

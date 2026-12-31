@@ -1,0 +1,48 @@
+{
+  "revision": "orders-v2",
+  "protection": {
+    "rules": ["refund-once"],
+    "scenarios": ["orders.md:SCN-1", "orders.md:SCN-2"]
+  },
+  "mutations": {
+    "retry-without-history": {
+      "axis": "design",
+      "target": "refund-once/lost-reply",
+      "check": "cancel/retry/RefundOnce",
+      "description": "재시도 전이에 이미 환불한 주문을 다시 허용한다.",
+      "expected": "RefundOnce"
+    },
+    "remove-refund-check": {
+      "axis": "properties",
+      "target": "refund-once",
+      "check": "orders/refund-once",
+      "description": "격리한 구현 사본에서 중복 환불 확인을 제거한다.",
+      "expected": "refund-count-not-one"
+    }
+  },
+  "scenario_exclusions": {
+    "orders.md:SCN-3": "취소 안내 문구는 화면 수용 테스트로 확인한다."
+  },
+  "rules": [
+    {
+      "id": "refund-once",
+      "scenarios": ["orders.md:SCN-1", "orders.md:SCN-2"],
+      "source": "orders:cancel",
+      "description": "같은 주문의 취소 요청이 겹쳐도 환불은 한 번만 한다.",
+      "coverage": "direct",
+      "checks": ["cancel/concurrent/RefundOnce", "cancel/retry/RefundOnce"],
+      "properties": {"coverage": "direct", "checks": ["orders/refund-once"]},
+      "boundaries": [
+        {
+          "id": "lost-reply",
+          "scenarios": ["orders.md:SCN-2"],
+          "description": "응답을 잃고 다시 취소한다.",
+          "coverage": "partial",
+          "checks": ["cancel/retry/RefundOnce"],
+          "properties": {"coverage": "none", "note": "응답 유실을 아직 생성하지 않는다."},
+          "note": "첫 재시도까지만 검사한다."
+        }
+      ]
+    }
+  ]
+}

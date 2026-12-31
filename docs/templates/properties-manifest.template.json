@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "inputs": ["src/orders", "config/refunds.json", "scripts/formal_python.py", "tests/properties/test_refund.py", "uv.lock"],
+  "env": ["MARKET"],
+  "tools": [],
+  "commands": {
+    "orders/refund-once": ["python", "scripts/formal_python.py", "tests/properties/test_refund.py"]
+  }
+}

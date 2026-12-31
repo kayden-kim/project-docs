@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "inputs": ["src/orders", "config/refunds.json", "scripts/formal_python.py", "uv.lock"],
+  "inputs": ["docs/specs/orders.md", "config/refunds.json", "scripts/formal_python.py", "uv.lock"],
   "env": ["MARKET"],
   "tools": [],
   "commands": {

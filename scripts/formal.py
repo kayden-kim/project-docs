@@ -5,25 +5,35 @@
 """Select verification skills by their inputs, not by the model's sync commit."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from itertools import groupby
 import hashlib
 import json
 import os
+from datetime import datetime, timezone
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from time import perf_counter_ns
+from uuid import uuid4
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError, ValidationError
 
 sys.dont_write_bytecode = True
-from formal_coverage import fields, read, text
+from formal_coverage import fields, read, text, validate_counts, validate_workload
+from formal_workspace import Workspace, file_hash
 
 
 SKILLS = Path('.agents/skills')
+PROPERTIES = Path('tests/properties')
 MANIFEST_SCHEMA = Path('docs/templates/formal-manifest.v1.schema.json')
 OUTPUT = Path('.work/reports/formal')
+INVENTORY = Path('formal-coverage.json')
 BASE_ENV = ('PATH', 'SystemRoot', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'LANG')
 
 
@@ -31,9 +41,8 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def file_hash(path):
-    with path.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+def milliseconds(ns):
+    return round(ns / 1_000_000, 3)
 
 
 def strings(values, where):
@@ -51,9 +60,7 @@ def manifest_validator():
     return Draft202012Validator(schema)
 
 
-def manifest(folder, validator):
-    path = folder / 'manifest.json'
-    data = read(path)
+def validate_manifest(data, path, validator):
     try:
         validator.validate(data)
     except ValidationError as error:
@@ -63,26 +70,52 @@ def manifest(folder, validator):
     return data
 
 
-def workspace():
-    listing = subprocess.run(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
-                             stdout=subprocess.PIPE)
-    if listing.returncode:
-        raise ValueError('Git 작업 트리의 입력 목록을 확인하지 못했습니다')
-    files = {}
-    for raw in listing.stdout.split(b'\0'):
-        if not raw:
-            continue
-        name = raw.decode('utf-8')
-        path = Path(name)
-        if path.parts[0] == '.work' or not path.exists():
-            continue
-        if path.is_symlink() and path.resolve().is_relative_to(Path.cwd()):
-            files[name] = digest(os.readlink(path))
-        elif not path.is_symlink() and path.is_file():
-            files[name] = file_hash(path)
-        else:
-            raise ValueError(f'검증 입력 범위를 확인할 수 없습니다: {name}')
-    return files
+def manifest(folder, validator, filename='manifest.json'):
+    path = folder / filename
+    return validate_manifest(read(path), path, validator)
+
+
+class SharedInputs:
+    """One immutable unclassified path map per content version, not per skill."""
+
+    def __init__(self, files, names):
+        self.files = files
+        self.shared = {name: files[name] for name in sorted(names)}
+        self.encoded = json.dumps(self.shared, ensure_ascii=False).encode()
+        self.ref = hashlib.sha256(self.encoded).hexdigest()
+        self.comparisons = {}
+        self.changed = set()
+
+    def path(self, ref):
+        return OUTPUT / 'inputs' / f'{ref}.json'
+
+    def save(self):
+        path = self.path(self.ref)
+        if self.ref in self.comparisons and self.comparisons[self.ref] == ():
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(self.encoded)
+
+    def changes(self, ref):
+        if ref not in self.comparisons:
+            try:
+                raw = self.path(ref).read_bytes()
+            except FileNotFoundError:
+                raw = None
+            if raw is None or hashlib.sha256(raw).hexdigest() != ref:
+                self.comparisons[ref] = None
+            elif ref == self.ref:
+                self.comparisons[ref] = ()
+            else:
+                # Registration by another group is not an edit. Compare content even
+                # if that group's files were otherwise unnecessary in this scope.
+                old = json.loads(raw)
+                names = old.keys() | self.shared.keys()
+                changed = tuple(sorted(name for name in names
+                                       if name not in self.files.names or old.get(name) != self.files[name]))
+                self.comparisons[ref] = changed
+                self.changed.update(changed)
+        return self.comparisons[ref]
 
 
 def environment(data):
@@ -91,63 +124,114 @@ def environment(data):
     return env
 
 
-def inputs(folder, data, files):
-    own = folder.as_posix() + '/'
-    selected = {name for name in files if name.startswith(own) and name not in (own + 'SKILL.md', own + 'coverage.json')}
-    if own + 'manifest.json' not in selected:
-        raise ValueError('실행 명세가 Git 작업 트리의 수집 범위에 없습니다')
-    for path in (MANIFEST_SCHEMA.as_posix(), *data['inputs']):
-        if path in files:
-            selected.add(path)
+def expand_inputs(paths, files):
+    for path in paths:
+        if path in files.names:
+            yield path
         else:
-            prefix = path.rstrip('/') + '/'
-            children = {name for name in files if name.startswith(prefix)}
+            children = files.under(path)
             if not children:
                 raise ValueError(f'입력 파일 또는 디렉터리 누락: {path}')
-            selected.update(children)
-    return {name: files[name] for name in sorted(selected)}
+            yield from children
 
 
-def snapshot():
+def implicit_inputs(folder, files):
+    own = folder.as_posix() + '/'
+    if folder.is_relative_to(PROPERTIES):
+        return {own + 'manifest.json'}
+    return set(files.under(own)) - {own + 'SKILL.md', own + 'coverage.json'}
+
+
+def inputs(folder, data, files):
+    if (folder / 'manifest.json').as_posix() not in files.names:
+        raise ValueError('실행 명세가 Git 작업 트리의 수집 범위에 없습니다')
+    selected = implicit_inputs(folder, files)
+    selected.update(expand_inputs((MANIFEST_SCHEMA.as_posix(), *data['inputs']), files))
+    return selected
+
+
+def property_folders():
+    folders = {path.parent for name in ('manifest.json', 'extended.json') for path in PROPERTIES.glob(f'*/{name}')}
+    if any((PROPERTIES / name).exists() for name in ('manifest.json', 'extended.json')):
+        folders.add(PROPERTIES)
+    for folder in folders:
+        if folder != PROPERTIES and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', folder.name):
+            raise ValueError(f'잘못된 서브시스템 이름: {folder.name}')
+    return sorted(folders)
+
+
+def register_commands(data, name, implementation, owners, commands):
+    for check, argv in data['commands'].items():
+        if check in owners:
+            raise ValueError(f'{owners[check]}와 검사 ID 중복: {check}')
+        owners[check] = name
+        if implementation:
+            key = tuple(argv)
+            if key in commands:
+                raise ValueError(f'동일한 속성 테스트 명령: {commands[key]}, {check}')
+            commands[key] = check
+
+
+def snapshot(scope='formal', target=None):
     validator = manifest_validator()
-    files = workspace()
+    files = Workspace()
     plans, errors, owners, tools = {}, {}, {}, {}
-    for folder in sorted(SKILLS.glob('verify-*')):
-        if not folder.is_dir():
-            continue
+    models = [f for f in sorted(SKILLS.glob('verify-*')) if f.is_dir()]
+    groups = property_folders()
+    extended = scope == 'properties-extended'
+    native = scope.startswith('properties')
+    unknown = files.names - {'README.md', INVENTORY.as_posix()}
+    commands = {}
+    for folder in [*models, *groups]:
+        implementation = folder.is_relative_to(PROPERTIES)
+        name = folder.name
+        if implementation:
+            name = (Path('properties-extended' if extended else 'properties') / folder.relative_to(PROPERTIES)).as_posix()
         try:
             data = manifest(folder, validator)
+            if implementation and extended:
+                if not (folder / 'extended.json').exists():
+                    continue
+                extra = manifest(folder, validator, 'extended.json')
+                for field in ('inputs', 'tools', 'env'):
+                    extra[field] = sorted(set(data.get(field, [])) | set(extra.get(field, [])))
+                extra['inputs'].append((folder / 'extended.json').as_posix())
+                data = extra
             selected = inputs(folder, data, files)
-            for check in data['commands']:
-                if check in owners:
-                    raise ValueError(f'{owners[check]}와 검사 ID 중복: {check}')
-                owners[check] = folder.name
+            unknown.difference_update(selected)
+            if not implementation:
+                unknown.difference_update({(folder / f).as_posix() for f in ('SKILL.md', 'coverage.json')})
+                if native:
+                    continue  # Only classify model inputs; never require model tools to run properties.
+            register_commands(data, name, implementation, owners, commands)
+            if (implementation and scope == 'formal') or (target and name != target):
+                continue
             env = environment(data)
             versions = {}
-            for name in [*(argv[0] for argv in data['commands'].values()), *data.get('tools', [])]:
-                if name not in tools:
-                    binary = shutil.which(name)
+            for tool in [*(argv[0] for argv in data['commands'].values()), *data.get('tools', [])]:
+                if tool not in tools:
+                    binary = shutil.which(tool)
                     if not binary:
-                        raise ValueError(f'실행 도구 누락: {name}')
-                    tools[name] = digest((binary, file_hash(Path(binary))))
-                versions[name] = tools[name]
-            plans[folder.name] = (data, selected, env, versions)
+                        raise ValueError(f'실행 도구 누락: {tool}')
+                    tools[tool] = digest((binary, files.executable_hash(Path(binary))))
+                versions[tool] = tools[tool]
+            plans[name] = (data, selected, env, versions)
         except (OSError, ValueError) as error:
-            errors[folder.name] = str(error)
-    if not plans and not errors:
-        raise ValueError(f'{SKILLS}/verify-* 검증 스킬이 없습니다')
-    # Anything not accounted for might be a new entry point or an undeclared dependency.
-    unknown = files.keys() - {'README.md', 'formal-coverage.json'}
-    for name, (_, selected, _, _) in plans.items():
-        prefix = (SKILLS / name).as_posix()
-        unknown.difference_update(selected, {f'{prefix}/SKILL.md', f'{prefix}/coverage.json'})
-    shared = {name: files[name] for name in sorted(unknown)}
-    runner = file_hash(Path(__file__))
+            if not native or implementation:
+                errors[name] = str(error)
+    if not plans and not errors and not target:
+        raise ValueError(f'{scope}: 실행할 검증 명세가 없습니다')
+    # Extension-only files must not invalidate base results or independent models.
+    prop_prefix = PROPERTIES.as_posix() + '/'
+    shared = SharedInputs(files, (path for path in unknown if not path.startswith(prop_prefix)))
+    runner = digest([files.executable_hash(Path(__file__).with_name(script))
+                     for script in ('formal.py', 'formal_workspace.py', 'formal_coverage.py')])
     result = {}
     for name, (data, selected, env, versions) in plans.items():
-        keys = {'files': selected, '미분류 경로': shared, '실행기': runner, '환경': digest(env), '도구': versions}
+        keys = {'files': {path: files[path] for path in sorted(selected)},
+                '미분류 경로': shared.ref, '실행기': runner, '환경': digest(env), '도구': versions}
         result[name] = (data['commands'], env, keys)
-    return result, errors
+    return result, errors, shared
 
 
 def previous(name):
@@ -160,7 +244,7 @@ def previous(name):
     return None
 
 
-def reason(plan, record):
+def reason(plan, record, shared):
     commands, _, keys = plan
     if not record:
         return '유효한 결과 없음'
@@ -170,133 +254,306 @@ def reason(plan, record):
     changed = [key for key in keys if key not in ('files', '미분류 경로') and keys[key] != old[key]]
     changed.extend(path for path in sorted(keys['files'].keys() | old['files'].keys())
                    if keys['files'].get(path) != old['files'].get(path))
-    now, before = keys['미분류 경로'], old['미분류 경로']
-    for path in sorted(now.keys() | before.keys()):
-        # Another skill may have declared the path since; only its content matters then.
-        declared = path not in now and Path(path).is_file()
-        if before.get(path) != (file_hash(Path(path)) if declared else now.get(path)):
-            changed.append(f'미분류 {path}')
+    unknown = shared.changes(old['미분류 경로'])
+    if unknown is None:
+        return '공통 입력 지문 누락 또는 손상'
+    changed.extend(f'미분류 {path}' for path in unknown)
     if changed:
         return ', '.join(changed[:5]) + (f' 외 {len(changed) - 5}개' if len(changed) > 5 else '')
     if record['results'].keys() != commands.keys():
         return '검사 결과 누락'
-    for item in record['results'].values():
-        if item['status'] != 'not_run':
-            path = Path(item['evidence'])
-            if not path.is_file() or file_hash(path) != item['hash']:
-                return '실행 근거 누락 또는 손상'
+    return ''
+
+
+def evidence_problem(item, revision):
+    run = item['run']
+    if run['revision'] != revision:
+        return '검증 규칙 목록 버전 변경'
+    if not run['observed']:
+        return '입력 관찰 불완전'
+    path = Path(item['evidence'])
+    if not path.is_file() or file_hash(path) != run['log_hash']:
+        return '실행 근거 누락 또는 손상'
     return ''
 
 
 def current_results(revision):
-    plans, errors = snapshot()
+    plans, errors, shared = snapshot('all')
     if errors:
         raise ValueError(f'검증 범위 확인 불가: {errors}')
-    results = {}
+    result = {'revision': revision, 'results': {}, 'properties': {}}
+    latest = {}
+    for scope, axis in [('formal', 'results'), ('properties', 'properties')]:
+        path = OUTPUT / f'{scope}.json'
+        if path.is_file():
+            batch = read(path)
+            fields(batch, {'revision', 'results', 'properties'}, {'selection', 'metrics'}, path)
+            if not isinstance(batch[axis], dict):
+                raise ValueError(f'{path}: 검사별 실행 기록이 필요합니다')
+            for check, item in batch[axis].items():
+                if not isinstance(item, dict) or not isinstance(item.get('run'), dict):
+                    raise ValueError(f'{path}: {check} 실행 근거 누락')
+                latest[check] = item['run']
     for name, plan in plans.items():
         record = previous(name)
-        why = reason(plan, record)
-        if why or not record['complete']:
-            print(f'미실행 {name}: {why or "입력 관찰 불완전"}', file=sys.stderr)
+        why = reason(plan, record, shared)
+        if why:
+            print(f'미실행 {name}: {why}', file=sys.stderr)
             continue
+        axis = 'results' if name.startswith('verify-') else 'properties'
         for check, item in record['results'].items():
-            results[check] = {'status': item['status'], 'evidence': item['evidence']}
-    return {'revision': revision, 'results': results}
+            if problem := evidence_problem(item, revision):
+                print(f'미실행 {check}: {problem}', file=sys.stderr)
+                continue
+            recent = latest.get(check, {})
+            item['run']['origin'] = recent.get('origin') if recent.get('id') == item['run']['id'] else 'previous'
+            result[axis][check] = item
+    return result
+
+
+def read_trace(path):
+    if not path.exists():
+        return set(), False
+    trace = read(path)
+    fields(trace, {'files', 'complete'}, set(), path)
+    return set(strings(trace['files'], path)), trace['complete'] is True
 
 
 def observed(path, selected):
-    if not path.exists():
-        return False
-    trace = read(path)
-    fields(trace, {'files', 'complete'}, set(), path)
-    extra = set(strings(trace['files'], path)) - selected.keys()
+    files, complete = read_trace(path)
+    extra = files - selected.keys()
     if extra:
         raise ValueError(f'미등록 입력: {", ".join(sorted(extra))}')
-    return trace['complete'] is True
+    return complete
 
 
-def run(name, plan):
-    commands, env, keys = plan
+def adapter_result(path, check, code):
+    item = read(path)
+    fields(item, {'check', 'status', 'collected', 'executed', 'skipped'}, {'reason', 'replay'}, check)
+    validate_counts(item, check)
+    if item.pop('check') != check or code != {'passed': 0, 'failed': 1, 'not_run': 2}[item['status']]:
+        raise ValueError(f'{check}: 검사 ID 또는 종료 코드({code})와 결과 불일치')
+    return item
+
+
+def invoke_command(argv, env, scope, check, tmp, stream):
+    # No process-wide environment changes: concurrent adapters own separate traces and scratch files.
+    root = str(tmp)
+    child = dict(env, TMPDIR=root, TMP=root, TEMP=root, FORMAL_CHECK_ID=check, FORMAL_SCOPE=scope,
+                 FORMAL_READS=str(tmp / 'reads.json'), FORMAL_RESULT=str(tmp / 'result.json'),
+                 FORMAL_WORKLOAD=str(tmp / 'workload.json'))
+    started = perf_counter_ns()
+    proc = subprocess.run(argv, env=child, stdout=stream, stderr=subprocess.STDOUT)
+    return proc.returncode, milliseconds(perf_counter_ns() - started)
+
+
+def run_check(task, *, pending, fingerprints, scope, run_id, revision):
+    name, index, check = task
+    commands, env, keys = pending[name]
     folder = OUTPUT / name
-    folder.mkdir(parents=True, exist_ok=True)
-    # Invalidate first, including on an interrupted forced rerun of the same inputs.
-    (folder / 'last.json').unlink(missing_ok=True)
-    results = {}
-    complete = True
-    with tempfile.TemporaryDirectory(dir=folder) as tmp:
-        for index, (check, argv) in enumerate(commands.items(), 1):
-            trace = Path(tmp).resolve() / f'{index}.json'
-            log = folder / f'{index}.log'
-            print(f'{name} · {check} 시작', flush=True)
+    log = folder / f'{index}.log'
+    print(f'{name} · {check} 시작', flush=True)
+    at = datetime.now(timezone.utc).isoformat()
+    try:
+        with tempfile.TemporaryDirectory(dir=folder) as directory:
+            tmp = Path(directory).resolve()
             with log.open('wb') as stream:
-                proc = subprocess.run(argv, env=dict(env, FORMAL_READS=str(trace)), stdout=stream, stderr=subprocess.STDOUT)
-            complete &= observed(trace, keys['files'])
-            if proc.returncode in (0, 1):
-                status = 'passed' if not proc.returncode else 'failed'
-                results[check] = {'status': status, 'evidence': log.as_posix(), 'hash': file_hash(log)}
-            else:
-                results[check] = {'status': 'not_run', 'evidence': f'종료 코드 {proc.returncode}: {log}'}
-            label = '실패' if proc.returncode else '통과'
-            print(f'{name} · {check} {label} ({proc.returncode}): {log}', flush=True)
+                code, elapsed = invoke_command(commands[check], env, scope, check, tmp, stream)
+            invalid = False
+            workload = tmp / 'workload.json'
+            details = None
+            try:
+                complete = observed(tmp / 'reads.json', keys['files'])
+                item = adapter_result(tmp / 'result.json', check, code)
+                if workload.is_file():
+                    details = validate_workload(read(workload), check)
+            except (OSError, ValueError) as error:
+                invalid = True
+                complete = False
+                item = dict(status='not_run', reason=f'결과 수집 오류: {error}', collected=0, executed=0, skipped=0)
+            item['evidence'] = log.as_posix()
+            item['run'] = dict(id=run_id, at=at, revision=revision, scope=scope, origin='executed', observed=complete,
+                               input_hash=fingerprints[name], log_hash=file_hash(log), duration_ms=elapsed)
+            if details is not None:
+                item['run']['workload'] = details
+    except (OSError, ValueError) as error:
+        print(f'{name} · {check} 결과 수집 오류: {error}', file=sys.stderr, flush=True)
+        return None, True
+    label = {'passed': '통과', 'failed': '실패', 'not_run': '미실행'}[item['status']]
+    print(f'{name} · {check} {label} ({code}, {elapsed} ms): {log}', flush=True)
+    if 'reason' in item:
+        print(f"{check}: {item['reason']}", flush=True)
     if not complete:
-        print(f'{name}: 입력 관찰 불완전 · 재사용 및 자동 집계 제외', flush=True)
-    return {'inputs': keys, 'results': results, 'complete': complete}
+        print(f'{check}: 입력 관찰 불완전 · 재사용 및 자동 집계 제외', flush=True)
+    return item, invalid
+
+
+def execute(pending, scope, revision, workers, serial, errors):
+    records, fingerprints = {}, {}
+    tasks = []
+    for name, (commands, _, keys) in pending.items():
+        folder = OUTPUT / name
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'last.json').unlink(missing_ok=True)
+        records[name] = {'inputs': keys, 'results': {}}
+        fingerprints[name] = digest(keys)
+        tasks.extend((name, index, check) for index, check in enumerate(commands, 1))
+
+    run = partial(run_check, pending=pending, fingerprints=fingerprints, scope=scope, run_id=uuid4().hex,
+                  revision=revision)
+
+    def collect(group, results):
+        for (name, _, check), (item, invalid) in zip(group, results, strict=True):
+            if invalid:
+                errors[name] = '결과 수집 오류'
+            if item is not None:
+                records[name]['results'][check] = item
+
+    # A serial check is a barrier. Only the coordinator mutates records, in manifest order.
+    if workers == 1:
+        collect(tasks, map(run, tasks))
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for exclusive, segment in groupby(tasks, key=lambda task: task[2] in serial):
+                group = list(segment)
+                collect(group, map(run, group) if exclusive else pool.map(run, group))
+    return records
+
+
+def inventory_revision():
+    if not INVENTORY.exists():
+        return None
+    data = read(INVENTORY)
+    if not isinstance(data, dict):
+        raise ValueError('검증 규칙 목록이 올바르지 않습니다')
+    return text(data.get('revision'), 'revision')
 
 
 def dispatch(args):
-    plans, errors = snapshot()
-    if args.skill and args.skill not in plans and args.skill not in errors:
-        raise ValueError(f'알 수 없는 검증 스킬: {args.skill}')
+    receipt = OUTPUT / f'{args.scope}.json'
+    if not args.plan:
+        receipt.unlink(missing_ok=True)
+    target = f'{args.scope}/{args.subsystem}' if args.subsystem else args.skill
+    start = perf_counter_ns()
+    plans, errors, shared = snapshot(args.scope, target)
+    if target and target not in plans and target not in errors:
+        raise ValueError(f'알 수 없는 검증 대상: {target}')
+    serial = set(args.serial)
+    if serial:
+        unknown = serial.difference(*(commands for commands, _, _ in plans.values()))
+        if unknown:
+            raise ValueError(f'선택 범위에 없는 단독 검사: {", ".join(sorted(unknown))}')
+    revision = inventory_revision()
+    axis = 'results' if args.scope == 'formal' else 'properties'
+    batch = {'revision': revision, 'results': {}, 'properties': {}}
     for name, message in errors.items():
         print(f'실행 불가 {name}: {message}', file=sys.stderr)
-    pending = {}
+    pending, reasons = {}, {}
+    excluded = 0
     for name, plan in plans.items():
-        if args.skill and name != args.skill:
-            continue
-        record = previous(name)
-        if args.skill or args.fresh:
+        if target or args.fresh:
             why = '강제 실행'
         elif errors:
             why = '실행 범위 불명 · 전체 실행'
+        elif args.scope != 'formal' and not args.changed:
+            why = '구현 속성 테스트'
         else:
-            why = reason(plan, record)
-        if not why and (not record['complete'] or any(r['status'] != 'passed' for r in record['results'].values())):
-            why = '이전 검사 실패 또는 입력 관찰 불완전'
+            record = previous(name)
+            why = reason(plan, record, shared)
+            if not why:
+                for item in record['results'].values():
+                    why = evidence_problem(item, revision)
+                    if why or item['status'] != 'passed':
+                        why = why or '이전 검사 실패 또는 미실행'
+                        break
         if why:
             print(f'실행 {name}: {why}', flush=True)
             pending[name] = plan
+            reasons[name] = why
+        elif args.changed:
+            excluded += len(plan[0])
+            print(f'제외 {name}: 입력 일치 · 이번 실행 결과에 포함하지 않음', flush=True)
         else:
             print(f'재사용 {name}: 입력 일치', flush=True)
+            for check, item in record['results'].items():
+                item['run']['origin'] = 'reused'
+                batch[axis][check] = item
+    if args.changed and not pending and not errors:
+        print('변경 없음: 실행 대상 0개 · 검사 통과가 아닙니다', flush=True)
+    planned = perf_counter_ns()
+    files = shared.files
+    collect_ms = milliseconds(files.elapsed_ns)
+    plan_ms = milliseconds(planned - start - files.elapsed_ns)
+    scheduled = sum(len(plan[0]) for plan in pending.values())
+    reused = len(batch[axis])
+    workers = min(args.jobs, scheduled)
+    print(f'입력 {collect_ms} ms ({files.hashed}/{len(files.names)}개 지문 계산), 선정 {plan_ms} ms · '
+          f'검사 예정 {scheduled}, 재사용 {reused}, 제외 {excluded}, 동시 실행 상한 {workers}', flush=True)
+    if serial:
+        print(f'단독 실행 지정: {", ".join(sorted(serial))}', flush=True)
     if args.plan:
         return 2 if errors else 0
-    records = {}
-    for index, (name, plan) in enumerate(pending.items(), 1):
-        print(f'{index}/{len(pending)} {name} 시작', flush=True)
-        try:
-            records[name] = run(name, plan)
-        except (OSError, ValueError) as error:
-            print(f'{name} 실패: {error}', file=sys.stderr)
-            errors[name] = str(error)
+    if args.scope != 'formal':
+        mode = 'subsystem' if target else 'all'
+        if args.changed:
+            mode = 'changed' if pending else 'no_changes'
+        batch['selection'] = {'mode': mode, 'groups': sorted(pending)}
+    executing = perf_counter_ns()
     if pending:
-        after, issues = snapshot()
-        if plans != after or issues.keys() - errors.keys():
+        records = execute(pending, args.scope, revision, workers, serial, errors)
+    finished = perf_counter_ns()
+    checked = finished
+    if pending:
+        after, issues, _ = snapshot(args.scope, target)
+        if plans != after or issues.keys() - errors.keys() or inventory_revision() != revision:
             raise ValueError('검증 중 입력이 바뀌었습니다. 결과를 저장하지 않습니다')
+        checked = perf_counter_ns()
+        if records:
+            shared.save()
         for name, record in records.items():
             path = OUTPUT / name / 'last.json'
             entry = {'record': record, 'digest': digest(record)}
             path.write_text(json.dumps(entry, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+            batch[axis].update(record['results'])
     if errors:
         return 2
-    return int(any(item['status'] != 'passed' for rec in records.values() for item in rec['results'].values()))
+    rate = round(100 * reused / (scheduled + reused), 2) if axis == 'results' and scheduled + reused else None
+    execute_ms = milliseconds(finished - executing) if pending else 0
+    recheck_ms = milliseconds(checked - finished)
+    batch['metrics'] = {
+        'collect_ms': collect_ms, 'plan_ms': plan_ms, 'execute_ms': execute_ms, 'recheck_ms': recheck_ms,
+        'files': len(files.names), 'hashed_files': files.hashed, 'hashed_bytes': files.bytes_hashed,
+        'executed': scheduled, 'reused': reused, 'excluded': excluded, 'reuse_percent': rate,
+        'jobs': workers, 'serial': sorted(serial),
+        'reasons': reasons, 'unclassified_changes': sorted(shared.changed),
+    }
+    receipt.write_text(json.dumps(batch, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    label = '해당 없음' if rate is None else f'{rate}%'
+    print(f'검사 실행 {execute_ms} ms, 입력 재대조 {recheck_ms} ms · 설계 재사용률 {label}', flush=True)
+    statuses = {item['status'] for item in batch[axis].values()}
+    return 2 if 'not_run' in statuses else int('failed' in statuses)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--plan', action='store_true', help='검증기를 실행하지 않고 선정 이유 표시')
+    parser.add_argument('--jobs', type=int, default=1, help='독립 검사 동시 실행 상한 (1~32, 기본 1)')
+    parser.add_argument('--serial', action='append', default=[], metavar='ID', help='앞선 검사가 끝난 뒤 단독 실행할 검사 ID')
     parser.add_argument('--fresh', action='store_true', help='통과 결과를 재사용하지 않고 실행')
     parser.add_argument('--skill', help='지정한 스킬만 강제 실행')
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--changed', action='store_true', help='영향받은 구현 서브시스템만 실행')
+    selection.add_argument('--subsystem', help='지정한 구현 서브시스템만 실행')
+    parser.add_argument('--scope', choices=('formal', 'properties', 'properties-extended'), default='formal')
+    args = parser.parse_args(argv)
+    if not 1 <= args.jobs <= 32:
+        parser.error('--jobs는 1~32 사이 정수여야 합니다')
+    if args.scope != 'formal' and (args.skill or args.fresh):
+        parser.error('속성 테스트에는 --subsystem 또는 --changed를 사용하세요')
+    if args.scope == 'formal' and (args.changed or args.subsystem):
+        parser.error('설계 검증에는 --skill 또는 --fresh를 사용하세요')
     try:
-        return dispatch(parser.parse_args(argv))
+        return dispatch(args)
     except (OSError, ValueError) as error:
         print(f'formal: {error}', file=sys.stderr)
         return 2

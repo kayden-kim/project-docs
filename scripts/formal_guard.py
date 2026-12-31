@@ -1,0 +1,146 @@
+"""Reject shrinkage of explicitly protected rules and required scenario tests between two coverage reports."""
+
+# Gaps and not_applicable share the lowest rank: reviewing a gap as not applicable is not a loss.
+RANK = {'direct': 2, 'partial': 1, 'none': 0, 'unclassified': 0, 'not_applicable': 0}
+AXES = ('설계', '구현')
+
+
+def mapping(value, where):
+    if not isinstance(value, dict):
+        raise ValueError(f'{where}: 객체가 필요합니다')
+    return value
+
+
+def ids(value, where):
+    if (not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value)
+            or len(set(value)) != len(value)):
+        raise ValueError(f'{where}: 중복 없는 ID 배열이 필요합니다')
+    return set(value)
+
+
+def load(report, where):
+    """Return (protected rules, protected scenarios, (design, properties), scenarios)."""
+    mapping(report, where)
+    protection = mapping(report.get('protection', {'rules': [], 'scenarios': []}), f'{where}.protection')
+    if protection.keys() != {'rules', 'scenarios'}:
+        raise ValueError(f'{where}.protection: rules와 scenarios 배열만 필요합니다')
+    rules = ids(protection['rules'], f'{where}.protection.rules')
+    if any('/' in name for name in rules):
+        raise ValueError(f'{where}.protection.rules: 경계조건이 아닌 규칙 ID를 지정하세요')
+    tags = ids(protection['scenarios'], f'{where}.protection.scenarios')
+    properties = mapping(report.get('properties'), f'{where}.properties')
+    axes = tuple({key: mapping(axis.get(key), f'{where} {label}.{key}') for key in ('rules', 'boundaries', 'results')}
+                 for label, axis in zip(AXES, (report, properties)))
+    return rules, tags, axes, mapping(report.get('scenarios'), f'{where}.scenarios')
+
+
+def mapped_row(axis, key, where):
+    """Return (row, linked check IDs), or None when the report has no such row."""
+    table = axis['boundaries' if '/' in key else 'rules']
+    if key not in table:
+        return None
+    row = mapping(table[key], f'{where} {key}')
+    if not isinstance(row.get('coverage'), str) or row['coverage'] not in RANK:
+        raise ValueError(f'{where} {key}: 알 수 없는 대응 수준')
+    return row, ids(row.get('checks', []), f'{where} {key}.checks')
+
+
+def linked_scenarios(design, key, where):
+    """A boundary without its own scenario list inherits the parent rule's list."""
+    parent = key.split('/')[0]
+    rule = mapping(design['rules'].get(parent, {}), f'{where} {parent}')
+    row = design['boundaries'][key] if '/' in key else rule
+    return ids(row.get('scenarios', rule.get('scenarios', [])), f'{where} {key}.scenarios')
+
+
+def scenario_entry(scenarios, tag, where):
+    if tag not in scenarios:
+        return None
+    entry = mapping(scenarios[tag], f'{where} {tag}')
+    mapping(entry.get('tests'), f'{where} {tag}.tests')
+    return entry
+
+
+def rule_regressions(rule, old, new):
+    prefix = f'{rule}/'
+    keys = [rule, *sorted({key for axis in (*old, *new) for key in axis['boundaries'] if key.startswith(prefix)})]
+    found = []
+    for key in keys:
+        kind = '경계조건' if '/' in key else '규칙'
+        for index, label in enumerate(AXES):
+            name = f'{label} {kind} {key}'
+            before = mapped_row(old[index], key, f'previous {label}')
+            after = mapped_row(new[index], key, f'current {label}')
+            if after is None:
+                found.append(f'{name}: 삭제되었거나 현재 보고서에 없습니다')
+                continue
+            row, checks = after
+            level = row['coverage']
+            if before:
+                previous_level = before[0]['coverage']
+                if RANK[level] < RANK[previous_level]:
+                    found.append(f'{name}: 대응 수준이 낮아졌습니다 ({previous_level} → {level})')
+                if lost := before[1] - checks:
+                    found.append(f'{name}: 이전에 연결한 검사가 사라졌습니다: {", ".join(sorted(lost))}')
+                if index == 0:
+                    if lost := (linked_scenarios(old[0], key, 'previous')
+                                - linked_scenarios(new[0], key, 'current')):
+                        found.append(f'{name}: 시나리오 연결이 줄었습니다: {", ".join(sorted(lost))}')
+            if level == 'not_applicable':
+                if not isinstance(row.get('note'), str) or not row['note'].strip():
+                    found.append(f'{name}: not_applicable 사유(note)가 없습니다')
+            elif level not in ('direct', 'partial') or not checks:
+                found.append(f'{name}: 연결한 검사가 없습니다 ({level})')
+            else:
+                states = {}
+                for check in checks:
+                    item = mapping(new[index]['results'].get(check, {}), check)
+                    state = item.get('status', 'not_run')
+                    if state == 'passed' and item.get('run', {}).get('origin') == 'previous':
+                        state = 'previous'
+                    states[check] = state
+                if failed := [f'{check}={state}' for check, state in sorted(states.items()) if state != 'passed']:
+                    found.append(f'{name}: 연결한 검사가 통과하지 않았습니다: {", ".join(failed)}')
+    return found
+
+
+def scenario_regressions(tag, old, new):
+    before = scenario_entry(old, tag, 'previous')
+    after = scenario_entry(new, tag, 'current')
+    name = f'시나리오 {tag}'
+    old_tests = before['tests'] if before else {}
+    tests = after['tests'] if after else {}
+    found = [] if after else [f'{name}: 삭제되었거나 현재 보고서에 없습니다']
+    if lost := old_tests.keys() - tests.keys():
+        found.append(f'{name}: 이전에 연결한 테스트가 사라졌습니다: {", ".join(sorted(lost))}')
+    if after:
+        failed = [f'{test}={state}' for test, state in sorted(tests.items()) if state != 'passed']
+        status = after.get('test_status', 'not_reported')
+        if not tests or failed or status != 'passed':
+            details = failed if tests else ['연결한 테스트 없음']
+            found.append(f'{name}: 필수 테스트가 통과하지 않았습니다 ({", ".join([f"test_status={status}", *details])})')
+    return found
+
+
+def regressions(previous, current):
+    """List protected coverage losses from two `formal_coverage.report` outputs carrying `protection`.
+
+    IDs protected by either report are checked, so removing protection cannot hide a loss.
+    Raises ValueError when a report is malformed or the baseline protects nothing or unknown IDs.
+    """
+    old_rules, old_tags, old_axes, old_scenarios = load(previous, 'previous')
+    new_rules, new_tags, new_axes, new_scenarios = load(current, 'current')
+    if not (old_rules or old_tags):
+        raise ValueError('previous: 비어 있지 않은 보호 범위(protection)가 필요합니다')
+    unknown = sorted(name for name in old_rules if any(name not in axis['rules'] for axis in old_axes))
+    unknown += sorted(old_tags - old_scenarios.keys())
+    if unknown:
+        raise ValueError(f'previous.protection: 보고서에 없는 보호 ID: {", ".join(unknown)}')
+
+    found = [f'규칙 {name}: 보호 목록(protection.rules)에서 제거되었습니다' for name in sorted(old_rules - new_rules)]
+    found += [f'시나리오 {tag}: 보호 목록(protection.scenarios)에서 제거되었습니다' for tag in sorted(old_tags - new_tags)]
+    for name in sorted(old_rules | new_rules):
+        found += rule_regressions(name, old_axes, new_axes)
+    for tag in sorted(old_tags | new_tags):
+        found += scenario_regressions(tag, old_scenarios, new_scenarios)
+    return found
