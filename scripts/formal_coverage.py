@@ -146,22 +146,25 @@ def verify_evidence_files(result, mutations, output):
     normal = [item['evidence'] for axis in (result, result['properties']) for item in axis['results'].values()]
     records = mutations['mutations'] if mutations is not None else {}
     # A not_run record carries a reason instead of a log, and stays unmet without any file access.
-    observed = {key: record for key, record in records.items() if record['status'] != 'not_run'}
+    observed = [(key, row) for key, record in records.items() for row in (record, record.get('unit'))
+                if row and row['status'] != 'not_run']
     normal.extend(test['evidence'] for test in (result['test_results'] or {}).values() if test['status'] != 'not_run')
     if (target := file_identity(output)) is not None:
-        mutant = [record['evidence'] for record in observed.values()]
+        mutant = [record['evidence'] for _, record in observed]
         if any(file_identity(path) == target for path in (*normal, *mutant)):
             raise ValueError('실행 근거 파일을 보고서로 덮어쓸 수 없습니다')
-    protected = observed.keys() & set(result['protection']['mutations'])
-    if not protected:
+    checked = set(result['protection']['mutations'])
+    checked.update(key for key, item in result.get('mutations', {}).get('items', {}).items() if 'unit_check' in item)
+    if not checked or not observed:
         return
 
     import hashlib  # Not formal_workspace: report-only copies do not carry the runner.
     root = Path.cwd().resolve()
-    others = normal + [record['evidence'] for key, record in observed.items() if key not in protected]
+    others = normal + [record['evidence'] for key, record in observed if key not in checked]
     taken = {file_identity(path) for path in others}
-    for key in sorted(protected):
-        record = observed[key]
+    for key, record in observed:
+        if key not in checked:
+            continue
         if 'log_hash' not in record:
             raise ValueError(f'{key}: 필수 결함의 실행 기록에는 log_hash가 필요합니다')
         path = Path(record['evidence'])
@@ -568,6 +571,18 @@ def main(argv=None):
             percentage = '해당 없음' if rate is None else f'{rate:.2f}%'
             print(f"{label} 결함 주입 {stats['total']}개: 검출 {stats['detected']} ({percentage}), "
                   f"미검출 {stats['survived']}, 판정 불가 {stats['inconclusive']}, 미실행 {stats['not_run']}")
+        if costs := result['mutations'].get('comparison'):
+            if costs['incomplete']:
+                print(f"검출 비용 비교 불가: {', '.join(costs['incomplete'])}")
+            else:
+                print(f"같은 결함 {costs['total']}개 · 공통 예산 {costs['budget_ns'] / 1e6:g} ms "
+                      f"· 단위만 {len(costs['unit_only'])}개 · 속성만 {len(costs['generated_only'])}개")
+                for name, label in [('unit', '단위'), ('generated', '속성')]:
+                    row = costs[name]
+                    per = row['ns_per_detection']
+                    cost = f'{per / 1e6:g} ms' if per is not None else '산출 불가'
+                    print(f"  {label}: 총 {row['duration_ns'] / 1e6:g} ms, 검출 {row['detected']}개, "
+                          f"건당 {cost}, 공통 예산 내 검출 {row['within_budget']}개")
     for skip in result.get('exploration_skipped', []):
         period = '이전' if skip['missing'] == 'previous' else '현재'
         print(f"탐색 비교 제외: {skip['check']} {skip['metric']} ({period} 보고서 미측정)")

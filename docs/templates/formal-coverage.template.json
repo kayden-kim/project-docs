@@ -7,6 +7,7 @@
       "required_states": {"reply-lost": 1},
       "required_predicates": ["RefundOnce"]
     },
+    "orders/refund-unit": {"kind": "test", "test_ids": ["Refund.test_repeated_order"]},
     "orders/refund-once": {
       "kind": "generated",
       "test_ids": ["Refund.test_once"],
@@ -33,6 +34,7 @@
       "axis": "properties",
       "target": "refund-once",
       "check": "orders/refund-once",
+      "unit_check": "orders/refund-unit",
       "description": "격리한 구현 사본에서 중복 환불 확인을 제거한다.",
       "expected": "refund-count-not-one"
     }
@@ -48,7 +50,7 @@
       "description": "같은 주문의 취소 요청이 겹쳐도 환불은 한 번만 한다.",
       "coverage": "direct",
       "checks": ["cancel/concurrent/RefundOnce", "cancel/retry/RefundOnce"],
-      "properties": {"coverage": "direct", "checks": ["orders/refund-once"]},
+      "properties": {"coverage": "direct", "checks": ["orders/refund-once", "orders/refund-unit"]},
       "boundaries": [
         {
           "id": "lost-reply",

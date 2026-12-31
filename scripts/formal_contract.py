@@ -3,12 +3,14 @@
 import hashlib
 import json
 import math
+from collections import Counter
 from datetime import datetime
 
 
 LEVELS = ('direct', 'partial', 'none', 'unclassified')
 STATUSES = ('passed', 'failed', 'not_run')
 MINIMUM_FIELDS = {'cases', 'depth_limit', 'sequence_limit', 'concurrency'}
+CASE_TIMES = {'setup_ns', 'judge_ns'}
 REQUIRED_STAT = {'generated': 'cases', 'model': 'states', 'proof': 'proofs'}
 HIT_FIELDS = {'generated': ('required_classes', 'class_hits'), 'model': ('required_states', 'state_hits')}
 
@@ -268,8 +270,9 @@ def pass_problem(item, workload, contract):
 
 
 def validate_workload(data, key):
-    fields(data, set(), MINIMUM_FIELDS | {'states', 'proofs', 'depth', 'bounds', 'class_hits', 'state_hits',
-                                          'rejected', 'max_sequence', 'test_cases', 'checked_predicates'}, f'{key}.workload')
+    fields(data, set(), MINIMUM_FIELDS | CASE_TIMES | {
+        'states', 'proofs', 'depth', 'bounds', 'class_hits', 'state_hits',
+        'rejected', 'max_sequence', 'test_cases', 'checked_predicates'}, f'{key}.workload')
     if not data:
         raise ValueError(f'{key}: 빈 탐색 통계입니다')
     for name, value in data.items():
@@ -293,11 +296,37 @@ def validate_workload(data, key):
             text(value, f'{key}.bounds')
         elif type(value) is not int or value < 0:
             raise ValueError(f'{key}.{name}: 음수가 아닌 정수가 필요합니다')
+    if not CASE_TIMES.isdisjoint(data):
+        if not CASE_TIMES.issubset(data) or 'cases' not in data:
+            raise ValueError(f'{key}: 시간 측정에는 cases, setup_ns, judge_ns가 모두 필요합니다')
+        if data['cases'] == 0 and data['judge_ns']:
+            raise ValueError(f'{key}: 판정 0건이면 judge_ns도 0이어야 합니다')
     if ('rejected' in data or 'max_sequence' in data) and 'cases' not in data:
         raise ValueError(f'{key}: 거절 수와 최대 시퀀스 길이에는 판정한 cases가 필요합니다')
     if 'max_sequence' in data and 'sequence_limit' in data and data['max_sequence'] > data['sequence_limit']:
         raise ValueError(f'{key}: max_sequence가 sequence_limit보다 큽니다')
     return data
+
+
+def add_generated_workload(total, stats, source):
+    """Combine disjoint batches of the same generated check, never their configured budgets."""
+    validate_workload(stats, source)
+    fields(stats, {'cases'}, CASE_TIMES | {'class_hits', 'test_cases', 'rejected', 'max_sequence',
+                                           'sequence_limit', 'concurrency'}, source)
+    if total and (stats.keys() != total.keys() or any(stats.get(k) != total.get(k)
+                                                     for k in ('sequence_limit', 'concurrency'))):
+        raise ValueError(f'{source}: 작업자별 통계 항목 또는 적용 한도가 다릅니다')
+    for key, value in stats.items():
+        if key in ('class_hits', 'test_cases'):
+            if key not in total:
+                total[key] = Counter()
+            total[key].update(value)
+        elif key in ('cases', 'rejected') or key in CASE_TIMES:
+            total[key] = total.get(key, 0) + value
+        elif key == 'max_sequence':
+            total[key] = max(total.get(key, 0), value)
+        else:
+            total[key] = value
 
 
 def validate_evidence(result, key, revision, axis, contract):

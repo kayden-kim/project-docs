@@ -122,6 +122,8 @@ class SeriesTest(unittest.TestCase):
         self.assertEqual(self.counts(result, 'commands'), [(2, 0, 0), (0, 0, 2), (1, 0, 1), (2, 0, 0)])
         self.assertEqual([row['mode'] for row in result['runs'].values()],
                          ['all', 'no_changes', 'changed', 'changed'])
+        self.assertEqual(result['runs']['unchanged']['checks'], {})
+        self.assertEqual(set(result['runs']['private']['checks']), {'impl-orders'})
         self.assertTrue(all(row['vs_full'] for name, row in result['runs'].items() if name != 'full'))
         # A repeated no-change receipt is legible, but it cannot stand for a changed input.
         repeated = formal_bench.compare_series([paths[0], paths[1], paths[1], paths[3]])['runs']['private']
@@ -132,6 +134,35 @@ class SeriesTest(unittest.TestCase):
         targeted = self.run_and_save('targeted', '--scope', 'properties', '--subsystem', 'orders')
         self.rejects(paths, 2, targeted, '대상을 지정')
         self.rejects(paths, 2, self.run_and_save('design'), '검사 범위')
+
+    def test_case_costs_do_not_infer_rejections_or_setup_from_elapsed_time(self):
+        paths = self.series(['--scope', 'properties'], ['--scope', 'properties', '--changed'])
+        full = formal.read(paths[0])
+        orders = full['properties']['impl-orders']['run']
+        orders['workload'] = {'cases': 6, 'rejected': 2, 'setup_ns': 4500, 'judge_ns': 2_000_000}
+        full['properties']['impl-refunds']['run']['workload'] = {'cases': 3}
+        paths[0].write_text(json.dumps(full))
+        shared = formal.read(paths[3])
+        for key, rejected in (('impl-orders', 7), ('impl-refunds', 0)):
+            item = shared['properties'][key]
+            item.update(status='not_run', reason='no valid cases')
+            item['run']['workload'] = {'cases': 0, 'rejected': rejected}
+        paths[3].write_text(json.dumps(shared))
+
+        rows = formal_bench.compare_series(paths)['runs']
+        current, legacy = (rows['full']['checks'][key] for key in ('impl-orders', 'impl-refunds'))
+        self.assertEqual((current['duration_ms'], current['setup_ms'], current['judge_ms']),
+                         (orders['duration_ms'], 0.0045, 2))
+        self.assertEqual((current['cases'], current['rejected'], current['rejection_percent']), (6, 2, 25))
+        self.assertTrue(all(legacy[key] is None for key in ('setup_ms', 'judge_ms', 'rejected', 'rejection_percent')))
+        self.assertEqual(rows['shared']['checks']['impl-orders']['rejection_percent'], 100)
+        self.assertIsNone(rows['shared']['checks']['impl-refunds']['rejection_percent'])
+        self.assertIsNone(rows['shared']['vs_full'])
+
+        orders['workload']['judge_ns'] = -1
+        paths[0].write_text(json.dumps(full))
+        with self.assertRaisesRegex(ValueError, 'judge_ns'):
+            formal_bench.load_report(paths[0])
 
     def test_incomparable_receipts_are_rejected(self):
         paths = self.series(['--fresh'], [])

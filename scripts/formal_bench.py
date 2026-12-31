@@ -18,6 +18,7 @@ from time import perf_counter_ns
 
 sys.dont_write_bytecode = True
 import formal
+from formal_contract import STATUSES, validate_workload
 
 
 SERIES = ('full', 'unchanged', 'private', 'shared')
@@ -41,8 +42,7 @@ def scan(step, sample):
         # Pick the middle of each equal-sized interval, not just the first directory.
         paths = [paths[(2 * n + 1) * count // (2 * sample)] for n in range(sample)]
     print(f'{step}/2 전체 {count}개 중 {len(paths)}개 지문 계산 시작', file=sys.stderr, flush=True)
-    for path in paths:
-        tree[path]
+    tree.prefetch(paths)
     done = perf_counter_ns()
     print(f'{step}/2 지문 계산 완료', file=sys.stderr, flush=True)
     return tree, paths, {'list_ms': formal.milliseconds(listed - start), 'hash_ms': formal.milliseconds(done - listed),
@@ -73,6 +73,10 @@ def load_report(path):
         run = item.get('run') if isinstance(item, dict) else None
         if not isinstance(run, dict) or run.get('origin') not in ('executed', 'reused'):
             raise ValueError(f'{path}: {check} 실행 근거 누락')
+        if item.get('status') not in STATUSES:
+            raise ValueError(f'{path}: {check} 검사 상태 누락 또는 오류')
+        if scope == 'properties' and 'workload' in run:
+            validate_workload(run['workload'], check)
         if run['origin'] == 'reused' and scope != 'formal':
             raise ValueError(f'{path}: 구현 검사 통과는 재사용할 수 없습니다')
         if run.get('scope') != scope:
@@ -88,6 +92,13 @@ def load_report(path):
             or any(metrics[key] != count for key, count in origins.items())):
         raise ValueError(f'{path}: 검사별 기록과 배치 집계 불일치')
     return scope, batch, items
+
+
+def check_costs(items, unmatched=()):
+    """One row per executed implementation check, not per input path or unittest method."""
+    return {check: {'status': item['status'], 'duration_ms': item['run']['duration_ms'],
+                    **formal.case_cost(item['run'].get('workload', {}))}
+            for check, item in items.items() if check not in unmatched}
 
 
 def costs(tree, groups, report):
@@ -138,6 +149,8 @@ def costs(tree, groups, report):
              'measured_ms': round(sum(executed.values()), 3) if executed else None,
              'matched': {'checks': matched, 'ms': round(matched_ms, 3) if matched else None},
              'unmatched': dict(sorted(unmatched.items()))}
+    if scope == 'properties':
+        total['checks'] = check_costs(items, unmatched)
     return total, summaries
 
 
@@ -231,10 +244,8 @@ def series_run(label, path):
             raise ValueError(f'{path}: FULL은 재사용·제외 없이 전체를 실행한 보고서여야 합니다')
     elif '강제 실행' in reasons.values() or mode == 'all':
         raise ValueError(f'{path}: {label.upper()}는 --fresh 없는 설계 검사 또는 --changed 구현 검사여야 합니다')
-    status = {'passed': 0, 'failed': 0, 'not_run': 0}
-    for check, item in items.items():
-        if item.get('status') not in status:
-            raise ValueError(f'{path}: {check} 검사 상태 누락 또는 오류')
+    status = dict.fromkeys(STATUSES, 0)
+    for item in items.values():
         status[item['status']] += 1
     elapsed, files = recorded(metrics, 'elapsed_ms', path), metrics.get('files')
     if not elapsed or type(files) is not int or files < 1:
@@ -327,6 +338,8 @@ def compare_series(paths):
                'omitted_changes': sum(count for _, count in parsed.values()),
                'unclassified_changes': unclassified, 'unexpected_reselection': unexpected,
                'flags': blocked}
+        if scope == 'properties':
+            row['checks'] = check_costs(items)
         if label != 'full':
             full = base['elapsed_ms']
             row['vs_full'] = None if blocked else {

@@ -69,6 +69,84 @@ def runs(**records):
     return {'revision': 'v2', 'mutations': records}
 
 
+class DetectionCostTest(unittest.TestCase):
+    def setUp(self):
+        self.base = make_report()
+        self.base['check_policy'] = {'prop': {'kind': 'generated'}, 'unit': {'kind': 'test', 'timeout_seconds': 1}}
+        self.base['properties']['rules']['refund']['checks'] = ['prop', 'unit']
+        self.base['properties']['results']['unit'] = normal('unit', scope='properties')
+        self.base['properties']['results']['unit']['run']['duration_ms'] = 10
+        self.spec = dict(mutant('properties', 'refund', 'prop'), unit_check='unit')
+
+    def pair(self, key, unit='failed', generated='failed'):
+        fingerprint = hashlib.sha256(key.encode()).hexdigest()
+
+        def attempt(check, status, duration):
+            row = record(status, check, f'{key}-{check}')
+            return dict(row, duration_ns=duration, log_hash='a' * 64, mutant_hash=fingerprint)
+
+        return dict(attempt('prop', generated, 8), unit=attempt('unit', unit, 4))
+
+    def compare(self, **rows):
+        return summarize(dict.fromkeys(rows, self.spec), runs(**rows), self.base)['comparison']
+
+    def test_equal_budget_includes_misses_and_counts_only_completed_commands_in_id_order(self):
+        costs = self.compare(d=self.pair('d'), c=self.pair('c', generated='passed'),
+                             b=self.pair('b', unit='passed'), a=self.pair('a', 'passed', 'passed'))
+        self.assertEqual((costs['neither'], costs['generated_only'], costs['unit_only'], costs['both']),
+                         (['a'], ['b'], ['c'], ['d']))
+        self.assertEqual(costs['budget_ns'], 16)
+        self.assertEqual(costs['unit'], {'duration_ns': 16, 'detected': 2, 'ns_per_detection': 8, 'within_budget': 2})
+        self.assertEqual(costs['generated'], {'duration_ns': 32, 'detected': 2, 'ns_per_detection': 16,
+                                             'within_budget': 1})
+
+    def test_partial_pairs_or_unrelated_errors_cannot_improve_the_comparison(self):
+        row = self.pair('bad')
+        for unit in (None, record('not_run', 'unit'), dict(row['unit'], failure='different')):
+            item = dict(row)
+            if unit is None:
+                del item['unit']
+            else:
+                item['unit'] = unit
+            costs = self.compare(good=self.pair('good'), bad=item)
+            self.assertEqual(costs['incomplete'], ['bad'])
+            self.assertIsNone(costs['budget_ns'])
+            self.assertIsNone(costs['unit'])
+            self.assertIsNone(costs['generated'])
+        self.base['properties']['results']['unit']['status'] = 'failed'
+        self.assertEqual(self.compare(bad=row)['incomplete'], ['bad'])
+
+    def test_unit_detection_cannot_satisfy_a_protected_generated_check(self):
+        data = copy.deepcopy(DATA)
+        data['check_policy'].update(self.base['check_policy'])
+        data['rules'][0]['properties']['checks'].append('unit')
+        data.update(mutations={'m': self.spec}, protection={'rules': [], 'scenarios': [], 'mutations': ['m']})
+        checks = self.base['properties']['results']
+        checks['prop']['run']['workload'] = {'cases': 1}
+        output = report(data, {'revision': 'v2', 'results': {}, 'properties': checks}, adopted={SCENARIO: {}},
+                        mutations=runs(m=self.pair('m', generated='passed')))
+        self.assertEqual(output['mutations']['unmet'], ['m'])
+
+    def test_reject_noncomparable_inputs_and_invalid_measurements(self):
+        row = self.pair('a')
+        for spec in (dict(self.spec, target='refund/timeout'), dict(self.spec, unit_check='prop'),
+                     dict(self.spec, check='unit'), dict(mutant(), unit_check='race')):
+            with self.subTest(spec=spec), self.assertRaises(ValueError):
+                summarize({'a': spec}, None, self.base)
+        for change in ({'mutant_hash': 'b' * 64}, {'baseline_run': 'run-prop'}, {'evidence': row['evidence']},
+                       {'duration_ns': 0}, {'duration_ns': -1}, {'duration_ns': 0.5}, {'duration_ns': True},
+                       {'duration_ns': 1_000_000_001}, {'log_hash': 'bad'}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.compare(a=dict(row, unit={**row['unit'], **change}))
+        for field in ('log_hash', 'duration_ns', 'mutant_hash'):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.compare(a={k: v for k, v in row.items() if k != field})
+        other = self.pair('b')
+        other['mutant_hash'] = other['unit']['mutant_hash'] = row['mutant_hash']
+        with self.assertRaisesRegex(ValueError, '중복'):
+            self.compare(a=row, b=other)
+
+
 class MutationTest(unittest.TestCase):
     def judge(self, row, base=None):
         output = summarize({'m': mutant()}, None if row is None else runs(m=row), base or make_report())
@@ -86,7 +164,10 @@ class MutationTest(unittest.TestCase):
             for check in row['checks']:
                 item = normal(check, scope=scope)
                 item['run'].update(id=run_id, revision=catalog['revision'])
-                if scope == 'properties':
+                if check == 'orders/refund-unit':
+                    item['run']['id'] = 'orders-unit-42'
+                    item['test_ids'] = ['Refund.test_repeated_order']
+                elif scope == 'properties':
                     item['run']['workload'] = {'cases': 120, 'class_hits': {'duplicate-request': 10}}
                     item['test_ids'] = ['Refund.test_once']
                 else:
@@ -96,6 +177,10 @@ class MutationTest(unittest.TestCase):
         output = report(catalog, results, adopted=tags, mutations=runs)
         self.assertEqual(output['mutations']['summary']['design']['detected'], 1)
         self.assertEqual(output['mutations']['summary']['properties']['survived'], 1)
+        comparison = output['mutations']['comparison']
+        self.assertEqual(comparison['unit_only'], ['remove-refund-check'])
+        self.assertIsNone(comparison['generated']['ns_per_detection'])
+        self.assertEqual(comparison['unit']['within_budget'], 1)
         self.assertEqual(output['mutations']['unmet'], [])
         for axis in (output, output['properties']):
             self.assertEqual(axis['rules'][rule['id']]['status'], 'passed')

@@ -1,6 +1,7 @@
 """One snapshot of the Git work tree: names are listed eagerly, contents are hashed on first access."""
 
 from bisect import bisect_left
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -110,20 +111,48 @@ class Workspace:
         checked[path] = plain
         return True
 
+    def _fingerprint(self, name):
+        link = self._links[name]
+        path = os.path.join(self._root, name)
+        if link:
+            return hashlib.sha256(json.dumps([os.readlink(path), link]).encode()).hexdigest(), 0
+        return _hash(path)
+
     def __getitem__(self, name):
         value = self._hashes.get(name)
         if value is None:
             start = perf_counter_ns()
-            link = self._links[name]
-            path = os.path.join(self._root, name)
-            if link:
-                value = hashlib.sha256(json.dumps([os.readlink(path), link]).encode()).hexdigest()
-            else:
-                value, size = _hash(path)
-                self.bytes_hashed += size
+            value, size = self._fingerprint(name)
+            self.bytes_hashed += size
             self._hashes[name] = value
             self.elapsed_ns += perf_counter_ns() - start
         return value
+
+    def prefetch(self, names):
+        """Read just the requested content once. Measure wall time, not summed worker time."""
+        start = perf_counter_ns()
+        pending = list(dict.fromkeys(name for name in names if name not in self._hashes))
+        if len(pending) < 32:
+            for name in pending:
+                self[name]
+            return
+
+        # One job per lane, not one future per file. Workers never mutate the snapshot.
+        workers = 4
+
+        def read_lane(first):
+            hashes, total = {}, 0
+            for index in range(first, len(pending), workers):
+                name = pending[index]
+                hashes[name], size = self._fingerprint(name)
+                total += size
+            return hashes, total
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for hashes, size in pool.map(read_lane, range(workers)):
+                self._hashes.update(hashes)
+                self.bytes_hashed += size
+        self.elapsed_ns += perf_counter_ns() - start
 
     def require_link_targets(self, selected):
         # The link identifies the path; the target's own input entry fingerprints its contents.

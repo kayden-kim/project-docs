@@ -131,6 +131,18 @@ class Cases(unittest.TestCase):
                                              'limit.py', expected=2))
         self.assertFalse(Path(EXTRA).exists())
 
+    def test_suite_requires_every_file_even_without_observation(self):
+        Path('tests').mkdir()
+        files = ('tests/a.py', 'tests/b.py')
+        Path(files[0]).write_text('import unittest')
+        args = ('--add', 'paired', sys.executable, PYTHON, '--no-reuse', '--suite', *files, '--', '--extended')
+        self.assertIn(files[1], self.generate(BASE, *args, expected=2))
+        self.assertFalse(Path(BASE).exists())
+        Path(files[1]).write_text('import unittest')
+        self.assertIn('--suite', self.generate(MODEL, *args, expected=2))
+        self.generate(BASE, *args)
+        self.assertEqual(set(formal.read(Path(BASE))['inputs']), {PYTHON, *files})
+
     def test_no_reuse_keeps_entry_and_arguments_but_cannot_claim_complete_observation(self):
         args = ('--add', 'limit', sys.executable, PYTHON, '--no-reuse')
         self.generate(BASE, *args, expected=2)
@@ -218,6 +230,8 @@ class Cases(unittest.TestCase):
         base = analyze(report)
         total = round(ms['order'] + ms['refund'], 3)
         self.assertEqual((base['cost']['measured_ms'], base['cost']['matched']), (total, {'checks': 2, 'ms': total}))
+        self.assertEqual({key: row['duration_ms'] for key, row in base['cost']['checks'].items()}, ms)
+        self.assertIsNone(base['cost']['checks']['order']['cases'])  # A fixed test is not a generated case.
         # The model also reads rule.py and order.txt, but an implementation batch never measured it.
         self.assertEqual(base['owners']['rule.py']['cost'], cost(measured=2, ms=total, absent=1))
         self.assertEqual(base['owners']['order.txt']['cost'], cost(measured=1, ms=ms['order'], absent=1))
@@ -236,11 +250,13 @@ class Cases(unittest.TestCase):
         # The older report still describes order, but refund has run again since.
         base = analyze(first)
         self.assertEqual(set(base['cost']['unmatched']), {'refund'})
+        self.assertEqual(set(base['cost']['checks']), {'order'})
         self.assertEqual(base['cost']['matched'], {'checks': 1, 'ms': ms['order']})
         self.assertEqual(base['owners']['refund.txt']['cost'], cost(unmatched=1))
         Path('order.txt').write_text('2')
         base = analyze(first)
         self.assertEqual(set(base['cost']['unmatched']), {'order', 'refund'})
+        self.assertEqual(base['cost']['checks'], {})
         self.assertEqual((base['cost']['measured_ms'], base['cost']['matched']), (total, {'checks': 0, 'ms': None}))
 
         self.invoke(formal.main)

@@ -11,7 +11,19 @@
     "remove-refund-check": {
       "baseline_run": "orders-tests-42",
       "status": "passed",
-      "evidence": "ci/42/mutations/remove-refund-check.log"
+      "evidence": "ci/42/mutations/remove-refund-check.log",
+      "log_hash": "a12b7cb43c9d9134b5bb1b35e9096b66775d9e92e7611d1cc92b02edd6782a87",
+      "mutant_hash": "db28284cfa47cda42d607a856cbfb5aae4ed639f8bd5e662a5eba0bdcf3e0ad5",
+      "duration_ns": 24000000,
+      "unit": {
+        "baseline_run": "orders-unit-42",
+        "status": "failed",
+        "failure": "refund-count-not-one",
+        "evidence": "ci/42/mutations/remove-refund-check-unit.log",
+        "log_hash": "bd8a6ed91a09c2d2906ddc850429079891a503cc55eb57de604a02fe6e71205d",
+        "mutant_hash": "db28284cfa47cda42d607a856cbfb5aae4ed639f8bd5e662a5eba0bdcf3e0ad5",
+        "duration_ns": 6000000
+      }
     }
   }
 }

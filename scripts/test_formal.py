@@ -1388,6 +1388,20 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text('{"states": 8, "depth": 3, "bound
         self.assertEqual((stats['target'], stats['selection_percent']), (A, 100))
         self.runs(A)
 
+    def test_bulk_recheck_catches_rewritten_and_new_unclassified_files(self):
+        for i in range(40):
+            self.put(f'callers/{i}', 'old')
+        for edit in ('''entry = Path('callers/17')
+before = entry.stat()
+entry.write_text('new')
+os.utime(entry, ns=(before.st_atime_ns, before.st_mtime_ns))
+''', "Path('callers/extra').write_text('new')"):
+            with self.subTest(edit=edit):
+                self.put(self.file(A, 'check.py'), CHECK + edit)
+                self.assertIn('입력이 바뀌었습니다', self.formal('--skill', A, expected=2))
+                self.assertFalse((self.root / formal.OUTPUT / 'formal.json').exists())
+                self.assertFalse((self.root / formal.OUTPUT / A / 'last.json').exists())
+
     def test_shared_inputs_are_stored_once_and_damage_invalidates_reuse(self):
         self.property_suite()
         self.put('unknown.txt', 'alpha')

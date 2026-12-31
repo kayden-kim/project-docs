@@ -482,6 +482,12 @@ class JUnitTest(AdapterCase):
             return self.adapt('junit', sys.executable, str(script), '{report}')
 
         one = {'workload': {'cases': 1, 'sequence_limit': 2}}
+        a = {'workload': {'cases': 3, 'rejected': 1, 'setup_ns': 11, 'judge_ns': 29}}
+        b = {'workload': {'cases': 5, 'rejected': 0, 'setup_ns': 0, 'judge_ns': 31}}
+        self.check(run([a, b]), 'passed', 1, 1, 0)
+        self.assertEqual(json.loads(self.stats.read_bytes()),
+                         {'cases': 8, 'rejected': 1, 'setup_ns': 11, 'judge_ns': 60})
+        self.check(run([a, {'workload': {'cases': 1, 'rejected': 1}}]), 'not_run', 1, 1, 0)
         for invalid in ({'cases': True}, {'cases': 2, 'rejected': -1}, {'cases': 2, 'class_hits': {'x': 3}},
                         {'cases': 1, 'sequence_limit': 2, 'max_sequence': 3}, {'rejected': 1}):
             with self.subTest(invalid=invalid):

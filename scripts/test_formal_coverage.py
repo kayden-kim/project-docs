@@ -432,6 +432,22 @@ class CoverageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'test_ids'):
             report(data, run, adopted=ADOPTED)
 
+    def test_case_timings_must_measure_both_phases_and_cannot_replace_case_counts(self):
+        data = inventory(dict(RULE, properties={'coverage': 'direct', 'checks': ['native']}))
+        data['check_policy']['native'] = {'kind': 'generated'}
+        item = evidence('passed', 'properties')
+        run = dict(results(), properties={'native': item})
+        valid = {'cases': 2, 'rejected': 0, 'setup_ns': 0, 'judge_ns': 123}
+        for invalid in ({'cases': 2, 'setup_ns': 1}, {'cases': 2, 'judge_ns': 0},
+                        {'setup_ns': 1, 'judge_ns': 2}, dict(valid, judge_ns=-1),
+                        dict(valid, setup_ns=True), dict(valid, judge_ns=1.5),
+                        dict(valid, rejected=False), dict(valid, cases=0)):
+            item['run']['workload'] = invalid
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                report(data, run, adopted=ADOPTED)
+        item['run']['workload'] = valid
+        self.assertEqual(report(data, run, adopted=ADOPTED)['properties']['rules']['refund']['status'], 'passed')
+
     def test_invalid_minimums_and_empty_or_short_workloads_are_not_passes(self):
         for limits in ({'retry': {}}, {'unmapped': {'cases': 1}}, {'retry': {'depth': 5}},
                        {'retry': {'cases': 0}}, {'retry': {'cases': True}}, {'retry': []}, None):

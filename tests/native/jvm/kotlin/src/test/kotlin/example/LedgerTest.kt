@@ -17,35 +17,51 @@ class LedgerTest {
         var duplicates = 0
         var longest = 0
         var counterexample: String? = null
+        // Summed over the judged sequences only: building the input and ledger, then judging it.
+        var setup = 0L
+        var judging = 0L
         var count = 1
         search@ for (length in 1..LIMIT) {
             count *= KEYS
             for (number in 0 until count) {
+                val start = System.nanoTime()
                 val ledger = Ledger()
                 val keys = ArrayList<Int>(length)
-                var duplicate = false
                 var rest = number
-                while (keys.size < length && counterexample == null) {
-                    val key = rest % KEYS
+                while (keys.size < length) {
+                    keys.add(rest % KEYS)
                     rest /= KEYS
-                    val first = key !in keys
-                    duplicate = duplicate || !first
-                    keys.add(key)
-                    if (ledger.accept(key) != first) counterexample = "keys=$keys"
                 }
+                val prepared = System.nanoTime()
+                var steps = 0
+                var duplicate = false
+                var agrees = true
+                while (agrees && steps < length) {
+                    val key = keys[steps]
+                    val first = keys.indexOf(key) == steps
+                    duplicate = duplicate || !first
+                    agrees = ledger.accept(key) == first
+                    steps++
+                }
+                judging += System.nanoTime() - prepared
+                setup += prepared - start
                 // Only the prefix that was actually executed.
                 cases++
                 if (duplicate) duplicates++
-                longest = maxOf(longest, keys.size)
-                if (counterexample != null) break@search
+                longest = maxOf(longest, steps)
+                if (!agrees) {
+                    counterexample = "keys=${keys.subList(0, steps)}"
+                    break@search
+                }
             }
         }
         System.getenv("FORMAL_PARTS")?.let { parts ->
             val replay = counterexample?.let { ",\"replay\":\"$it\"" }.orEmpty()
             Files.writeString(
                 Path.of(parts, "accepts-each-key-once.json"),
-                "{\"workload\":{\"cases\":$cases,\"class_hits\":{\"duplicate\":$duplicates}," +
-                    "\"sequence_limit\":$LIMIT,\"max_sequence\":$longest}$replay}",
+                "{\"workload\":{\"cases\":$cases,\"rejected\":0,\"class_hits\":{\"duplicate\":$duplicates}," +
+                    "\"sequence_limit\":$LIMIT,\"max_sequence\":$longest," +
+                    "\"setup_ns\":$setup,\"judge_ns\":$judging}$replay}",
                 StandardOpenOption.CREATE_NEW,
             )
         }

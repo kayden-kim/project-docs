@@ -1,12 +1,10 @@
 """Generate ordered result sets, including absent evidence, for both coverage axes."""
 
 from itertools import product
-import json
-import os
-from pathlib import Path
 import sys
 import unittest
 
+from measure_cases import measure_cases
 from scripts.formal_coverage import report
 
 
@@ -23,13 +21,12 @@ def outcome(status, scope):
 
 class Verdicts(unittest.TestCase):
     def test_each_axis_depends_only_on_its_own_worst_result(self):
+        judgment = measure_cases(self)
         # A missing result must be as restrictive as an explicit non-run.
         severity = ['passed', 'not_run', 'failed']
-        limit = int(sys.argv[1])
-        self.assertGreater(limit, 0)
+        limit = 5 if '--extended' in sys.argv else 2
         outcomes = {status: outcome(status, 'formal') for status in severity}
         native = {status: outcome(status, 'properties') for status in severity}
-        cases = 0
         for length in range(1, limit + 1):
             ids = [str(i) for i in range(length)]
             rule = {'id': 'r', 'scenarios': [], 'basis': 'contract', 'source': 'implementation', 'description': 'one rule',
@@ -44,13 +41,7 @@ class Verdicts(unittest.TestCase):
                 for status in severity:
                     evidence = {'revision': 'v1', 'results': design,
                                 'properties': {'p': native[status]}}
-                    result = report(inventory, evidence, adopted={})
-                    actual = result['rules']['r']['status'], result['properties']['rules']['r']['status']
-                    self.assertEqual(actual, (worst, status), (values, status))
-                    cases += 1
-        if path := os.environ.get('FORMAL_WORKLOAD'):
-            Path(path).write_text(json.dumps({'cases': cases}), encoding='utf-8')
-
-
-if __name__ == '__main__':
-    unittest.main(argv=sys.argv[:1])
+                    with judgment:
+                        result = report(inventory, evidence, adopted={})
+                        actual = result['rules']['r']['status'], result['properties']['rules']['r']['status']
+                        self.assertEqual(actual, (worst, status), (values, status))

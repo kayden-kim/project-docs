@@ -76,6 +76,54 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text(json.dumps({'states': len(states)
         receipt = json.loads((self.root / '.work/reports/formal/formal.json').read_bytes())
         self.assertEqual(receipt['results']['refund']['run']['workload']['states'], 2)
 
+    def test_direct_feedback_and_grouped_evidence_stay_separate(self):
+        self.install((), 'properties-dev')
+        source = 'tests/properties'
+        files = [f'{source}/test_{name}.py' for name in ('debit', 'credit')]
+        self.write('balance.py', 'def apply(balance, delta): return balance + delta')
+        for path, delta in zip(files, (-1, 1)):
+            self.write(path, f'''import json, os, unittest
+from pathlib import Path
+from balance import apply
+
+class Balance(unittest.TestCase):
+    def test_delta(self):
+        cases = 0
+        for n in range(1, 4):
+            self.assertEqual(apply(n, {delta}), n + {delta})
+            cases += 1
+        if target := os.environ.get('FORMAL_WORKLOAD'):
+            Path(target).write_text(json.dumps({{'cases': cases}}))
+''')
+        # No scanner, adapters or catalog are installed for a direct development run.
+        direct = self.just('properties-dev')
+        self.assertIn('test_debit.Balance.test_delta', direct)
+        self.assertIn('test_credit.Balance.test_delta', direct)
+        self.assertFalse((self.root / '.work').exists())
+
+        self.install((*RUNNER, 'formal_manifest', *COVERAGE, 'formal_verify'),
+                     'formal-manifest', 'properties-dev', 'formal-verify')
+        ids = [f'{path}::Balance.test_delta' for path in files]
+        self.write('formal-coverage.json', {'revision': 'r1', 'rules': [{
+            'id': 'balance', 'source': 'balance', 'description': 'balance changes', 'scenarios': [],
+            'basis': 'contract', 'coverage': 'not_applicable', 'note': 'implementation only',
+            'properties': {'coverage': 'direct', 'checks': ['balance']}}],
+            'check_policy': {'balance': {'kind': 'generated', 'test_ids': ids}}})
+        self.just('formal-manifest', f'{source}/manifest.json', '--observe', '--add', 'balance',
+                  'python', 'scripts/formal_python.py', '--suite', *files)
+        self.just('formal-verify')
+        receipt = self.root / '.work/reports/formal/properties.json'
+        passed = receipt.read_bytes()
+        item = json.loads(passed)['properties']['balance']
+        self.assertEqual(item['run']['workload']['test_cases'], dict.fromkeys(ids, 3))
+        self.assertEqual(item['run']['workload']['cases'], 6)
+
+        self.write('balance.py', 'def apply(balance, delta): return balance + abs(delta)')
+        self.assertIn('AssertionError', self.just('properties-dev', expected=1))
+        self.assertEqual(receipt.read_bytes(), passed)
+        self.just('formal-verify', expected=1)
+        self.assertEqual(json.loads(receipt.read_bytes())['properties']['balance']['status'], 'failed')
+
     def test_property_runner_then_local_coverage(self):
         self.install(RUNNER, 'properties')
         self.write('orders.py', 'def refund(balance, amount): return balance - amount')
@@ -146,24 +194,43 @@ class Amount(unittest.TestCase):
 if __name__ == '__main__':
     unittest.main()
 ''')
+        self.write('generated.py', '''import json, os, unittest
+from pathlib import Path
+from orders import refund
+class Balance(unittest.TestCase):
+    def test_conservation(self):
+        cases = 0
+        for balance in range(1, 11):
+            for amount in range(1, balance + 1):
+                cases += 1
+                self.assertEqual(refund(balance, amount) + amount, balance, 'wrong-balance')
+        if target := os.environ.get('FORMAL_WORKLOAD'):
+            Path(target).write_text(json.dumps({'cases': cases}))
+if __name__ == '__main__':
+    unittest.main()
+''')
         self.write('tests/properties/manifest.json', {
-            'schema_version': 1, 'inputs': ['scripts/formal_python.py', 'amount.py', 'orders.py'],
-            'commands': {'refund': ['python', 'scripts/formal_python.py', 'amount.py']}})
+            'schema_version': 1, 'inputs': ['scripts/formal_python.py', 'amount.py', 'generated.py', 'orders.py'],
+            'commands': {'refund': ['python', 'scripts/formal_python.py', 'amount.py'],
+                         'conservation': ['python', 'scripts/formal_python.py', 'generated.py']}})
         self.write('formal-coverage.json', {
-            'revision': 'r1', 'check_policy': {'refund': {'kind': 'test'}},
+            'revision': 'r1', 'check_policy': {'refund': {'kind': 'test'}, 'conservation': {'kind': 'generated'}},
             'rules': [{'id': 'balance', 'source': 'orders', 'description': 'refund',
                        'scenarios': ['orders.md:SCN-1'], 'coverage': 'not_applicable', 'note': 'no model',
-                       'properties': {'coverage': 'direct', 'checks': ['refund']}}],
+                       'properties': {'coverage': 'direct', 'checks': ['refund', 'conservation']}}],
             'protection': {'rules': ['balance'], 'scenarios': ['orders.md:SCN-1'], 'mutations': ['add']},
-            'mutations': {'add': {'target': 'balance', 'axis': 'properties', 'check': 'refund',
-                                  'description': 'add instead of subtract', 'expected': 'wrong-balance'}}})
-        self.write('evidence.py', '''import hashlib, json, shutil, subprocess, sys
+            'mutations': {key: {'target': 'balance', 'axis': 'properties', 'check': 'conservation',
+                                'unit_check': 'refund', 'description': description, 'expected': 'wrong-balance'}
+                          for key, description in [('add', 'add instead of subtract'),
+                                                   ('round', 'round refund down to a multiple of three')]}})
+        self.write('evidence.py', r'''import hashlib, json, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
+from time import perf_counter_ns
 from orders import refund
 
 kind, output = sys.argv[1], Path(sys.argv[2])
 log = output.with_suffix('.log')
-normal = json.loads(Path('.work/reports/formal/properties.json').read_bytes())['properties']['refund']
+normal = json.loads(Path('.work/reports/formal/properties.json').read_bytes())['properties']
 if kind == 'scenario':
     if Path('.work/omit').exists():
         sys.exit(0)
@@ -176,14 +243,33 @@ if kind == 'scenario':
     if Path('.work/empty').exists():
         results['tests'].clear()
 else:
-    folder = output.parent
-    shutil.copy('amount.py', folder)
-    (folder / 'orders.py').write_text(Path('orders.py').read_text().replace(' - ', ' + '))
-    run = subprocess.run([sys.executable, '-B', 'amount.py'], cwd=folder, capture_output=True)
-    log.write_bytes(run.stderr)
-    assert run.returncode == 1 and b'wrong-balance' in run.stderr
-    results = {'mutations': {'add': {'baseline_run': normal['run']['id'], 'status': 'failed',
-        'failure': 'wrong-balance', 'evidence': str(log), 'log_hash': hashlib.sha256(run.stderr).hexdigest()}}}
+    def measure(key, source, check, test):
+        log = output.parent / f'{key}-{check}.log'
+        with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+            product = Path(tmp) / 'orders.py'
+            product.write_text(source)
+            shutil.copy(test, tmp)
+            fingerprint = hashlib.sha256(product.read_bytes()).hexdigest()
+            start = perf_counter_ns()
+            run = subprocess.run([sys.executable, '-B', test], cwd=tmp, capture_output=True, timeout=10)
+            duration = perf_counter_ns() - start
+        log.write_bytes(run.stderr)
+        row = {'baseline_run': normal[check]['run']['id'], 'mutant_hash': fingerprint, 'duration_ns': duration,
+               'evidence': str(log), 'log_hash': hashlib.sha256(run.stderr).hexdigest()}
+        if run.returncode == 0 and run.stderr.rstrip().endswith(b'\nOK'):
+            return dict(row, status='passed')
+        failure = re.search(rb'^AssertionError: .* : ([a-z-]+)\r?$', run.stderr, re.M)
+        if run.returncode == 1 and failure and run.stderr.rstrip().endswith(b'FAILED (failures=1)'):
+            return dict(row, status='failed', failure=failure[1].decode())
+        raise RuntimeError(run.stderr)
+
+    original = Path('orders.py').read_text()
+    results = {'mutations': {}}
+    for key, replacement in [('add', '+ amount'), ('round', '- (amount // 3 * 3)')]:
+        source = original.replace('- amount', replacement)
+        unit = measure(key, source, 'refund', 'amount.py')
+        generated = measure(key, source, 'conservation', 'generated.py')
+        results['mutations'][key] = dict(generated, unit=unit)
 output.write_text(json.dumps(dict(results, revision='r1')))
 ''')
         self.just('formal-coverage')
@@ -193,6 +279,18 @@ output.write_text(json.dumps(dict(results, revision='r1')))
         result = json.loads(summary.read_bytes())
         self.assertEqual(result['scenarios']['orders.md:SCN-1']['test_status'], 'passed')
         self.assertEqual(result['mutations']['items']['add']['verdict'], 'detected')
+        costs = result['mutations']['comparison']
+        self.assertEqual(costs['both'], ['add'])
+        self.assertEqual(costs['generated_only'], ['round'])
+        self.assertEqual(result['mutations']['summary']['properties']['total'], 2)
+        self.assertEqual(costs['unit']['detected'], 1)
+        self.assertEqual(costs['generated']['detected'], 2)
+        print(json.dumps(costs), flush=True)
+        # An optional comparison must also have two real, distinct logs.
+        unit_log = self.root / result['mutations']['items']['round']['unit']['evidence']
+        unit_log.write_bytes(b'changed')
+        path = (unit_log.parent / 'mutations.json').relative_to(self.root).as_posix()
+        self.assertIn('지문 불일치', self.just('formal-coverage', '--current', '--mutations', path, expected=2))
         # Start from an accepted baseline that also requires the actual ordinary test.
         self.write('.work/before.json', result)
         omitted = self.write('.work/omit', '')

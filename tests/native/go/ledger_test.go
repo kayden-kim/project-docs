@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 )
 
 const (
@@ -19,8 +20,7 @@ const (
 )
 
 // judge applies one sequence and stops at the first answer that disagrees with its own prefix.
-func judge(keys []int) (steps int, duplicate, valid bool) {
-	ledger := New()
+func judge(ledger *Ledger, keys []int) (steps int, duplicate, valid bool) {
 	for i, key := range keys {
 		first := !slices.Contains(keys[:i], key)
 		duplicate = duplicate || !first
@@ -35,7 +35,7 @@ func judge(keys []int) (steps int, duplicate, valid bool) {
 func shrink(keys []int) []int {
 	for i := range keys {
 		shorter := slices.Delete(slices.Clone(keys), i, i+1)
-		if _, _, valid := judge(shorter); !valid {
+		if _, _, valid := judge(New(), shorter); !valid {
 			return shrink(shorter)
 		}
 	}
@@ -45,14 +45,21 @@ func shrink(keys []int) []int {
 func TestAcceptsEachKeyOnce(t *testing.T) {
 	random := rand.New(rand.NewPCG(seed, 0))
 	var cases, duplicates, longest int
+	// Summed over the judged sequences only: building the input and ledger, then judging it.
+	var setup, judging time.Duration
 	var failing []int
 	for range runs {
+		start := time.Now()
 		keys := make([]int, 1+random.IntN(limit))
 		for i := range keys {
 			keys[i] = random.IntN(4)
 		}
+		ledger := New()
+		prepared := time.Now()
 		// Count judged sequences and only the prefix actually executed, not shrinking.
-		steps, duplicate, valid := judge(keys)
+		steps, duplicate, valid := judge(ledger, keys)
+		judging += time.Since(prepared)
+		setup += prepared.Sub(start)
 		cases++
 		if duplicate {
 			duplicates++
@@ -64,8 +71,9 @@ func TestAcceptsEachKeyOnce(t *testing.T) {
 		}
 	}
 	record(t, map[string]any{"workload": map[string]any{
-		"cases": cases, "class_hits": map[string]int{"duplicate": duplicates},
+		"cases": cases, "rejected": 0, "class_hits": map[string]int{"duplicate": duplicates},
 		"sequence_limit": limit, "max_sequence": longest,
+		"setup_ns": setup.Nanoseconds(), "judge_ns": judging.Nanoseconds(),
 	}})
 	if failing != nil {
 		minimal := fmt.Sprintf("seed=%d minimal=%v", seed, shrink(failing))

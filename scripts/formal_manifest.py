@@ -102,7 +102,16 @@ def generate(args, scope, old, validator):
                 entry = 3 if argv[2:3] == ['--no-reuse'] else 2
                 if len(argv) <= entry:
                     raise ValueError('Python 검사 파일이 필요합니다')
-                candidates.add(Path(argv[entry]).as_posix())
+                if argv[entry] == '--suite':
+                    if scope == 'formal':
+                        raise ValueError('--suite는 구현 속성 검사에만 쓸 수 있습니다')
+                    if argv[1] not in files.names:
+                        raise ValueError(f'Git 작업 트리에 없는 명령 입력: {argv[1]}')
+                    from formal_python import suite_files
+                    modules, _ = suite_files(argv[entry + 1:])
+                    candidates.update(Path(file).as_posix() for file in modules)
+                else:
+                    candidates.add(Path(argv[entry]).as_posix())
             else:
                 if len(argv) < 5 or argv[2] not in ('rust', 'node', 'junit', 'go') or argv[3] != '--':
                     raise ValueError('네이티브 어댑터 종류와 -- 뒤의 도구 명령을 확인하세요')

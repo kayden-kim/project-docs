@@ -7,7 +7,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from itertools import groupby
+from itertools import chain, groupby
 import hashlib
 import json
 import os
@@ -45,6 +45,18 @@ def milliseconds(ns):
     return round(ns / 1_000_000, 3)
 
 
+def case_cost(workload):
+    """Use measured totals only. A generator discard is not a product rejection."""
+    cases, rejected = workload.get('cases'), workload.get('rejected')
+    attempts = cases + rejected if rejected is not None else None
+    return {
+        'cases': cases, 'rejected': rejected,
+        'rejection_percent': round(100 * rejected / attempts, 4) if attempts else None,
+        'setup_ms': workload['setup_ns'] / 1_000_000 if 'setup_ns' in workload else None,
+        'judge_ms': workload['judge_ns'] / 1_000_000 if 'judge_ns' in workload else None,
+    }
+
+
 def strings(values, where):
     if not isinstance(values, list):
         raise ValueError(f'{where}: 문자열 배열이 필요합니다')
@@ -78,11 +90,17 @@ def manifest(folder, validator, filename='manifest.json'):
 class SharedInputs:
     """One immutable unclassified path map per content version, not per skill."""
 
-    def __init__(self, files, names):
+    def __init__(self, files, names, expected=None):
         self.files = files
-        self.shared = {name: files[name] for name in sorted(names)}
-        self.encoded = json.dumps(self.shared, ensure_ascii=False).encode()
-        self.ref = hashlib.sha256(self.encoded).hexdigest()
+        if expected is None:
+            self.shared = {name: files[name] for name in sorted(names)}
+            self.encoded = json.dumps(self.shared, ensure_ascii=False).encode()
+            self.ref = hashlib.sha256(self.encoded).hexdigest()
+        else:
+            # Recheck all contents in a fresh workspace, but don't serialize the same map twice.
+            if names != expected.shared.keys() or any(files[k] != v for k, v in expected.shared.items()):
+                raise ValueError('검증 중 입력이 바뀌었습니다. 정상 실행 근거를 저장하지 않습니다')
+            self.shared, self.encoded, self.ref = expected.shared, expected.encoded, expected.ref
         self.comparisons = {}
         self.changed = set()
 
@@ -200,7 +218,7 @@ def native_command(argv, policy):
     return mode
 
 
-def snapshot(scope='formal', target=None, *, require_inventory=False, workspace=None):
+def snapshot(scope='formal', target=None, *, require_inventory=False, workspace=None, recheck=None):
     validator = manifest_validator()
     identity, required, contracts = execution_policy(require_inventory=require_inventory)
     declared = {'formal': set(), 'properties': set()}
@@ -271,7 +289,8 @@ def snapshot(scope='formal', target=None, *, require_inventory=False, workspace=
         raise ValueError(f'미등록 속성 테스트 입력: {", ".join(sorted(unregistered))}')
     if not plans and not errors and not target:
         raise ValueError(f'{scope}: 실행할 검증 명세가 없습니다')
-    shared = SharedInputs(files, unknown)
+    files.prefetch(chain(unknown, *(selected for _, selected, _, _ in plans.values())))
+    shared = SharedInputs(files, unknown, recheck)
     runner = digest([files.executable_hash(Path(__file__).with_name(script))
                      for script in ('formal.py', 'formal_workspace.py', 'formal_contract.py')])
     result = {}
@@ -540,6 +559,14 @@ def run_check(task, *, pending, fingerprints, scope, run_id, revision):
         return None, True
     label = {'passed': '통과', 'failed': '실패', 'not_run': '미실행'}[item['status']]
     print(f'{name} · {check} {label} ({code}, {elapsed} ms): {log}', flush=True)
+    if scope != 'formal' and details and 'cases' in details:
+        cost = case_cost(details)
+        discarded = '미측정' if cost['rejected'] is None else f"{cost['rejected']}건"
+        if cost['rejection_percent'] is not None:
+            discarded += f" ({cost['rejection_percent']:g}%)"
+        timing = ('준비·판정 시간 미측정' if cost['setup_ms'] is None else
+                  f"준비 {cost['setup_ms']:g} ms · 판정 {cost['judge_ms']:g} ms")
+        print(f"{check}: 판정 {cost['cases']}건 · 생성기 거절 {discarded} · {timing}", flush=True)
     if 'reason' in item:
         print(f"{check}: {item['reason']}", flush=True)
     if not complete:
@@ -720,7 +747,7 @@ def dispatch(args, *, workspace=None):
     checked = finished
     if pending:
         try:
-            after, issues, refreshed, after_identity = snapshot(args.scope, target,
+            after, issues, refreshed, after_identity = snapshot(args.scope, target, recheck=shared,
                                                                require_inventory=args.require_inventory)
             if plans != after or issues.keys() - errors.keys() or after_identity != identity or ci_identity() != ci:
                 raise ValueError('검증 중 입력이 바뀌었습니다. 정상 실행 근거를 저장하지 않습니다')

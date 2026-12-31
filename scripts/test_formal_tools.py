@@ -117,8 +117,18 @@ class DeploymentCase(unittest.TestCase):
         self.assertEqual((item['status'], proc.returncode), (status, CODES[status]), f'{item}\n{output}\n{log}')
         return item, log
 
-    def judged(self, item, *, limit):
+    def measured(self, item):
+        """The discard count and timings that a generated check recorded, whatever its verdict."""
         workload = item['run']['workload']
+        for name in ('rejected', 'setup_ns', 'judge_ns'):
+            self.assertIn(name, workload)
+            self.assertIs(type(workload[name]), int, name)
+            self.assertGreaterEqual(workload[name], 0, name)
+        return workload
+
+    def judged(self, item, *, limit):
+        workload = self.measured(item)
+        self.assertEqual(workload['rejected'], 0)  # Normal generators build only valid inputs.
         self.assertEqual(workload['sequence_limit'], limit)
         self.assertGreaterEqual(workload['cases'], 50)
         self.assertGreaterEqual(workload['class_hits']['duplicate'], 10)
@@ -143,7 +153,9 @@ class Deployment(DeploymentCase):
         undo = self.mutate('tests/native/ledger.py', 'self._keys.add(key)', 'pass')
         item, log = self.verify('failed')
         self.assertIn('keys=[0, 0]', log)  # Minimal counterexample: the same key twice.
-        self.assertGreaterEqual(item['run']['workload']['cases'], 1)
+        failed = self.measured(item)
+        self.assertGreaterEqual(failed['cases'], 1)
+        self.assertGreater(failed['judge_ns'], 0)
         undo()
 
         # unittest still reports one successful test when the property never judges a case.
@@ -186,18 +198,38 @@ serde_json = "={SERDE_JSON}"
                  'ProgramFiles', 'ProgramFiles(x86)', 'SystemDrive', 'LOCALAPPDATA', 'APPDATA'],
             tools=['cargo', 'rustc'], minimums={'cases': 50})
         item, _ = self.verify('passed')
-        self.assertGreater(self.judged(item, limit=8)['rejected'], 0)
+        self.judged(item, limit=8)
 
         # The inserted value is reported as new every time.
         undo = self.mutate('tests/sequence.rs', 'seen.insert(*key) == first', '(seen.insert(*key) || true) == first')
         item, _ = self.verify('failed')
         self.assertRegex(item['replay'], r'seed=41 minimal=\[(\d), \1\]')
+        self.assertGreater(self.measured(item)['judge_ns'], 0)
         undo()
 
-        self.mutate('tests/sequence.rs', '0..=limit', '0..=0')
+        def discard(unless):
+            """Inject a precondition that counts its own discards: proptest exposes no reject count."""
+            undo = self.mutate('tests/sequence.rs', 'let cases = Cell::new(0);',
+                               'let cases = Cell::new(0);\n    let discarded = Cell::new(0);')
+            self.mutate('tests/sequence.rs', 'let start = Instant::now();', f'''if !({unless}) {{
+            discarded.set(discarded.get() + 1);
+            return Err(proptest::test_runner::TestCaseError::reject("injected precondition"));
+        }}
+        let start = Instant::now();''')
+            self.mutate('tests/sequence.rs', '"rejected": 0', '"rejected": discarded.get()')
+            return undo
+
+        undo = discard('keys.len() > 1')
+        item, _ = self.verify('passed')
+        self.assertGreater(self.measured(item)['rejected'], 0)
+        undo()
+
+        discard('keys.len() > limit')
         item, _ = self.verify('not_run')
         self.assertIn('실제 판정 0건', item['reason'])
-        self.assertEqual(item['run']['workload']['cases'], 0)
+        discarded = self.measured(item)
+        self.assertGreater(discarded['rejected'], 0)
+        self.assertEqual((discarded['cases'], discarded['setup_ns'], discarded['judge_ns']), (0, 0, 0))
 
     def test_node_fast_check(self):
         tool('node')
@@ -215,17 +247,32 @@ serde_json = "={SERDE_JSON}"
             {'kind': 'generated', 'test_ids': ['tests/native/ledger.test.mjs::accepts each key once'],
              'required_classes': {'duplicate': 10}}, tools=['node'], minimums={'cases': 50})
         item, _ = self.verify('passed')
-        self.assertGreater(self.judged(item, limit=8)['rejected'], 0)
+        self.judged(item, limit=8)
 
         undo = self.mutate('tests/native/ledger.mjs', 'this.#keys.add(key);', '')
         item, _ = self.verify('failed')
         self.assertRegex(item['replay'], r'seed=41 path=\S+ minimal=\[(\d),\1\]')
+        self.assertGreater(self.measured(item)['judge_ns'], 0)
         undo()
 
-        self.mutate('tests/native/ledger.test.mjs', 'const limit = 8;', 'const limit = 0;')
+        def discard(unless):
+            """Inject a precondition; the example already reports fast-check's own skip count."""
+            undo = self.mutate('tests/native/ledger.test.mjs', 'integer, property }', 'integer, pre, property }')
+            self.mutate('tests/native/ledger.test.mjs', 'const start = process.hrtime.bigint();',
+                        f'pre({unless});\n    const start = process.hrtime.bigint();')
+            return undo
+
+        undo = discard('keys.length > 1')
+        item, _ = self.verify('passed')
+        self.assertGreater(self.measured(item)['rejected'], 0)
+        undo()
+
+        discard('keys.length > limit')
         item, _ = self.verify('not_run')
         self.assertIn('without a verdict', item['reason'])
-        self.assertEqual(item['run']['workload']['cases'], 0)
+        discarded = self.measured(item)
+        self.assertGreater(discarded['rejected'], 0)
+        self.assertEqual((discarded['cases'], discarded['setup_ns'], discarded['judge_ns']), (0, 0, 0))
 
     def test_tla_tlc(self):
         binary = java()

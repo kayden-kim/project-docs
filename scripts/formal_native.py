@@ -37,7 +37,6 @@ go     `go list -deps -test` of the tested packages; go.mod, go.sum, go.work
 junit  per test class a .class file and a declared JVM source; Maven or Gradle files
 """
 
-from collections import Counter
 from contextlib import suppress
 import json
 import os
@@ -498,7 +497,7 @@ MODES = {'rust': rust, 'node': node, 'junit': junit, 'go': go}
 
 def collect_parts(folder, tally):
     """Merge disjoint generated batches, never test method counts or configured case budgets."""
-    from formal_contract import fields, read, text, validate_workload
+    from formal_contract import add_generated_workload, fields, read, text
 
     total = {}
     for path in sorted(folder.iterdir()):
@@ -519,24 +518,9 @@ def collect_parts(folder, tally):
             tally.replay.append(text(part['replay'], path.name))
         if 'workload' not in part:
             continue
-        stats = validate_workload(part['workload'], path.name)
-        fields(stats, {'cases'}, {'class_hits', 'test_cases', 'rejected', 'max_sequence', 'sequence_limit', 'concurrency'}, path.name)
-        if not stats['cases']:
+        add_generated_workload(total, part['workload'], path.name)
+        if not part['workload']['cases']:
             tally.problems.append(f'{path.name}: 실제 판정 0건')
-        if total and (stats.keys() != total.keys() or any(stats.get(k) != total.get(k)
-                                                         for k in ('sequence_limit', 'concurrency'))):
-            raise ValueError(f'{path.name}: 작업자별 통계 항목 또는 적용 한도가 다릅니다')
-        for key, value in stats.items():
-            if key in ('class_hits', 'test_cases'):
-                if key not in total:
-                    total[key] = Counter()
-                total[key].update(value)
-            elif key in ('cases', 'rejected'):
-                total[key] = total.get(key, 0) + value
-            elif key == 'max_sequence':
-                total[key] = max(total.get(key, 0), value)
-            else:
-                total[key] = value
     return total
 
 

@@ -2,6 +2,9 @@
   "schema_version": 1,
   "inputs": [],
   "commands": {
-    "coverage/independent-verdicts": ["python", "scripts/formal_python.py", "tests/properties/verdicts.py", "5"]
+    "coverage/independent-verdicts": [
+      "python", "scripts/formal_python.py", "--suite",
+      "tests/properties/test_verdicts.py", "tests/properties/test_selection.py", "--", "--extended"
+    ]
   }
 }

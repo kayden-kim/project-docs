@@ -28,6 +28,11 @@ formal-sync *args:
 formal *args:
     @{{formal_python}} scripts/formal.py {{formal_inventory}} {{ if args =~ '^[A-Za-z0-9_./ -]*$' { args } else { error("옵션과 스킬 이름을 확인하세요.") } }} --scope formal
 
+# 개발 전용: 제품의 테스트 러너를 직접 호출한다. 완료 근거는 만들지 않는다.
+properties-dev:
+    @echo properties-dev: development only - no completion evidence
+    @python -B -m unittest discover -s tests/properties -v
+
 # 구현: 실제 제품 코드의 속성 테스트를 언어별 도구로 실행
 properties *args:
     @{{formal_python}} scripts/formal.py {{formal_inventory}} {{ if args =~ '^(--(plan|changed|require-inventory|jobs [0-9]+|serial [A-Za-z0-9_./-]+|subsystem [A-Za-z0-9][A-Za-z0-9_-]*)( |$))*$' { args } else { error("속성 테스트 옵션과 서브시스템 이름을 확인하세요.") } }} --scope properties
@@ -51,6 +56,7 @@ verify: docs-check properties _verify-native
     @uv run --script scripts/test_formal_bench.py
     @uv run --script scripts/test_formal_manifest.py
     @uv run --script scripts/test_formal_copy.py
+    @uv run --script scripts/test_formal_suite.py
     @uv run --script scripts/test_formal.py
     @uv run --script scripts/test_formal_coverage.py
     @uv run --script scripts/test_formal_guard.py

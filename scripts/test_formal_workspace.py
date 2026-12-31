@@ -101,6 +101,58 @@ class WorkspaceTest(unittest.TestCase):
             self.assertEqual((ws.hashed, ws.bytes_hashed, hashing.call_count), (2, 3, 2))
             self.assertGreaterEqual(ws.elapsed_ns, listed)
 
+    def test_prefetch_matches_lazy_hashes_and_reads_each_file_once(self):
+        contents = {f'd/{index}': bytes([index]) * (index * 2100) for index in range(40)}
+        for name, data in contents.items():
+            self.put(name, data)
+        with patch.object(formal_workspace, '_hash', wraps=formal_workspace._hash) as hashing:
+            ws = Workspace()
+            first = ws['d/3']
+            ws.prefetch(set(contents))
+            ws.prefetch(['d/0', 'd/1'])
+            self.assertEqual({name: ws[name] for name in contents},
+                             {name: sha(data) for name, data in contents.items()})
+            self.assertEqual(first, sha(contents['d/3']))
+            self.assertEqual((ws.hashed, ws.bytes_hashed, hashing.call_count),
+                             (len(contents), sum(map(len, contents.values())), len(contents)))
+        with self.assertRaises(KeyError):
+            ws.prefetch(['d/0', 'absent'])
+
+    def test_prefetch_keeps_link_fingerprints(self):
+        self.put('target', b'content')
+        self.put('other', b'other')
+        self.link('file-link', 'target')
+        lazy, bulk = Workspace(), Workspace()
+        bulk.prefetch(['file-link', 'target', 'other'])
+        self.assertEqual([bulk[name] for name in ('file-link', 'target', 'other')],
+                         [lazy[name] for name in ('file-link', 'target', 'other')])
+        self.assertEqual((bulk.hashed, bulk.bytes_hashed), (3, lazy.bytes_hashed))
+
+    def test_bulk_read_failure_cannot_publish_a_fingerprint_for_a_missing_file(self):
+        for i in range(40):
+            self.put(f'files/{i}')
+        ws = Workspace()
+        (self.root / 'files/7').unlink()
+        with self.assertRaises(FileNotFoundError):
+            ws.prefetch(ws.names)
+        self.put('files/7', b'replaced')
+        ws.prefetch(ws.names)
+        self.assertEqual(ws['files/7'], sha(b'replaced'))
+        self.assertEqual((ws.hashed, ws.bytes_hashed), (40, 39 + len(b'replaced')))
+
+    def test_bulk_recheck_detects_same_size_edit_with_restored_timestamp(self):
+        for i in range(40):
+            self.put(f'inputs/{i}', b'aaa')
+        before = Workspace()
+        before.prefetch(before.names)
+        path = self.root / 'inputs/17'
+        info = path.stat()
+        path.write_bytes(b'bbb')
+        os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+        after = Workspace()
+        after.prefetch(after.names)
+        self.assertEqual({key for key in after.names if after[key] != before[key]}, {'inputs/17'})
+
     def test_each_snapshot_rehashes_edit_with_same_size_and_mtime(self):
         path = self.put('a', b'old')
         self.git('add', 'a')
