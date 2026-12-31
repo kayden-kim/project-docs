@@ -30,6 +30,7 @@ CHECK = '''import json, os, sys
 from pathlib import Path
 
 name, extra = sys.argv[1], sys.argv[2:]
+print(name, sys.version)
 passed = int(Path(f'{name}.txt').read_text()) <= int(Path('limit.txt').read_text())
 Path(os.environ['FORMAL_RESULT']).write_text(json.dumps({
     'check': os.environ['FORMAL_CHECK_ID'], 'status': 'passed' if passed else 'failed',
@@ -113,6 +114,7 @@ class SeriesTest(unittest.TestCase):
         self.assertEqual([row['flags'] for row in result['runs'].values()], [[], [], [], []])
         self.assertIsNone(unchanged['recheck'])
         self.assertGreater(private['recheck']['recheck_ms'], 0)
+        self.assertEqual(private['input_cost'], formal.read(paths[2])['metrics']['input_cost'])
         elapsed = formal.read(paths[2])['metrics']['elapsed_ms']
         self.assertEqual(private['vs_full']['elapsed_ms_delta'], round(elapsed - full['elapsed_ms'], 3))
         cli = subprocess.run([sys.executable, SOURCE / 'formal_bench.py', '--series', *paths],
@@ -230,6 +232,10 @@ class SeriesTest(unittest.TestCase):
                                 ({'serial': ['design-orders']}, 'metrics.serial'), ({'reasons': None}, '선택 이유'),
                                 ({'elapsed_ms': None}, '전체 시간'), ({'collect_ms': -1}, 'collect_ms')):
             self.rejects(paths, 2, self.altered(private, **change), message)
+        cost = formal.read(private)['metrics']['input_cost']
+        cost['collect']['unclassified']['bytes'] += 1
+        self.rejects(paths, 2, self.altered(private, input_cost=cost), '합계 불일치')
+        self.rejects(paths, 2, self.altered(private, input_cost={}), 'input_cost')
         batch = formal.read(private)
         other = Path('.work/other.json')
         other.write_text(json.dumps(dict(batch, inventory_hash='other')))
@@ -278,9 +284,96 @@ class SeriesTest(unittest.TestCase):
         self.assertEqual(window['elapsed_ms']['median'], round(sum(elapsed) / 2, 3))
         self.assertEqual(set(window['checks_ms']), {'design-orders', 'design-refunds'})
         self.assertEqual(result['runs'][1]['at_source'], 'index')
+        # Long series keep the totals only; the directory rows stay in each receipt.
+        self.assertEqual(set(result['runs'][0]['input_cost']['unclassified']), {'files', 'bytes', 'changed', 'rerun'})
         self.assertEqual(result['series']['none']['windows'][0]['insufficient'], ['비교 가능한 표본 2개 미만'])
         self.assertEqual(result['series']['partial'], {'runs': 0, 'insufficient': '비교 가능한 구간 없음',
                                                        'windows': []})
+
+    def test_trend_separates_short_runs_and_missing_weeks_from_continuous_measurements(self):
+        paths = []
+        for day in (0, 7, 14):
+            path = self.run_and_save(str(day), '--fresh')
+            batch = formal.read(path)
+            for item in batch['results'].values():
+                item['run']['at'] = f'2026-02-{day + 1:02d}T08:00:00+09:00'
+            path.write_text(json.dumps(batch))
+            paths.append(path)
+
+        def period(samples):
+            window, = formal_bench.trend([self.trend_index(samples)])['series']['full']['windows']
+            return window['weeks']
+
+        self.assertFalse(period(paths[:2])['continuous_multiweek'])
+        gap = period(paths[::2])
+        self.assertFalse(gap['continuous_multiweek'])
+        self.assertEqual(gap['missing_weeks'], 1)
+        self.assertEqual([row['week'] for row in gap['observations']], [1, 3])
+        complete = period(paths)
+        self.assertTrue(complete['continuous_multiweek'])
+        self.assertEqual(complete['span_days'], 14)
+        last = complete['observations'][-1]
+        self.assertIsNone(last['coverage_ms'])
+        self.assertEqual(last['median_ms']['collect_ms'], formal.read(paths[-1])['metrics']['collect_ms'])
+
+    def test_completed_trend_binds_both_axes_build_logs_and_aggregate_to_one_attempt(self):
+        checks = ['impl-orders', 'impl-refunds']
+        models = ['design-orders', 'design-refunds']
+        Path('formal-coverage.json').write_text(json.dumps({
+            'revision': 'r1', 'rules': [{
+                'id': 'limit', 'source': 'contract', 'description': 'order limit', 'scenarios': [],
+                'basis': 'contract', 'coverage': 'direct', 'checks': models,
+                'properties': {'coverage': 'direct', 'checks': checks}}],
+            'check_policy': {key: {'kind': 'model' if key in models else 'test'} for key in models + checks}}))
+        profiles = [dict(language='Python', toolchain=sys.version, command=f'python check.py {name}',
+                         cache='warm', jobs=1, checks=[f'impl-{name}']) for name in ('orders', 'refunds')]
+        entries = []
+        for number in (1, 2):
+            Path('limit.txt').write_text(str(4 + number))
+            result = subprocess.run([sys.executable, SOURCE / 'formal_verify.py', '--jobs', '2'],
+                                    capture_output=True, encoding='utf-8', errors='replace')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            saved = Path('.work') / str(number)
+            shutil.copytree('.work/reports', saved)
+            entries.append(dict(report=f'{number}/formal/properties.json', product='shop', environment='host-a',
+                                completion=True, builds=profiles))
+
+        def compare(**override):
+            index = Path('.work/completed.json')
+            index.write_text(json.dumps([entries[0], dict(entries[1], **override)]))
+            return formal_bench.trend([index])
+
+        measured = compare()
+        costs = [row['completion']['coverage_ms'] for row in measured['runs']]
+        window, = measured['series']['full']['windows']
+        self.assertEqual(window['weeks']['observations'][0]['coverage_ms'], sum(costs) / 2)
+        self.assertEqual(measured['runs'][0]['completion']['counts'],
+                         {scope: {'executed': 2, 'reused': 0} for scope in ('formal', 'properties')})
+        self.assertEqual(set(measured['runs'][1]['builds']), set(checks))
+        for change in ({'cache': 'cold'}, {'jobs': 2}, {'toolchain': 'Python 3.12'}):
+            different = compare(builds=[profiles[0], dict(profiles[1], **change)])
+            self.assertEqual(different['series']['full']['windows'][1]['changed_from_previous'], ['builds'])
+        for invalid in (profiles[:1], profiles * 2, [dict(profiles[0], checks=['other'])],
+                        [dict(profiles[0], jobs=0)], [dict(profiles[0], cache='unknown')]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                compare(builds=invalid)
+        with self.assertRaisesRegex(ValueError, 'completion'):
+            compare(completion=False)
+        log = formal.read(saved / 'formal/properties.json')['properties']['impl-orders']['evidence']
+        for relative in ('formal/formal.json', 'formal/properties.json', 'formal-coverage/summary.json',
+                         Path(log).relative_to('.work/reports')):
+            file = saved / relative
+            original = file.read_bytes()
+            file.write_bytes(original + b' ')
+            with self.subTest(file=relative), self.assertRaisesRegex(ValueError, '지문 불일치'):
+                compare()
+            file.write_bytes(original)
+        receipt = saved / 'formal/completion.json'
+        record = formal.read(receipt)
+        del record['reports']['formal']
+        receipt.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, '누락'):
+            compare()
 
     def test_trend_starts_a_new_window_when_conditions_change(self):
         paths = [self.run_and_save('first', '--fresh'), self.run_and_save('second', '--fresh')]
@@ -343,11 +436,13 @@ class SeriesTest(unittest.TestCase):
         paths = self.series(['--fresh'], [])
         batch = formal.read(paths[2])
         del batch['metrics']['hashed_files'], batch['metrics']['recheck_hashed_files']
+        del batch['metrics']['input_cost']  # A receipt saved before input cost was recorded.
         batch['metrics']['reasons'] = {'verify-orders': '환경, orders.txt'}
         paths[2].write_text(json.dumps(batch))
         private = formal_bench.compare_series(paths)['runs']['private']
         self.assertIsNone(private['hashed_files'])
         self.assertIsNone(private['recheck']['recheck_hashed_files'])
+        self.assertIsNone(private['input_cost'])
         self.assertIsNone(private['vs_full'])
         self.assertIn('실행기·환경·도구 변경', private['flags'])
 

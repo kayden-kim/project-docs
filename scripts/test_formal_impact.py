@@ -20,6 +20,7 @@ from unittest.mock import patch
 sys.dont_write_bytecode = True
 import formal
 import formal_impact
+from test_formal_workspace import ci_checkout
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -161,6 +162,47 @@ class ImpactTest(unittest.TestCase):
         self.assertIn('just properties → .work/reports/formal/properties.json', text)
         for output in (json.dumps(result), text):
             self.assertNotIn('SECRET-VALUE', output)
+
+    def test_body_changes_with_stable_ids_reach_protected_rules_and_unchanged_observations(self):
+        self.put(f'{ORDERS}/coverage.json', {'covers': [
+            {'path': 'src/orders.py', 'checks': ['RefundOnce'], 'role': 'caller'},
+            {'path': 'src/other.py', 'checks': ['RefundOnce'], 'role': 'observation'}]})
+        subprocess.run(['git', 'add', '.'], check=True)
+        before = ci_checkout(Path.cwd(), os.environ.copy())['commit']
+        self.assertEqual(self.impact('--since', before)['review_candidates'], {})
+        source = 'tests/properties/orders/test_refund.py'
+        self.put(source, 'expected = 2\n')
+        result = self.impact('--since', before)
+        self.assertEqual(result['review_candidates'], {
+            'orders/prop': {'axis': 'implementation', 'rules': ['refund'], 'paths': [source]}})
+        self.assertEqual([(item['path'], item['role']) for item in result['implementation_locations']],
+                         [('src/orders.py', 'caller'), ('src/other.py', 'observation')])
+        self.assertIn('최종 관찰 지점 src/other.py', self.run_query('--path', source))
+        self.assertIn('orders/model', self.impact('--path', 'src/other.py')['checks'])
+        model = f'{ORDERS}/check.tla'
+        Path(model).unlink()
+        self.put(f'{PAYMENTS}/added.tla', 'unprotected')
+        self.put('README.md', 'unrelated')
+        subprocess.run(['git', 'add', model], check=True)
+        changes = self.impact('--since', before)['review_candidates']
+        self.assertEqual(set(changes), {'orders/prop', 'orders/model'})
+        self.assertEqual(changes['orders/model'], {'axis': 'design', 'rules': ['refund'], 'paths': [model]})
+        self.assertIn('생성기·기대값', self.run_query('--since', before))
+        self.assertIn('--since', self.run_query('--since', 'HEAD', expected=2))
+
+    def test_impact_distinguishes_a_dropped_repeat_floor_from_removing_protection(self):
+        old = deepcopy(CATALOG)
+        old['mutations']['skip-check']['min_rounds'] = 3
+        self.put('previous.json', old)
+        args = ('--baseline', 'previous.json')
+        row = self.impact(*args)['mutations']['skip-check']
+        self.assertEqual((row['former']['min_rounds'], row['min_rounds']), (3, 1))
+        self.assertIn('최소 회차 3 → 1', self.run_query(*args))
+
+        current = deepcopy(CATALOG)
+        current['protection']['mutations'] = []
+        self.put('formal-coverage.json', current)
+        self.assertIn('최소 회차 3 → 없음', self.run_query(*args))
 
     def test_baseline_keeps_removed_moved_and_unprotected_links(self):
         old = deepcopy(CATALOG)

@@ -11,7 +11,8 @@ from datetime import datetime
 LEVELS = ('direct', 'partial', 'none', 'unclassified')
 STATUSES = ('passed', 'failed', 'not_run')
 SUBSYSTEM = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]*')
-MINIMUM_FIELDS = {'cases', 'depth_limit', 'sequence_limit', 'concurrency'}
+REACH_FIELDS = {'depth': 'model', 'max_sequence': 'generated'}
+MINIMUM_FIELDS = {'cases', 'depth_limit', 'sequence_limit', 'concurrency', *REACH_FIELDS}
 CASE_TIMES = {'setup_ns', 'judge_ns'}
 REQUIRED_STAT = {'generated': 'cases', 'model': 'states', 'proof': 'proofs'}
 HIT_FIELDS = {'generated': ('required_classes', 'class_hits'), 'model': ('required_states', 'state_hits')}
@@ -217,6 +218,10 @@ def catalog(data):
     minimums = validate_minimums(data.get('minimums', {}))
     if unknown := minimums.keys() - policy.keys():
         raise ValueError(f'minimums: 규칙에 연결되지 않은 검사: {sorted(unknown)}')
+    for check, limits in minimums.items():
+        for field, kind in REACH_FIELDS.items():
+            if field in limits and policy[check]['kind'] != kind:
+                raise ValueError(f'minimums.{check}.{field}: {kind} 검사에만 지정할 수 있습니다')
 
     protection = data.get('protection', {'rules': [], 'scenarios': []})
     fields(protection, {'rules', 'scenarios'}, {'mutations'}, 'protection')
@@ -308,8 +313,8 @@ def pass_problem(item, workload, contract):
 
 def validate_workload(data, key):
     fields(data, set(), MINIMUM_FIELDS | CASE_TIMES | {
-        'states', 'proofs', 'depth', 'bounds', 'class_hits', 'state_hits',
-        'rejected', 'max_sequence', 'test_cases', 'test_class_hits', 'checked_predicates'}, f'{key}.workload')
+        'states', 'proofs', 'bounds', 'class_hits', 'state_hits',
+        'rejected', 'test_cases', 'test_class_hits', 'checked_predicates'}, f'{key}.workload')
     if not data:
         raise ValueError(f'{key}: 빈 탐색 통계입니다')
     for name, value in data.items():
@@ -354,8 +359,9 @@ def validate_workload(data, key):
             raise ValueError(f'{key}: 판정 0건이면 judge_ns도 0이어야 합니다')
     if ('rejected' in data or 'max_sequence' in data) and 'cases' not in data:
         raise ValueError(f'{key}: 거절 수와 최대 시퀀스 길이에는 판정한 cases가 필요합니다')
-    if 'max_sequence' in data and 'sequence_limit' in data and data['max_sequence'] > data['sequence_limit']:
-        raise ValueError(f'{key}: max_sequence가 sequence_limit보다 큽니다')
+    for reached, limit in (('depth', 'depth_limit'), ('max_sequence', 'sequence_limit')):
+        if reached in data and limit in data and data[reached] > data[limit]:
+            raise ValueError(f'{key}: {reached} 값이 {limit}보다 큽니다')
     return data
 
 
@@ -474,7 +480,9 @@ def validate_evidence(result, key, revision, axis, contract):
     text(result['evidence'], f'{key}.evidence')
     run = result['run']
     fields(run, {'id', 'at', 'revision', 'scope', 'origin', 'observed', 'input_hash', 'log_hash'},
-           {'duration_ms', 'workload', 'source_revision', 'batch_id'}, f'{key}.run')
+           {'duration_ms', 'workload', 'source_revision', 'batch_id', 'sources_hash'}, f'{key}.run')
+    if 'sources_hash' in run and not re.fullmatch('[0-9a-f]{64}', text(run['sources_hash'], f'{key}.run.sources_hash')):
+        raise ValueError(f'{key}.run.sources_hash: 입력 파일의 SHA-256 지문이 필요합니다')
     if 'batch_id' in run:
         if axis != 'properties':
             raise ValueError(f'{key}: batch_id는 구현 검사에만 지정합니다')

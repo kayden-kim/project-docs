@@ -22,7 +22,7 @@ formal-kit-check *args:
 
 # 규칙·시나리오·검사·입력 변경의 검토 범위 조회. 실행 근거를 만들지 않는다.
 formal-impact *args:
-    @{{formal_python}} scripts/formal_impact.py {{ if args =~ '^(--(json|(rule|scenario|check|path|baseline) [\p{L}\p{N}_./:-]+)( |$))*$' { args } else { error("조회 옵션과 식별자·경로를 확인하세요.") } }}
+    @{{formal_python}} scripts/formal_impact.py {{ if args =~ '^(--(json|(rule|scenario|check|path|baseline|since) [\p{L}\p{N}_./:-]+)( |$))*$' { args } else { error("조회 옵션과 식별자·경로를 확인하세요.") } }}
 
 # 실행 명세 생성·대조. --observe 또는 --observe-partial을 지정할 때만 검사 명령을 실행한다.
 formal-manifest *args:
@@ -55,7 +55,7 @@ formal-coverage *args:
 
 # 제품 verify에 연결한다. 정상 검사 → 일반 시험·결함 주입 → 완료 판정
 formal-verify:
-    @{{formal_python}} scripts/formal_verify.py {{ if formal_evidence =~ '^(--(guard [[:alnum:]_./-]+|(scenario|mutation)-target [A-Za-z_][A-Za-z0-9_-]*)( |$))*$' { formal_evidence } else { error("보호 기준 경로와 결과 생성 타깃 이름을 확인하세요.") } }}
+    @{{formal_python}} scripts/formal_verify.py {{ if formal_evidence =~ '^(--(jobs ([1-9]|[12][0-9]|3[0-2])|guard [[:alnum:]_./-]+|(scenario|mutation)-target [A-Za-z_][A-Za-z0-9_-]*)( |$))*$' { formal_evidence } else { error("동시 실행 상한, 보호 기준 경로와 결과 생성 타깃 이름을 확인하세요.") } }}
 
 # 템플릿 자체 검사. 제품 저장소에서는 기존 verify에 필요한 검사만 병합한다.
 verify: docs-check properties _verify-native

@@ -37,6 +37,7 @@ import sys
 SKILLS = '.agents/skills'
 CODES = {'clean': 0, 'review': 1, 'error': 2}
 CHANGES = {'modified': '수정', 'added': '추가', 'deleted': '삭제', 'renamed': '이동'}
+ROLES = {'caller': '호출자', 'observation': '최종 관찰 지점'}
 LAYERS = {'committed': '커밋', 'staged': '스테이징', 'unstaged': '미스테이징', 'untracked': '미추적'}
 NOTE = '검토 후보만 추립니다. 모델과 코드의 의미 일치는 판정하지 않으며 sync_commit을 바꾸지 않습니다.'
 EVALUATION_NOTE = '의미 일치는 verdicts만 따릅니다. 블라인드 검토와 사람의 정답 확인은 선언이며 검사하지 않습니다.'
@@ -83,7 +84,8 @@ def repo_path(path):
     if not isinstance(path, str):
         raise ValueError(f'경로 문자열이 필요합니다: {path!r}')
     pure = PurePosixPath(path)
-    if not path or '\\' in path or pure.is_absolute() or '..' in pure.parts or str(pure) != path or ':' in pure.parts[0]:
+    if (not path.strip() or not pure.parts or '\\' in path or pure.is_absolute() or '..' in pure.parts
+            or str(pure) != path or ':' in pure.parts[0]):
         raise ValueError(f'저장소 루트 기준의 정규화한 / 경로가 필요합니다: {path!r}')
     return path
 
@@ -250,13 +252,22 @@ def strings(value, label):
     return value
 
 
-def review_entry(repo, entry, base, changes, renames):
-    """Return a review candidate, or None when the mapping resolves and the file is unchanged."""
+def cover(entry):
     if not isinstance(entry, dict) or not isinstance(entry.get('path'), str):
         raise ValueError('covers 항목에 path 문자열이 필요합니다')
-    path = repo_path(entry['path'])
-    symbols = strings(entry.get('symbols', []), 'symbols')
-    checks = strings(entry.get('checks', []), 'checks')
+    row = {'path': repo_path(entry['path']), 'symbols': strings(entry.get('symbols', []), 'symbols'),
+           'checks': strings(entry.get('checks', []), 'checks')}
+    if 'role' in entry:
+        if not isinstance(entry['role'], str) or entry['role'] not in ROLES:
+            raise ValueError('covers.role에는 caller 또는 observation을 지정하세요')
+        row['role'] = entry['role']
+    return row
+
+
+def review_entry(repo, entry, base, changes, renames):
+    """Keep unchanged callers and observations until we know which checks changed."""
+    row = cover(entry)
+    path, symbols = row['path'], row['symbols']
     current = renames.get(path, path)
     if current not in repo.work:
         current = None
@@ -274,10 +285,10 @@ def review_entry(repo, entry, base, changes, renames):
     base_entry = base.get(path) or (base.get(old_path) if old_path else None)
     states = symbol_states(repo, symbols, current, base_entry) if symbols else []
     stale = current != path or any(item['state'] != 'present' for item in states)
-    if not change and not stale:
+    if not change and not stale and 'role' not in row:
         return None
-    item = {'path': path, 'change': change['change'] if change else None,
-            'layers': change['layers'] if change else [], 'stale': stale, 'symbols': states, 'checks': checks}
+    item = {**row, 'change': change['change'] if change else None,
+            'layers': change['layers'] if change else [], 'stale': stale, 'symbols': states}
     if current and current != path:
         item['new_path'] = current
     if old_path and old_path != path:
@@ -308,7 +319,7 @@ def review_skill(repo, name):
             result['unsupported'].append({'path': None, 'reason': 'covers 배열이 없어 파일·기호를 대조할 수 없습니다'})
             covers = []
         result['covers'] = len(covers)
-        covered = set()
+        covered, unchanged = set(), []
         for number, entry in enumerate(covers):
             path = entry.get('path') if isinstance(entry, dict) else None
             try:
@@ -318,9 +329,18 @@ def review_skill(repo, name):
                 result['unsupported'].append({'path': label, 'reason': str(error)})
             else:
                 if item:
-                    result['mapped'].append(item)
+                    if item['change'] or item['stale']:
+                        result['mapped'].append(item)
+                    else:
+                        unchanged.append(item)
             if isinstance(path, str):
                 covered.update((path, renames.get(path, path)))
+        if unchanged and result['mapped']:
+            # An entry without labels applies to the whole skill. Do not expand transitively through a shared caller.
+            affected = {check for item in result['mapped'] for check in item['checks']}
+            all_checks = any(not item['checks'] for item in result['mapped'])
+            result['mapped'].extend(item for item in unchanged
+                                    if all_checks or not item['checks'] or not affected.isdisjoint(item['checks']))
         result['mapped'].sort(key=lambda item: item['path'])
         result['unsupported'].sort(key=lambda item: (item['path'] or '', item['reason']))
         result['unmapped'] = [changes[p] for p in sorted(changes)
@@ -572,7 +592,9 @@ def describe(item):
         path = f'{path} -> {item["new_path"]}'
     elif item.get('old_path'):
         path = f'{item["old_path"]} -> {path}'
-    label = CHANGES.get(item['change'], '대응 낡음')
+    label = CHANGES.get(item['change'], '대응 낡음' if item['stale'] else '미변경')
+    if 'role' in item:
+        label += ' ' + ROLES[item['role']]
     layers = f' [{", ".join(LAYERS[name] for name in item["layers"])}]' if item['layers'] else ''
     return f'{label} {path}{layers}{" (충돌 미해결)" if item.get("conflict") else ""}'
 

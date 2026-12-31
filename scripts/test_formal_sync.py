@@ -175,6 +175,32 @@ class SyncTest(unittest.TestCase):
         self.assertEqual([item['path'] for item in skill['unsupported']],
                          ['../x', 'covers[5]', 'data.bin', 'ignored.py', 'src', 'src/*.py', 'src/a.py'])
 
+    def test_unchanged_callers_and_observations_follow_only_the_affected_check(self):
+        self.start({'policy.py': 'value = 1\n', 'handler.py': 'def cancel(): pass\n',
+                    'ledger.py': 'def save(): pass\n', 'other.py': 'cost = 1\n'}, [
+            {'path': 'ledger.py', 'role': 'observation', 'symbols': ['save'], 'checks': ['refund']},
+            {'path': 'handler.py', 'role': 'caller', 'symbols': ['cancel'], 'checks': ['refund', 'charge']},
+            {'path': 'policy.py', 'checks': ['refund']},
+            {'path': 'other.py', 'role': 'caller', 'checks': ['charge']}])
+        self.assertEqual(self.skill(0)['mapped'], [])
+        self.put('policy.py', 'value = 2\n')
+        rows = self.skill(1)['mapped']
+        self.assertEqual([(row['path'], row.get('role'), row['change']) for row in rows],
+                         [('handler.py', 'caller', None), ('ledger.py', 'observation', None),
+                          ('policy.py', None, 'modified')])
+        self.assertFalse(any(row['stale'] or row['layers'] for row in rows[:2]))
+        text = self.run_cli('--skill', 'verify-a', code=1)
+        self.assertIn('미변경 호출자 handler.py', text)
+        self.assertIn('미변경 최종 관찰 지점 ledger.py', text)
+        self.put('policy.py', 'value = 1\n')
+        self.put('ledger.py', 'def write(): pass\n')
+        caller, observation = self.skill(1)['mapped']
+        self.assertEqual((caller['role'], observation['role'], observation['stale']), ('caller', 'observation', True))
+
+    def test_invalid_observation_role_is_not_silently_dropped(self):
+        self.start({'a.py': 'value = 1\n'}, [{'path': 'a.py', 'role': 'observaton'}])
+        self.assertIn('role', self.skill(2)['unsupported'][0]['reason'])
+
     def test_bad_markers_do_not_hide_other_skills(self):
         sync = self.start({'a.py': 'x = 1\n'}, [{'path': 'a.py'}])
         other = '.agents/skills/verify-b/coverage.json'

@@ -2,16 +2,32 @@
 
 import hashlib
 import json
+import os
+import re
 
 if __package__:
     from .formal_contract import HIT_FIELDS, hit_counts, validate_minimums
+    from .formal_mutations import detection_problem, minimum_rounds
 else:
     from formal_contract import HIT_FIELDS, hit_counts, validate_minimums
+    from formal_mutations import detection_problem, minimum_rounds
 
 
 # Gaps and not_applicable share the lowest rank: reviewing a gap as not applicable is not a loss.
 RANK = {'direct': 2, 'partial': 1, 'none': 0, 'unclassified': 0, 'not_applicable': 0}
 AXES = ('설계', '구현')
+
+
+def completion_pin(protection, guard):
+    """A trusted job keeps the pin even if a change deletes both the list and the recipe option."""
+    pin = os.environ.get('FORMAL_GUARD_SHA256')
+    if not guard:
+        if pin is not None or any(protection.values()):
+            raise ValueError('보호 대상이 있는 완료 검사에는 --guard 기준 보고서가 필요합니다')
+        return None
+    if not pin or not re.fullmatch('[0-9a-f]{64}', pin):
+        raise ValueError('FORMAL_GUARD_SHA256에 이전 채택 보고서의 소문자 SHA-256을 별도로 고정하세요')
+    return pin
 
 
 def mapping(value, where):
@@ -49,6 +65,7 @@ def load(report, where):
         for field in ('axis', 'target', 'check', 'expected', 'description', 'verdict'):
             if not isinstance(item.get(field), str) or not item[field].strip():
                 raise ValueError(f'{where}.mutations.{key}.{field}: 보호할 변형 정보가 없습니다')
+        minimum_rounds(key, item)
         protected[key] = item
     return rules, tags, axes, mapping(report.get('scenarios'), f'{where}.scenarios'), protected
 
@@ -192,6 +209,29 @@ def _rule_review(rule, previous, current, old, new):
     return {'change_hash': digest, 'status': status, 'rows': changed, 'scenarios': tags, **checks}
 
 
+def _input_reviews(protected, old, new):
+    """Advisory only: an input change is not proof of a changed business rule."""
+    candidates = {}
+    for axis, before, after in zip(('design', 'properties'), old, new):
+        links = {}
+        for table in ('rules', 'boundaries'):
+            for key, row in after[table].items():
+                rule = key.partition('/')[0]
+                if rule in protected:
+                    for check in row.get('checks', ()):
+                        links.setdefault(check, set()).add(rule)
+        for check in sorted(links.keys() & before['results'].keys() & after['results'].keys()):
+            prior = mapping(mapping(before['results'][check], check).get('run', {}), f'{check}.run')
+            latest = after['results'][check].get('run')
+            if not prior or not latest or latest['origin'] == 'previous':
+                continue
+            # Old and external reports may only carry the broader execution fingerprint.
+            field = 'sources_hash' if 'sources_hash' in prior and 'sources_hash' in latest else 'input_hash'
+            if prior.get(field) != latest[field]:
+                candidates[check] = {'axis': axis, 'rules': sorted(links[check]), 'basis': field}
+    return candidates
+
+
 def regressions(previous, current):
     """List protected coverage losses from two `formal_coverage.report` outputs carrying `protection`.
 
@@ -218,10 +258,11 @@ def regressions(previous, current):
                        if old_mutants[key][field] != item[field]]
             if changed:
                 found.append(f'변형 {key}: 필수 검출 조건 변경 ({", ".join(changed)})')
-        if item['verdict'] != 'detected':
-            found.append(f'변형 {key}: 필수 결함을 검출하지 못했습니다 ({item["verdict"]})')
-        elif rounds := item.get('unmet_rounds'):
-            found.append(f'변형 {key}: 필수 결함을 검출하지 못한 회차 {rounds}')
+            before, after = minimum_rounds(key, old_mutants[key]), minimum_rounds(key, item)
+            if after < before:
+                found.append(f'변형 {key}: min_rounds 하한 축소 ({before} → {after})')
+        if problem := detection_problem(item):
+            found.append(f'변형 {key}: {problem}')
     current['review_changes'] = {}
     for name in sorted(old_rules | new_rules):
         found += rule_regressions(name, old_axes, new_axes)
@@ -229,6 +270,7 @@ def regressions(previous, current):
             current['review_changes'][name] = change
             if change['status'] != 'reviewed':
                 found.append(f"규칙 {name}: 변경 전후 검사별 재검토 근거가 필요합니다 ({change['status']})")
+    current['review_candidates'] = _input_reviews(old_rules | new_rules, old_axes, new_axes)
     old_minimums = validate_minimums(previous.get('minimums', {}))
     new_minimums = validate_minimums(current.get('minimums', {}))
     old_policy = mapping(previous.get('check_policy', {}), 'previous.check_policy')

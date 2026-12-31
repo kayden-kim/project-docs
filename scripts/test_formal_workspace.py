@@ -118,6 +118,22 @@ class WorkspaceTest(unittest.TestCase):
         with self.assertRaises(KeyError):
             ws.prefetch(['d/0', 'absent'])
 
+    def test_a_later_stage_reports_only_its_new_reads(self):
+        sizes = {f'd/{index}': index for index in range(40)}
+        for name, size in sizes.items():
+            self.put(name, b'x' * size)
+        with patch.object(formal_workspace, '_hash', wraps=formal_workspace._hash) as hashing:
+            ws = Workspace()
+            ws['d/3']
+            skip = ws.hashed
+            ws.prefetch(ws.names)  # 39 pending names take the parallel lanes.
+            later = list(ws.reads(skip))
+            self.assertEqual(sorted((name, size) for name, size, _ in later),
+                             sorted((name, size) for name, size in sizes.items() if name != 'd/3'))
+            self.assertEqual(list(ws.reads(ws.hashed)), [])
+            self.assertEqual((next(iter(ws.reads()))[0], ws.size('d/3')), ('d/3', 3))
+            self.assertEqual(hashing.call_count, len(sizes))
+
     def test_prefetch_keeps_link_fingerprints(self):
         self.put('target', b'content')
         self.put('other', b'other')

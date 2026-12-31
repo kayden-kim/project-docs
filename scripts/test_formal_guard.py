@@ -64,6 +64,21 @@ class GuardTest(unittest.TestCase):
                           checks={'logged': 'failed'})
         self.assertEqual(regressions(summary(), current), [])
 
+    def test_only_changes_to_protected_sources_suggest_review_without_requiring_approval(self):
+        old, new = summary(), summary()
+        for report in (old, new):
+            report['results']['race']['run']['sources_hash'] = 'a' * 64
+            report['results']['retry']['run']['sources_hash'] = 'b' * 64
+        new['results']['race']['run']['input_hash'] = 'environment-only'
+        new['results']['retry']['run']['sources_hash'] = 'c' * 64
+        new['properties']['results']['native']['run']['input_hash'] = 'legacy-receipt'
+        new['results']['logged']['run']['input_hash'] = 'unprotected'
+        self.assertEqual(regressions(old, new), [])
+        self.assertEqual(new['review_changes'], {})
+        self.assertEqual(new['review_candidates'], {
+            'retry': {'axis': 'design', 'rules': ['refund'], 'basis': 'sources_hash'},
+            'native': {'axis': 'properties', 'rules': ['refund'], 'basis': 'input_hash'}})
+
     def test_review_is_bound_to_the_rule_boundary_and_both_sets_of_checks(self):
         before = summary()
         rule = dict(RULE, description='주문마다 7일 안에 한 번만 환불')
@@ -253,7 +268,13 @@ class GuardTest(unittest.TestCase):
         del after['check_policy']['native']['required_test_classes']
         self.assert_messages(regressions(before, after), ('once.repeat', '삭제'), ('retry.lost', '삭제'))
 
-    def test_minimums_protect_bounds_not_the_observed_depth(self):
+    def test_protected_reach_floors_cannot_be_lowered_or_replaced_by_larger_limits(self):
+        old, new = summary(), summary()
+        old['minimums'] = {'retry': {'depth': 5}, 'native': {'max_sequence': 8}}
+        new['minimums'] = {'retry': {'depth_limit': 30}, 'native': {'sequence_limit': 90, 'max_sequence': 7}}
+        self.assert_messages(regressions(old, new), ('native', 'max_sequence', '8 → 7'), ('retry', 'depth', '삭제'))
+
+    def test_configured_bounds_alone_do_not_protect_observed_depth(self):
         old = summary()
         old['minimums'] = {'native': {'cases': 100, 'sequence_limit': 8},
                            'retry': {'depth_limit': 12}, 'logged': {'cases': 10}}

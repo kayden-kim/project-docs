@@ -8,8 +8,9 @@ JSON report. It never runs checks or changes the repository.
 
 History file (`repository` and log paths are relative to its folder):
   {"repository": "../product", "rounds": 3,
-   "sides": {NAME: {"kind": "unit|generated|conformance", "provenance": "then|regression"}},
-   "defects": {ID: {"old": COMMIT, "fixed": COMMIT, "sides": {NAME: EXPECTED_VIOLATION}}},
+   "sides": {NAME: {"kind": "unit|generated|conformance", "provenance": "pre-discovery|then|regression"}},
+   "defects": {ID: {"old": COMMIT, "fixed": COMMIT, "sides": {NAME: EXPECTED_VIOLATION},
+                    "discovery": DISCOVERY}},
    "runs": [{"defect", "side", "round", "version": "old|fixed", "log", "log_hash", "exit", "duration_ns"}]}
 List `runs` in execution order. `exit` is null for a timeout. `duration_ns` covers the whole command.
 
@@ -20,16 +21,35 @@ Each log holds one line that the check's adapter printed after judging:
 A `then` check's paths must hold the same content in the old revision. Put the run's identity (round, version,
 start time) in each log: two equal logs are rejected.
 
+`then` shows only that the check files were in the old revision, which may postdate the discovery, and says
+nothing about when the input or seed was chosen. A `pre-discovery` side is the stricter mode. A defect with such
+sides, and only such a defect, declares
+  DISCOVERY = {"cutoff": COMMIT, "disclosed_at": ISO_8601_WITH_OFFSET, "record": TEXT,
+               "recipes": {NAME: PATH_IN_CUTOFF}}   one entry per pre-discovery side of the defect
+`cutoff` is a strict ancestor of `old` with a committer time before `disclosed_at`. `record` says where the
+disclosure time comes from. Each recipe is a JSON file committed in `cutoff`:
+  {"check": STR, "input_hash": SHA256, "seed": INT|null, "sources": [PATH, ...]}
+A `generated` recipe needs an integer seed. Receipts must report the recipe's check, input hash and seed, and
+exactly its sources with their content in `cutoff`. `input_hash` has to cover whatever selects the inputs,
+including the generator settings and case budget.
+
+A `pre-discovery` detection is a replay made now: a check and input already committed at the cutoff tell the old
+revision from the fixed one. It does not show that CI or anyone ran them or saw the defect. Git does not prove
+when a commit was made or published, `disclosed_at` and `record` are not verified, and nothing shows that a
+recipe was chosen without knowing the defect.
+
 A side detects a defect when the old revision reports the expected violation and the fixed revision passes.
 It misses when both pass although some side reproduced the defect. Everything else is inconclusive.
 
 Use FILE [FILE ...] --compare unit generated to compare two named sides from one or more archives.
+Both sides need the same provenance.
 Only stable results of the same defects, kind per side and provenance are paired. Times stay per archive.
 Exit: 0 complete, 1 incomplete, 2 invalid input. With --compare, every defect must have a stable pair.
 Without --compare, every declared side must be conclusive and stable.
 """
 
 import argparse
+from datetime import datetime
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -39,11 +59,11 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True
-from formal_contract import fields, read, text, unique_keys
+from formal_contract import fields, read, text, unique_ids, unique_keys
 
 
 KINDS = ('unit', 'generated', 'conformance')
-PROVENANCE = ('then', 'regression')
+PROVENANCE = ('pre-discovery', 'then', 'regression')
 VERSIONS = ('old', 'fixed')
 STATUSES = ('passed', 'violation', 'error')
 OUTCOMES = ('detected', 'missed', 'inconclusive', 'unstable')
@@ -77,26 +97,89 @@ def git(repository, *args):
     return subprocess.run(['git', '-C', str(repository), *args], capture_output=True)
 
 
+def commit(repository, revision, where):
+    matches(COMMIT, revision, where)
+    found = git(repository, 'rev-parse', '--verify', '--quiet', f'{revision}^{{commit}}')
+    require(found.stdout.strip().decode() == revision, f'{where}: 저장소에 없는 커밋입니다')
+    return revision
+
+
+def precedes(repository, earlier, later):
+    return earlier != later and git(repository, 'merge-base', '--is-ancestor', earlier, later).returncode == 0
+
+
+def committed(repository, revision, path, where):
+    """A file as the revision holds it, with LF line endings, or None when it has no such file."""
+    pure = PurePosixPath(path)
+    require(not pure.anchor and '..' not in pure.parts and '\\' not in path,
+            f'{where}: 저장소 기준 상대 경로가 필요합니다: {path}')
+    blob = git(repository, 'cat-file', 'blob', f'{revision}:{path}')
+    return None if blob.returncode else blob.stdout.replace(b'\r\n', b'\n')
+
+
+def frozen_recipes(key, defect, sides, repository):
+    """What each pre-discovery side must replay, read from Git as the cutoff holds it."""
+    early = {name for name in defect['sides'] if sides[name]['provenance'] == 'pre-discovery'}
+    if not early:
+        require('discovery' not in defect, f'{key}: pre-discovery 검사가 없으면 discovery를 적지 않습니다')
+        return {}
+    where = f'{key}.discovery'
+    require('discovery' in defect, f'{key}: pre-discovery 검사에는 discovery가 필요합니다')
+    discovery = defect['discovery']
+    fields(discovery, {'cutoff', 'disclosed_at', 'record', 'recipes'}, set(), where)
+    cutoff = commit(repository, discovery['cutoff'], f'{where}.cutoff')
+    require(precedes(repository, cutoff, defect['old']), f'{where}.cutoff: old보다 앞선 조상 커밋이어야 합니다')
+    text(discovery['record'], f'{where}.record')
+    try:
+        disclosed = datetime.fromisoformat(text(discovery['disclosed_at'], f'{where}.disclosed_at'))
+    except ValueError:
+        disclosed = None
+    require(disclosed is not None and disclosed.tzinfo is not None,
+            f'{where}.disclosed_at: 시간대가 있는 ISO 8601 시각이 필요합니다')
+    made = git(repository, 'log', '-1', '--no-show-signature', '--format=%ct', cutoff)
+    require(int(made.stdout) < disclosed.timestamp(), f'{where}: cutoff 커밋 시각이 disclosed_at보다 앞서야 합니다')
+
+    recipes = mapping(discovery['recipes'], f'{where}.recipes')
+    require(recipes.keys() == early, f'{where}.recipes: pre-discovery 검사마다 하나씩 필요합니다: {sorted(early)}')
+    frozen = {}
+    for name, path in recipes.items():
+        label = f'{where}.recipes.{name}'
+        content = committed(repository, cutoff, text(path, label), label)
+        require(content is not None, f'{label}: cutoff에 없는 레시피입니다: {path}')
+        try:
+            recipe = json.loads(content.decode('utf-8'), object_pairs_hook=unique_keys)
+        except ValueError as error:
+            raise ValueError(f'{label}: {error}') from error
+        fields(recipe, {'check', 'input_hash', 'seed', 'sources'}, set(), label)
+        text(recipe['check'], f'{label}.check')
+        matches(SHA256, recipe['input_hash'], f'{label}.input_hash')
+        seed = recipe['seed']
+        require(seed is None or type(seed) is int, f'{label}.seed: 정수나 null이 필요합니다')
+        require(seed is not None or sides[name]['kind'] != 'generated', f'{label}: 생성 검사는 정수 seed를 고정해야 합니다')
+        require(unique_ids(recipe['sources'], f'{label}.sources'), f'{label}.sources: 검사 소스가 필요합니다')
+        sources = {}
+        for source in recipe['sources']:
+            body = committed(repository, cutoff, source, label)
+            require(body is not None, f'{label}: cutoff에 없는 검사 소스입니다: {source}')
+            sources[source] = hashlib.sha256(body).hexdigest()
+        frozen[key, name] = recipe['check'], recipe['input_hash'], seed, sources
+    return frozen
+
+
 def declarations(data, repository):
-    """Sides and defects. Every revision pair must be real and ordered in the product history."""
+    """Sides, defects and frozen recipes. Every revision pair must be real and ordered in the product history."""
     sides = mapping(data['sides'], 'sides')
     for name, side in sides.items():
         text(name, 'sides')
         fields(side, {'kind', 'provenance'}, set(), name)
         require(side['kind'] in KINDS, f'{name}.kind: {KINDS} 중 하나여야 합니다')
         require(side['provenance'] in PROVENANCE, f'{name}.provenance: {PROVENANCE} 중 하나여야 합니다')
-    defects, seen = mapping(data['defects'], 'defects'), set()
+    defects, seen, frozen = mapping(data['defects'], 'defects'), set(), {}
     for key, defect in defects.items():
         text(key, 'defects')
-        fields(defect, {'old', 'fixed', 'sides'}, set(), key)
-        for version in VERSIONS:
-            revision = defect[version]
-            matches(COMMIT, revision, f'{key}.{version}')
-            found = git(repository, 'rev-parse', '--verify', '--quiet', f'{revision}^{{commit}}')
-            require(found.stdout.strip().decode() == revision, f'{key}.{version}: 저장소에 없는 커밋입니다')
-        old, fixed = defect['old'], defect['fixed']
-        require(old != fixed and git(repository, 'merge-base', '--is-ancestor', old, fixed).returncode == 0,
-                f'{key}: fixed는 old 뒤의 다른 커밋이어야 합니다')
+        fields(defect, {'old', 'fixed', 'sides'}, {'discovery'}, key)
+        old, fixed = (commit(repository, defect[version], f'{key}.{version}') for version in VERSIONS)
+        require(precedes(repository, old, fixed), f'{key}: fixed는 old 뒤의 다른 커밋이어야 합니다')
         expected = mapping(defect['sides'], f'{key}.sides')
         require(expected.keys() <= sides.keys(), f'{key}: 선언하지 않은 side: {sorted(expected.keys() - sides.keys())}')
         for name, violation in expected.items():
@@ -104,9 +187,10 @@ def declarations(data, repository):
         identity = (old, fixed, frozenset(expected.values()))
         require(identity not in seen, f'{key}: 같은 수정 전후와 위반을 다른 결함으로 다시 셀 수 없습니다')
         seen.add(identity)
+        frozen.update(frozen_recipes(key, defect, sides, repository))
     used = {name for defect in defects.values() for name in defect['sides']}
     require(used == sides.keys(), f'비교할 결함이 없는 검사입니다: {sorted(sides.keys() - used)}')
-    return sides, defects
+    return sides, defects, frozen
 
 
 def receipt(content, where):
@@ -173,22 +257,21 @@ def recorded_runs(data, folder, defects, files, hashes):
     return runs, conditions, order
 
 
-def verify_conditions(conditions, sides, defects, repository):
+def verify_conditions(conditions, sides, defects, frozen, repository):
     checks = {}
-    for (key, side), (check, _, _, sources) in conditions.items():
+    for (key, side), (check, input_hash, seed, sources) in conditions.items():
         other = checks.setdefault((key, check), side)
         require(other == side, f'{key}: {other}와 {side}는 같은 검사입니다: {check}')
-        if sides[side]['provenance'] != 'then':
-            continue
-        old = defects[key]['old']
-        for path, digest in sources.items():
-            pure = PurePosixPath(path)
-            require(not pure.anchor and '..' not in pure.parts and '\\' not in path,
-                    f'{key}/{side}: 저장소 기준 상대 경로가 필요합니다: {path}')
-            blob = git(repository, 'cat-file', 'blob', f'{old}:{path}')
-            require(blob.returncode == 0
-                    and hashlib.sha256(blob.stdout.replace(b'\r\n', b'\n')).hexdigest() == digest,
-                    f'{key}/{side}: 수정 전 버전에 있던 당시 검사가 아닙니다: {path}')
+        provenance = sides[side]['provenance']
+        if provenance == 'pre-discovery':
+            *identity, held = frozen[key, side]
+            require([check, input_hash, seed] == identity, f'{key}/{side}: cutoff에 고정한 검사·입력·시드와 다릅니다')
+            require(sources == held, f'{key}/{side}: cutoff에 고정한 검사 소스와 실행한 소스가 다릅니다')
+        elif provenance == 'then':
+            for path, digest in sources.items():
+                content = committed(repository, defects[key]['old'], path, f'{key}/{side}')
+                require(content is not None and hashlib.sha256(content).hexdigest() == digest,
+                        f'{key}/{side}: 수정 전 버전에 있던 당시 검사가 아닙니다: {path}')
 
 
 def judge(old, fixed, expected):
@@ -258,10 +341,10 @@ def evaluate(path, *, files=None, hashes=None):
     integer(data['rounds'], 'rounds', 1)
     repository = folder / text(data['repository'], 'repository')
     require(git(repository, 'rev-parse', '--git-dir').returncode == 0, f'Git 저장소가 아닙니다: {repository}')
-    sides, defects = declarations(data, repository)
+    sides, defects, frozen = declarations(data, repository)
     runs, conditions, order = recorded_runs(data, folder, defects, set() if files is None else files,
                                            set() if hashes is None else hashes)
-    verify_conditions(conditions, sides, defects, repository)
+    verify_conditions(conditions, sides, defects, frozen, repository)
 
     report = {}
     for key, defect in defects.items():
@@ -277,6 +360,9 @@ def evaluate(path, *, files=None, hashes=None):
             side: {**sides[side], 'expected': defect['sides'][side], **side_report(
                 [unknown if row[0] == 'passed' else row for row in rows], runs, key, side, alternates)}
             for side, rows in judged.items()}}
+        if 'discovery' in defect:
+            report[key]['discovery'] = {name: defect['discovery'][name]
+                                        for name in ('cutoff', 'disclosed_at', 'record')}
     return {'rounds': data['rounds'], 'defects': report,
             'sides': {name: side_totals(name, spec, report) for name, spec in sides.items()}}
 
@@ -313,7 +399,8 @@ def compare(paths, left, right):
             a, b = (outcomes[name] == 'detected' for name in (left, right))
             groups['both' if a and b else 'left_only' if a else 'right_only' if b else 'neither'].append(sample)
     require(len(labels) == 2, '비교할 두 검사 이름을 모두 이력에서 확인해야 합니다')
-    require(labels[left]['provenance'] == labels[right]['provenance'], '당시 검사와 사후 회귀 시험은 따로 비교하세요')
+    require(labels[left]['provenance'] == labels[right]['provenance'],
+            '발견 전 검사·당시 검사·사후 회귀 시험은 따로 비교하세요')
     count = sum(map(len, groups.values()))
     paired = {'left': left, 'right': right, 'sides': labels, 'total': count + len(excluded), 'paired': count,
               'detected': {left: len(groups['both']) + len(groups['left_only']),

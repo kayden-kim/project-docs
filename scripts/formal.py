@@ -5,6 +5,7 @@
 """Select verification skills by their inputs, not by the model's sync commit."""
 
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from itertools import chain, groupby
@@ -35,6 +36,10 @@ MANIFEST_SCHEMA = Path('docs/templates/formal-manifest.v1.schema.json')
 OUTPUT = Path('.work/reports/formal')
 INVENTORY = Path('formal-coverage.json')
 BASE_ENV = ('PATH', 'SystemRoot', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'LANG')
+# Not compared as unclassified files. Reporting is downstream of execution; an actual check of these tools
+# still declares them in inputs.
+IGNORED = frozenset(('README.md', INVENTORY.as_posix(), 'scripts/formal_coverage.py', 'scripts/formal_impact.py',
+                     'scripts/formal_guard.py', 'scripts/formal_mutations.py', 'scripts/formal_verify.py'))
 
 
 def digest(value):
@@ -102,7 +107,8 @@ class SharedInputs:
                 raise ValueError('검증 중 입력이 바뀌었습니다. 정상 실행 근거를 저장하지 않습니다')
             self.shared, self.encoded, self.ref = expected.shared, expected.encoded, expected.ref
         self.comparisons = {}
-        self.changed = set()
+        self.changed = {}  # path that differs from a compared record -> added, modified or removed
+        self.unclassified_reruns = set()  # passed checks whose group's only input difference is in `changed`
 
     def path(self, ref):
         return OUTPUT / 'inputs' / f'{ref}.json'
@@ -132,8 +138,94 @@ class SharedInputs:
                 changed = tuple(sorted(name for name in names
                                        if name not in self.files.names or old.get(name) != self.files[name]))
                 self.comparisons[ref] = changed
-                self.changed.update(changed)
+                for name in changed:
+                    kind = 'removed' if name not in self.files.names else 'modified' if name in old else 'added'
+                    self.changed.setdefault(name, kind)
         return self.comparisons[ref]
+
+
+def parent(name):
+    return name.rpartition('/')[0] or '.'
+
+
+def input_stage(files, unclassified, skip, list_ns, elapsed_ns):
+    """What one stage listed and fingerprinted, and its unclassified worker ns per directory.
+
+    `work_ms` sums concurrent reads; only `list_ms` and `read_wall_ms` are wall time.
+    """
+    totals = {'unclassified': [0, 0, 0], 'other': [0, 0, 0]}
+    folders = Counter()
+    for name, size, ns in files.reads(skip):
+        total = totals['other']
+        if name in unclassified:
+            total = totals['unclassified']
+            folders[parent(name)] += ns
+        total[0] += 1
+        total[1] += size
+        total[2] += ns
+    stage = {'list_ms': milliseconds(list_ns), 'read_wall_ms': milliseconds(elapsed_ns - list_ns),
+             **{source: {'files': count, 'bytes': size, 'work_ms': milliseconds(ns)}
+                for source, (count, size, ns) in totals.items()}}
+    return stage, folders
+
+
+def unclassified_summary(shared, work, limit=10):
+    """Unclassified inputs by directory: those that changed first, then the most expensive to read.
+
+    A comparison needs an earlier record, so `changed` and `rerun` are None, not zero, without one.
+    """
+    compared = any(changes is not None for changes in shared.comparisons.values())
+    rows = {}  # directory -> [files, bytes, changed]
+    for name in shared.shared:
+        row = rows.setdefault(parent(name), [0, 0, 0])
+        row[0] += 1
+        row[1] += shared.files.size(name)
+    for name in shared.changed:
+        rows.setdefault(parent(name), [0, 0, 0])[2] += 1
+    ordered = sorted(rows, key=lambda path: (-rows[path][2], -work[path], -rows[path][0], path))
+    listed, omitted = ordered[:limit], ordered[limit:]
+    # Declared neighbours suggest a registration that missed a file rather than an unrelated directory.
+    registered = dict.fromkeys(listed, 0)
+    if listed:
+        for name in shared.files.names:
+            folder = parent(name)
+            if folder in registered and name not in shared.shared and name not in IGNORED:
+                registered[folder] += 1
+    kinds = Counter(shared.changed.values())
+    return {
+        'files': len(shared.shared), 'bytes': sum(row[1] for row in rows.values()),
+        'changed': {kind: kinds[kind] for kind in ('added', 'modified', 'removed')} if compared else None,
+        'rerun': {'checks': len(shared.unclassified_reruns), 'check_ms': None} if compared else None,
+        'paths': [{'path': path, 'files': rows[path][0], 'bytes': rows[path][1],
+                   'changed': rows[path][2] if compared else None, 'registered': registered[path],
+                   'collect_work_ms': milliseconds(work[path]), 'recheck_work_ms': None} for path in listed],
+        'omitted': {'paths': len(omitted), 'files': sum(rows[path][0] for path in omitted),
+                    'bytes': sum(rows[path][1] for path in omitted),
+                    'changed': sum(rows[path][2] for path in omitted) if compared else None},
+    }
+
+
+def work_share(stage):
+    unclassified, other = stage['unclassified']['work_ms'], stage['other']['work_ms']
+    return f'미분류 {unclassified:g} ms / 전체 {round(unclassified + other, 3):g} ms (병렬 작업 합산)'
+
+
+def print_unclassified(collect, summary, limit=5):
+    paths = summary['paths']
+    if not paths:
+        return
+    changed = summary['changed']
+    delta = ('비교한 기록 없음' if changed is None else
+             f"추가 {changed['added']} · 수정 {changed['modified']} · 삭제 {changed['removed']}")
+    print(f"미분류 입력 {summary['files']}개 {summary['bytes']}바이트 · 이번 지문 {collect['unclassified']['files']}개 · "
+          f'지문 작업 {work_share(collect)} · 변경 {delta}')
+    for row in paths[:limit]:
+        note = '' if row['changed'] is None else f" · 변경 {row['changed']}개"
+        print(f"  {row['path']}: {row['files']}개 {row['bytes']}바이트 · 작업 {row['collect_work_ms']:g} ms{note} · "
+              f"같은 폴더의 등록 입력 {row['registered']}개")
+    if remaining := len(paths[limit:]) + summary['omitted']['paths']:
+        print(f'  외 {remaining}개 폴더')
+    print('  어느 명세의 inputs에도 없어 바뀌면 모든 묶음을 선택합니다. 검사가 읽는 파일은 그 명세의 inputs에 등록하세요', flush=True)
 
 
 def environment(data):
@@ -321,9 +413,7 @@ def snapshot(scope='formal', target=None, *, require_inventory=False, workspace=
     groups = property_folders()
     extended = scope == 'properties-extended'
     native = scope.startswith('properties')
-    # Reporting is downstream of execution. An actual check of these tools still declares them in inputs.
-    unknown = files.names - {'README.md', INVENTORY.as_posix(), 'scripts/formal_coverage.py', 'scripts/formal_impact.py',
-                             'scripts/formal_guard.py', 'scripts/formal_mutations.py', 'scripts/formal_verify.py'}
+    unknown = files.names - IGNORED
     unregistered = set(files.under(PROPERTIES.as_posix()))
     commands = {}
     for folder in [*models, *groups]:
@@ -406,8 +496,10 @@ def previous(name):
 
 
 def input_hashes(keys):
-    common = digest({key: value for key, value in keys.items() if key != 'contracts'})
-    return {check: digest((common, check, contract)) for check, contract in keys['contracts'].items()}
+    # Compare declared files separately from tool, environment, rule and unclassified changes.
+    sources = digest(keys['files'])
+    common = digest({key: sources if key == 'files' else value for key, value in keys.items() if key != 'contracts'})
+    return sources, {check: digest((common, check, contract)) for check, contract in keys['contracts'].items()}
 
 
 def reason(plan, record, shared):
@@ -423,13 +515,20 @@ def reason(plan, record, shared):
     unknown = shared.changes(old['미분류 경로'])
     if unknown is None:
         return '공통 입력 지문 누락 또는 손상'
+    if unknown and not changed:
+        # A failed check or a changed rule would run again anyway.
+        shared.unclassified_reruns.update(
+            check for check in commands
+            if old['contracts'].get(check) == keys['contracts'][check]
+            and record['results'].get(check, {}).get('status') == 'passed')
     changed.extend(f'미분류 {path}' for path in unknown)
     if changed:
         return ', '.join(changed[:5]) + (f' 외 {len(changed) - 5}개' if len(changed) > 5 else '')
     if record['results'].keys() != commands.keys():
         return '검사 결과 누락'
-    fingerprints = input_hashes(old)
-    if any(item['run']['input_hash'] != fingerprints.get(check) for check, item in record['results'].items()):
+    sources, fingerprints = input_hashes(old)
+    if any(item['run']['input_hash'] != fingerprints.get(check) or item['run'].get('sources_hash') != sources
+           for check, item in record['results'].items()):
         return '실행 입력 지문 불일치'
     return ''
 
@@ -650,8 +749,9 @@ def run_check(task, *, pending, fingerprints, scope, run_id, revision):
                 else:
                     item = dict(status='not_run', reason=f'결과 수집 오류: {error}', collected=0, executed=0, skipped=0)
             item['evidence'] = log.as_posix()
+            sources, hashes = fingerprints[name]
             item['run'] = dict(id=run_id, at=at, revision=revision, scope=scope, origin='executed', observed=complete,
-                               input_hash=fingerprints[name][check], log_hash=file_hash(log), duration_ms=elapsed)
+                               input_hash=hashes[check], sources_hash=sources, log_hash=file_hash(log), duration_ms=elapsed)
             if scope == 'properties':
                 # This runner already allocates one execution ID per batch. External workers may have their own IDs.
                 item['run']['batch_id'] = run_id
@@ -834,6 +934,13 @@ def dispatch(args, *, workspace=None):
     workers = min(args.jobs, scheduled)
     print(f'입력 {collect_ms} ms ({hashed}/{len(files.names)}개 지문 계산), 선정 {plan_ms} ms · '
           f'검사 예정 {scheduled}, 재사용 {reused}, 제외 {excluded}, 동시 실행 상한 {workers}', flush=True)
+    # A snapshot shared with the previous scope was listed there.
+    collected, work = input_stage(files, shared.shared, previous_files,
+                                  0 if workspace is not None else files.list_ns, collect_ns)
+    unclassified = unclassified_summary(shared, work)
+    print_unclassified(collected, unclassified)
+    if unclassified['rerun'] and unclassified['rerun']['checks']:
+        print(f"미분류 변경만 입력 차이인 통과 검사 {unclassified['rerun']['checks']}개를 다시 선택", flush=True)
     if serial:
         print(f'단독 실행 지정: {", ".join(sorted(serial))}', flush=True)
     if args.plan:
@@ -877,6 +984,17 @@ def dispatch(args, *, workspace=None):
     rate = round(100 * reused / total, 2) if axis == 'results' and total else None
     execute_ms = milliseconds(finished - executing) if pending else 0
     recheck_ms = milliseconds(checked - finished)
+    rechecked = None
+    if pending:
+        rechecked, work = input_stage(refreshed.files, shared.shared, 0,
+                                      refreshed.files.list_ns, refreshed.files.elapsed_ns)
+        for row in unclassified['paths']:
+            row['recheck_work_ms'] = milliseconds(work[row['path']])
+    if rerun := unclassified['rerun']:
+        rerun['check_ms'] = round(sum(
+            record['results'][check]['run']['duration_ms']
+            for record in (records.values() if pending else ())
+            for check in shared.unclassified_reruns & record['results'].keys()), 3)
     batch['metrics'] = {
         'collect_ms': collect_ms, 'plan_ms': plan_ms, 'execute_ms': execute_ms, 'recheck_ms': recheck_ms,
         'files': len(files.names), 'hashed_files': hashed, 'hashed_bytes': files.bytes_hashed - previous_bytes,
@@ -889,10 +1007,16 @@ def dispatch(args, *, workspace=None):
         'elapsed_ms': milliseconds(perf_counter_ns() - start),
         'jobs': workers, 'serial': sorted(serial),
         'reasons': reasons, 'unclassified_changes': sorted(shared.changed),
+        'input_cost': {'collect': collected, 'recheck': rechecked, 'unclassified': unclassified},
     }
     receipt.write_text(json.dumps(batch, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     label = '해당 없음' if rate is None else f'{rate}%'
     print(f'검사 실행 {execute_ms} ms, 입력 재대조 {recheck_ms} ms · 설계 재사용률 {label}', flush=True)
+    if rechecked:
+        print(f"재대조 입력: 경로 열거 {rechecked['list_ms']:g} ms · 지문 경과 {rechecked['read_wall_ms']:g} ms · "
+              f'지문 작업 {work_share(rechecked)}', flush=True)
+    if rerun and rerun['checks']:
+        print(f"미분류 변경만 입력 차이였던 검사 {rerun['checks']}개의 검사 시간 합 {rerun['check_ms']:g} ms", flush=True)
     statuses = {item['status'] for item in batch[axis].values()}
     status = 2 if 'not_run' in statuses else int('failed' in statuses)
     return status, refreshed.files if pending else files

@@ -3,6 +3,7 @@
 from bisect import bisect_left
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -91,10 +92,11 @@ class Workspace:
             links[name] = link
         self._links = links
         self._sorted = sorted(links)
-        self._hashes = {}
+        self._hashes = {}  # name -> (fingerprint, bytes read, read ns), in read order
         self.names = links.keys()
         self.bytes_hashed = 0
-        self.elapsed_ns = perf_counter_ns() - start
+        # `elapsed_ns` is this listing plus the wall time of every later fingerprint phase.
+        self.list_ns = self.elapsed_ns = perf_counter_ns() - start
 
     def _check_directory(self, path, checked):
         """Record a directory that stays inside the work tree; return False if it leaves."""
@@ -112,21 +114,22 @@ class Workspace:
         return True
 
     def _fingerprint(self, name):
+        start = perf_counter_ns()
         link = self._links[name]
         path = os.path.join(self._root, name)
         if link:
-            return hashlib.sha256(json.dumps([os.readlink(path), link]).encode()).hexdigest(), 0
-        return _hash(path)
+            value, size = hashlib.sha256(json.dumps([os.readlink(path), link]).encode()).hexdigest(), 0
+        else:
+            value, size = _hash(path)
+        return value, size, perf_counter_ns() - start
 
     def __getitem__(self, name):
-        value = self._hashes.get(name)
-        if value is None:
-            start = perf_counter_ns()
-            value, size = self._fingerprint(name)
-            self.bytes_hashed += size
-            self._hashes[name] = value
-            self.elapsed_ns += perf_counter_ns() - start
-        return value
+        entry = self._hashes.get(name)
+        if entry is None:
+            entry = self._hashes[name] = self._fingerprint(name)
+            self.bytes_hashed += entry[1]
+            self.elapsed_ns += entry[2]
+        return entry[0]
 
     def prefetch(self, names):
         """Read just the requested content once. Measure wall time, not summed worker time."""
@@ -141,18 +144,25 @@ class Workspace:
         workers = 4
 
         def read_lane(first):
-            hashes, total = {}, 0
-            for index in range(first, len(pending), workers):
-                name = pending[index]
-                hashes[name], size = self._fingerprint(name)
-                total += size
-            return hashes, total
+            return {pending[index]: self._fingerprint(pending[index]) for index in range(first, len(pending), workers)}
 
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            for hashes, size in pool.map(read_lane, range(workers)):
-                self._hashes.update(hashes)
-                self.bytes_hashed += size
+            for entries in pool.map(read_lane, range(workers)):
+                self._hashes.update(entries)
+                self.bytes_hashed += sum(size for _, size, _ in entries.values())
         self.elapsed_ns += perf_counter_ns() - start
+
+    def reads(self, skip=0):
+        """(name, bytes, read ns) of the fingerprints computed after the first `skip`.
+
+        The ns of one file is its own thread's time: concurrent reads overlap, so a sum is not wall time.
+        """
+        for name, (_, size, ns) in islice(self._hashes.items(), skip, None):
+            yield name, size, ns
+
+    def size(self, name):
+        """Bytes read for an already fingerprinted name; a link reads none."""
+        return self._hashes[name][1]
 
     def require_link_targets(self, selected):
         # The link identifies the path; the target's own input entry fingerprints its contents.

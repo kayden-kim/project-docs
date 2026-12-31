@@ -62,6 +62,8 @@ class KitTest(unittest.TestCase):
         runner.write_text('raise RuntimeError("dirty tree")', encoding='utf-8')
 
     def setUp(self):
+        self.env = self.env.copy()
+        self.env.pop('FORMAL_GUARD_SHA256', None)
         tmp = tempfile.TemporaryDirectory(dir=self.source.parent, prefix='product ')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
@@ -174,8 +176,10 @@ import 'formal-kit.just'
                 self.assertIn('의존 관계', self.kit('check', code=1))
         self.wire(inventory="''")
         self.assertIn('formal_inventory', self.kit('check', code=1))
+        self.wire(evidence="'--jobs 32'")
+        self.kit('check')
         for evidence in ("'--guard'", "'--guard --guard'", "'--results a.json'", "'--guard a.json --guard b.json'",
-                         '`echo ran > marker`'):
+                         "'--jobs 0'", "'--jobs 33'", "'--jobs 1 --jobs 2'", '`echo ran > marker`'):
             with self.subTest(evidence=evidence):
                 self.wire(evidence=evidence)
                 self.assertIn('formal_evidence', self.kit('check', code=1))
@@ -196,6 +200,14 @@ import 'formal-kit.just'
         self.wire()
         self.assertIn('--guard', self.kit('check', code=1))
         self.wire(evidence=guard)
+        self.assertIn('FORMAL_GUARD_SHA256', self.kit('check', code=1))
+        self.env['FORMAL_GUARD_SHA256'] = 'a' * 64
+        self.kit('check')
+        # The pinned policy lives outside the proposed product changes.
+        self.rules()
+        self.wire()
+        self.assertIn('--guard', self.command('just', 'formal-kit-check', code=1))
+        self.wire(evidence=guard)
         self.kit('check')
 
         self.rules(scenarios=['orders.md:SCN-1'], mutations=['m'])
@@ -210,6 +222,71 @@ import 'formal-kit.just'
         self.wire(evidence=evidence, extra='alias accept := collect\ncollect out:\n    @echo {{out}}\n'
                                            'mutate out mode="full":\n    @echo {{out}} {{mode}}')
         self.kit('check')
+
+    def files(self):
+        return {path.relative_to(self.root).as_posix(): path.read_bytes() for path in self.root.rglob('*')
+                if path.is_file() and '.git' not in path.relative_to(self.root).parts}
+
+    def diagnose(self, status, code):
+        before = self.files()
+        output = self.kit('diagnose', self.root, code=code)
+        self.assertIn(f'상태: {status}:', output)
+        self.assertEqual(self.files(), before)  # No install, product run or bytecode.
+        return output
+
+    def test_diagnosis_asks_nothing_of_a_product_with_ordinary_tests(self):
+        self.write('justfile', 'verify:\n    echo ran > marker\n')
+        output = self.diagnose('not-adopted', 0)
+        self.assertNotIn(' install ', output)
+        # A pin from the trusted job means the list was adopted; deleting it is not a return to the minimum.
+        self.env['FORMAL_GUARD_SHA256'] = 'a' * 64
+        self.assertIn('formal-coverage.json', self.diagnose('misconfigured', 1))
+
+    def test_diagnosis_derives_the_minimum_setup_from_the_rule_list(self):
+        self.rules(design=False)
+        self.wire('verify:\n    echo ran > marker')
+        self.write('justfile', (self.root / 'justfile').read_text(encoding='utf-8').replace(
+            "import 'formal-kit.just'", ''))
+        output = self.diagnose('not-installed', 1)
+        self.assertIn('--features formal-verify properties\n', output)
+        self.assertIn("formal_evidence := ''", output)
+
+        self.rules(rules=['r'], scenarios=['orders.md:SCN-1'], mutations=['m'])
+        output = self.diagnose('not-installed', 1)
+        self.assertIn('--features formal formal-verify properties\n', output)
+        self.assertIn("formal_evidence := '--guard <", output)
+        self.assertIn('--scenario-target <', output)
+        self.assertIn('--mutation-target <', output)
+
+        self.rules()
+        data = json.loads((self.root / 'formal-coverage.json').read_bytes())
+        data['check_policy']['unit']['native_inputs'] = 'node'
+        self.write('formal-coverage.json', data)
+        self.assertIn('--features formal formal-verify native properties\n', self.diagnose('not-installed', 1))
+        self.write('formal-coverage.json', '{}')
+        self.kit('diagnose', self.root, code=2)
+
+    def test_diagnosis_of_a_partial_installation_keeps_installed_features(self):
+        self.rules()
+        self.install('formal', 'formal-sync')
+        self.wire()
+        output = self.diagnose('misconfigured', 1)
+        self.assertIn(f'--commit {self.first} --features formal formal-sync formal-verify properties\n', output)
+
+        self.install('formal', 'formal-sync', 'formal-verify', 'properties')
+        self.assertNotIn(' install ', self.diagnose('configured', 0))
+        self.wire(inventory="''")
+        output = self.diagnose('misconfigured', 1)
+        self.assertIn('formal_inventory', output)
+        self.assertNotIn(' install ', output)
+
+        # Installation would refuse drifted files, so diagnosis must not suggest it.
+        self.write('scripts/formal.py', '# local edit')
+        output = self.diagnose('misconfigured', 1)
+        self.assertIn('수정: scripts/formal.py', output)
+        self.assertNotIn(' install ', output)
+        (self.root / LOCK).unlink()
+        self.assertIn(LOCK, self.diagnose('misconfigured', 1))
 
     def test_upgrade_preserves_project_inputs_and_refuses_partial_migration(self):
         features = ('formal', 'formal-manifest', 'tlc')

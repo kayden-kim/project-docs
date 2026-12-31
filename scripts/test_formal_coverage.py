@@ -342,6 +342,28 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(sample(1, {}, before)['exploration_skipped'],
                          [{'check': 'native', 'metric': 'max_sequence', 'missing': 'previous'}])
 
+    def test_steady_totals_do_not_hide_a_lost_state_or_an_underexplored_test(self):
+        data = inventory(dict(RULE, checks=['retry'], properties={'coverage': 'direct', 'checks': ['native']}))
+        data['check_policy']['native'] = {'kind': 'generated', 'test_ids': ['normal', 'lost']}
+        data['check_policy']['retry']['required_states'] = {'lost': 1}
+
+        def sample(hits, lost, previous=None):
+            model = evidence('passed')
+            model['run']['workload'] = {'states': 300, 'state_hits': hits}
+            item = dict(evidence('passed', 'properties'), collected=2, executed=2, test_ids=['normal', 'lost'])
+            item['run']['workload'] = {'cases': 100, 'test_cases': {'normal': 100 - lost, 'lost': lost}}
+            return report(data, dict(results(retry=model), properties={'native': item}),
+                          adopted=ADOPTED, previous_report=previous)
+
+        current = sample({'lost': 1}, 10, sample({'lost': 50, 'old': 1}, 20))
+        self.assertEqual(current['exploration_warnings'], [
+            {'check': 'retry', 'metric': 'state_hits.lost', 'before': 50, 'after': 1},
+            {'check': 'native', 'metric': 'test_cases.lost', 'before': 20, 'after': 10}])
+        self.assertEqual(current['exploration_skipped'],
+                         [{'check': 'retry', 'metric': 'state_hits.old', 'missing': 'current'}])
+        for axis in (current, current['properties']):
+            self.assertEqual(axis['rules']['refund']['status'], 'passed')
+
     def test_timeout_limit_cannot_be_ignored_by_external_results(self):
         data = inventory(RULE)
         data['check_policy']['retry']['timeout_seconds'] = 1
@@ -497,8 +519,34 @@ class CoverageTest(unittest.TestCase):
         item['run']['workload'] = valid
         self.assertEqual(report(data, run, adopted=ADOPTED)['properties']['rules']['refund']['status'], 'passed')
 
+    def test_observed_floors_are_opt_in_kind_specific_and_cannot_be_met_by_configured_limits(self):
+        data = inventory(dict(RULE, checks=['retry'], properties={'coverage': 'direct', 'checks': ['native']}))
+        data['check_policy']['native'] = {'kind': 'generated'}
+        data['protection'] = {'rules': ['refund'], 'scenarios': []}
+        for check, field, stats in (('retry', 'depth', {'states': 30, 'depth_limit': 10}),
+                                    ('native', 'max_sequence', {'cases': 30, 'sequence_limit': 10})):
+            other = 'native' if check == 'retry' else 'retry'
+            with self.assertRaisesRegex(ValueError, field):
+                report(dict(data, minimums={other: {field: 3}}), adopted=ADOPTED)
+            data['minimums'] = {check: {field: 3}}
+            item = evidence('passed', 'formal' if check == 'retry' else 'properties')
+            run = results(retry=item) if check == 'retry' else dict(results(), properties={check: item})
+            for value in (None, 2, 11):
+                item['run']['workload'] = stats if value is None else dict(stats, **{field: value})
+                with self.subTest(check=check, value=value), self.assertRaisesRegex(ValueError, field):
+                    report(data, run, adopted=ADOPTED)
+            item['run']['workload'] = dict(stats, **{field: 3})
+            output = report(data, run, adopted=ADOPTED)
+            axis = output if check == 'retry' else output['properties']
+            self.assertEqual(axis['rules']['refund']['status'], 'passed')
+            item['status'] = 'failed'
+            item['run']['workload'] = stats
+            output = report(data, run, adopted=ADOPTED)
+            axis = output if check == 'retry' else output['properties']
+            self.assertEqual(axis['rules']['refund']['status'], 'failed')
+
     def test_invalid_minimums_and_empty_or_short_workloads_are_not_passes(self):
-        for limits in ({'retry': {}}, {'unmapped': {'cases': 1}}, {'retry': {'depth': 5}},
+        for limits in ({'retry': {}}, {'unmapped': {'cases': 1}}, {'retry': {'max_sequence': 5}},
                        {'retry': {'cases': 0}}, {'retry': {'cases': True}}, {'retry': []}, None):
             with self.subTest(limits=limits), self.assertRaises(ValueError):
                 report(dict(inventory(RULE), minimums=limits), adopted=ADOPTED)
@@ -593,7 +641,8 @@ class CoverageTest(unittest.TestCase):
             output = root / '.work/reports/formal-coverage/summary.json'
             run = output.with_name('results.json')
 
-            env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+            env = {key: value for key, value in os.environ.items()
+                   if not key.startswith('GIT_') and key != 'FORMAL_GUARD_SHA256'}
             ci = ci_checkout(root, env)
 
             def cli(expected, *args):
@@ -713,7 +762,8 @@ class CoverageTest(unittest.TestCase):
     def test_external_completion_requires_scope_even_for_an_authentic_passing_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+            env = {key: value for key, value in os.environ.items()
+                   if not key.startswith('GIT_') and key != 'FORMAL_GUARD_SHA256'}
             ci = ci_checkout(root, env)
             groups = ['properties', 'properties/orders']
             checks = ['balance', 'refund']
@@ -791,7 +841,8 @@ class CoverageTest(unittest.TestCase):
             source.write_text(json.dumps(inventory()), encoding='utf-8')
             pin = hashlib.sha256(source.read_bytes()).hexdigest()
             run, tests, expected = root / 'results.json', root / 'tests.json', root / 'expected.json'
-            env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+            env = {key: value for key, value in os.environ.items()
+                   if not key.startswith('GIT_') and key != 'FORMAL_GUARD_SHA256'}
             ci = ci_checkout(root, env)
             run.write_text(json.dumps(dict(results(), ci=ci, inventory_hash=pin)), encoding='utf-8')
             suite = {'ci': ci, 'revision': 'v2', 'run_id': 'suite-1', 'tests': {}}
@@ -830,6 +881,48 @@ class CoverageTest(unittest.TestCase):
             trust(scenario_hash=digest(tests), scenario_run='suite-1')
             cli(2, *with_tests)
             cli(2, '--scenario-results', tests, '--output', tests)
+
+            # A trusted suite receipt does not replace the logs of the protected ordinary tests.
+            spec = root / 'docs/specs/orders.md'
+            spec.parent.mkdir(parents=True, exist_ok=True)
+            spec.write_text('''| 항목 | 값 |
+| --- | --- |
+| 상태 | Accepted |
+
+| 시나리오 ID | 요구사항 ID | 기대 결과 |
+| --- | --- | --- |
+| SCN-1 | FR-1 | 한 번 환불 |
+| SCN-2 | FR-1 | 재시도 |
+''', encoding='utf-8')
+            source.write_text(json.dumps(dict(inventory(), protection={'rules': [], 'scenarios': [ORDER]})))
+            pin = digest(source)
+            run.write_text(json.dumps(dict(results(), ci=ci, inventory_hash=pin)))
+            log = root / 'suite.log'
+            log.write_bytes(b'refund: passed\nretry: passed\n')
+            case = dict(status='passed', scenarios=[RETRY, ORDER], evidence='suite.log', log_hash=digest(log))
+
+            def submit(code, first, second=case):
+                suite['tests'] = {'refund': first, 'retry': second,
+                                  'other': dict(status='passed', scenarios=[RETRY], evidence='remote job 1')}
+                tests.write_text(json.dumps(suite))
+                trust(scenario_hash=digest(tests), scenario_run='suite-1')
+                cli(code, *with_tests)
+
+            submit(0, case)
+            local = {'revision': 'v2', 'tests': suite['tests']}
+            tests.write_text(json.dumps(local))
+            cli(2, '--scenario-results', tests)
+            submit(2, {key: value for key, value in case.items() if key != 'log_hash'})
+            submit(2, case, dict(case, log_hash='a' * 64))
+            submit(2, dict(case, evidence=str(log)))
+            submit(2, dict(case, evidence='missing.log'))
+            submit(2, dict(case, status='not_run'))
+            submit(0, dict(status='not_run', scenarios=[ORDER], evidence='filtered'))
+            cli(2, *with_tests, '--output', log)
+            log.write_bytes(b'changed after the run')
+            cli(2, *with_tests)
+            log.write_bytes(b'')
+            submit(2, dict(case, log_hash=digest(log)), dict(case, log_hash=digest(log)))
 
 
 if __name__ == '__main__':

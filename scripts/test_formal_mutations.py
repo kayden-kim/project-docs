@@ -66,6 +66,8 @@ def mutant(axis='design', target='refund', check='model'):
 def record(status='failed', check='model', name='m', failure='Invariant NoDoubleRefund'):
     row = {'status': status, 'evidence': f'ci/mutants/{name}.log', 'check': check, 'baseline_run': f'run-{check}',
            'baseline_input_hash': input_hash(check)}
+    if status != 'not_run':
+        row['mutant_hash'] = input_hash('mutant-' + check)
     if status == 'failed':
         row['failure'] = failure
     return row
@@ -167,6 +169,16 @@ class DetectionCostTest(unittest.TestCase):
         checks['prop']['run']['workload'] = {'cases': 1}
         results = {'revision': 'v2', 'results': {}, 'properties': checks}
         return report(data, results, adopted={SCENARIO: {}}, mutations=value)
+
+    def test_paired_cost_measurement_cannot_lower_the_required_detection_count(self):
+        spec = {'m': dict(self.spec, min_rounds=3)}
+        first = runs(m=self.pair('m'))
+        single = self.protected_report(first, spec)['mutations']
+        self.assertEqual(single['comparison']['both'], ['m'])
+        self.assertEqual(single['unmet'], ['m'])
+        repeats = [{'m': self.pair('m', number=number)} for number in (2, 3)]
+        complete = dict(first, rounds=['unit_first', 'generated_first', 'unit_first'], repeats=repeats)
+        self.assertEqual(self.protected_report(complete, spec)['mutations']['unmet'], [])
 
     def test_repeats_cannot_rescue_a_missed_first_detection(self):
         repeats = [{'m': self.pair('m', number=number)} for number in (2, 3)]
@@ -403,11 +415,12 @@ class MutationTest(unittest.TestCase):
                 elif scope == 'properties':
                     item.update(collected=2, executed=2, test_ids=['Refund.test_once', 'Refund.test_retry'])
                     item['run']['workload'] = {
-                        'cases': 100, 'class_hits': {'duplicate-request': 10},
+                        'cases': 100, 'max_sequence': 2, 'class_hits': {'duplicate-request': 10},
                         'test_cases': {'Refund.test_once': 90, 'Refund.test_retry': 10},
                         'test_class_hits': {'Refund.test_once': {'duplicate-request': 0},
                                             'Refund.test_retry': {'duplicate-request': 10}}}
                 else:
+                    item['run']['workload']['depth'] = 3
                     item['run']['workload']['state_hits'] = {'reply-lost': 1}
                     item['run']['workload']['checked_predicates'] = ['RefundOnce']
                 results[axis][check] = item
@@ -474,6 +487,53 @@ class MutationTest(unittest.TestCase):
                     self.assertIn(f'변형 {key}: 필수 결함을 검출하지 못한 회차 [2]', regressions(baseline, current))
         with self.assertRaisesRegex(ValueError, 'baseline_run'):
             aggregate(dict(good, m=dict(good['m'], baseline_run='old')))
+
+    def test_protected_minimum_survives_dropped_rounds_and_policy_changes(self):
+        spec = dict(mutant(), min_rounds=3)
+        data = dict(DATA, protection={'rules': [], 'scenarios': [], 'mutations': ['m']})
+        results = {'revision': 'v2', 'results': {'model': normal('model')}}
+        three = dict(runs(m=record()), rounds=['check_only'] * 3,
+                     repeats=[{'m': record(name='second')}, {'m': record(name='third')}])
+
+        def aggregate(batch, policy=spec):
+            return report(dict(data, mutations={'m': policy}), results, adopted={SCENARIO: {}}, mutations=batch)
+
+        baseline = aggregate(three)
+        self.assertEqual(baseline['mutations']['unmet'], [])
+        two = dict(runs(m=record()), rounds=['check_only'] * 2, repeats=three['repeats'][:1])
+        for batch in (runs(m=record()), two):
+            current = aggregate(batch)
+            self.assertEqual(current['mutations']['unmet'], ['m'])
+            self.assertIn('회차 부족', regressions(baseline, current)[0])
+        for weaker in (mutant(), dict(spec, min_rounds=2)):
+            self.assertIn('min_rounds 하한 축소', regressions(baseline, aggregate(three, weaker))[0])
+        for invalid in (0, -1, False, 2.5, '3', None):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'min_rounds'):
+                aggregate(three, dict(spec, min_rounds=invalid))
+        with self.assertRaisesRegex(ValueError, 'protection.mutations'):
+            report(dict(DATA, mutations={'m': spec}), results, adopted={SCENARIO: {}})
+
+    def test_protected_identity_matches_the_current_mutant_not_the_old_version(self):
+        data = dict(DATA, protection={'rules': [], 'scenarios': [], 'mutations': ['m']}, mutations={'m': mutant()})
+        results = {'revision': 'v2', 'results': {'model': normal('model')}}
+
+        def aggregate(first, second):
+            batch = dict(runs(m=first), rounds=['check_only'] * 2, repeats=[{'m': second}])
+            return report(data, results, adopted={SCENARIO: {}}, mutations=batch)
+
+        first, second = record(), record(name='again')
+        good = aggregate(first, second)
+        other = input_hash('revised-model')
+        updated = aggregate(dict(first, mutant_hash=other), dict(second, mutant_hash=other))
+        self.assertEqual(regressions(good, updated), [])
+        for invalid in (other, 'Z' * 64, '', None):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'mutant_hash'):
+                aggregate(first, dict(second, mutant_hash=invalid))
+        for index in (0, 1):
+            attempts = [first.copy(), second.copy()]
+            del attempts[index]['mutant_hash']
+            with self.subTest(index=index), self.assertRaisesRegex(ValueError, 'mutant_hash'):
+                aggregate(*attempts)
 
     def test_same_rule_is_judged_separately_per_axis(self):
         catalog = {'design-key': mutant(), 'code-key': mutant('properties', 'refund/timeout', 'prop')}
@@ -609,6 +669,7 @@ class MutationTest(unittest.TestCase):
             judge(0, m=good, other=other)
             before = root / 'before.json'
             before.write_bytes((root / '.work/reports/formal-coverage/summary.json').read_bytes())
+            env['FORMAL_GUARD_SHA256'] = digest(before)
             second = write('logs/second.log', b'passed')
             missed = dict(record('passed'), evidence='logs/second.log', log_hash=digest(second))
             repeated = write('repeated.json', dict(runs(m=good), ci=ci, rounds=['check_only'] * 2,
@@ -621,6 +682,7 @@ class MutationTest(unittest.TestCase):
                 log_file.write(b'changed')
             cli(2, '--mutations', repeated)
             judge(2, m={k: v for k, v in good.items() if k != 'log_hash'})
+            judge(2, m={k: v for k, v in good.items() if k != 'mutant_hash'})
             judge(2, m=dict(good, log_hash='0' * 64))
             for evidence in (str(log), os.path.relpath(outside, root), 'logs/missing.log'):
                 with self.subTest(evidence=evidence):

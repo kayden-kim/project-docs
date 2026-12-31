@@ -26,8 +26,8 @@ def at(second):
     return datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=second)
 
 
-def begin(records, second, change='retry', actor='A', rule='credit', kind='human'):
-    return start(records, rule, change, actor, kind, 'review', at(second))
+def begin(records, second, change='retry', actor='A', rule='credit', kind='human', product=None):
+    return start(records, rule, change, actor, kind, 'review', at(second), product=product)
 
 
 def starting(change='retry', actor='A'):
@@ -111,6 +111,51 @@ class EffortTest(unittest.TestCase):
             begin(closed, 30, change='restart')
 
 
+class ProductTest(unittest.TestCase):
+    before = dict(WORK, product='shop')
+    after = dict(before, change='retry-v2', start=at(60).isoformat(), end=at(100).isoformat())
+    side = dict(change='retry', evidence='run-1', scope=['lost'], detected=['double'])
+    pair = dict(basis='동일한 규칙 검토', before=side, after=dict(side, change='retry-v2', evidence='run-2'))
+    plan = dict(product='shop', rule='credit', adopted_at=at(60).isoformat(), pairs=[pair])
+
+    def test_missing_or_other_product_never_yields_a_delta(self):
+        untagged = [{key: value for key, value in row.items() if key != 'product'}
+                    for row in (self.before, self.after)]
+        for rows in ([untagged[0], self.after], [self.before, untagged[1]], untagged,
+                     [self.before, dict(self.after, product='admin')], [dict(self.before, product='admin'), self.after]):
+            with self.subTest(products=[row.get('product') for row in rows]):
+                report = formal_effort.compare(rows, 'credit', self.plan)['pairs'][0]
+                self.assertTrue(report['blocked'])
+                self.assertEqual(set(report['delta'].values()), {None})
+        report = formal_effort.compare([self.before, self.after], 'credit', self.plan)['pairs'][0]
+        self.assertEqual(report['delta']['human'], {'actor_seconds': -20, 'elapsed_seconds': -20})
+
+    def test_one_change_cannot_mix_product_identities(self):
+        resumed = dict(self.before, start=at(200).isoformat(), end=at(210).isoformat())
+        untagged = {key: value for key, value in resumed.items() if key != 'product'}
+        for other in (dict(resumed, product='admin'), untagged, dict(resumed, product='')):
+            for rows in ([self.before, other], [other, self.before]):
+                with self.subTest(products=[row.get('product') for row in rows]), self.assertRaises(ValueError):
+                    measure(rows, 'credit')
+        separate = [self.before, dict(resumed, change='admin-retry', product='admin'),
+                    dict(untagged, rule='refund', start=at(300).isoformat(), end=at(310).isoformat())]
+        self.assertEqual(sorted(measure(separate, 'credit')['changes']), ['admin-retry', 'retry'])
+
+    def test_one_evidence_cannot_support_both_sides(self):
+        rows = [self.before, self.after,
+                dict(self.before, change='timeout', start=at(10).isoformat(), end=at(20).isoformat(), actor='B'),
+                dict(self.after, change='timeout-v2', actor='B')]
+        same = dict(self.pair, after=dict(self.pair['after'], evidence='run-1'))
+        second = dict(basis='시간 초과 검토', before=dict(self.side, change='timeout', evidence='run-2'),
+                      after=dict(self.side, change='timeout-v2', evidence='run-3'))
+        for pairs in ([same], [self.pair, second], [second, self.pair]):
+            with self.subTest(pairs=pairs), self.assertRaises(ValueError):
+                formal_effort.compare(rows, 'credit', dict(self.plan, pairs=pairs))
+        shared = dict(second, before=dict(second['before'], evidence='run-1'))
+        report = formal_effort.compare(rows, 'credit', dict(self.plan, pairs=[self.pair, shared]))
+        self.assertEqual([pair['blocked'] for pair in report['pairs']], [[], []])
+
+
 class RecordingTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -132,8 +177,9 @@ class RecordingTest(unittest.TestCase):
 
     def test_adoption_compares_same_scope_and_only_observed_time(self):
         self.file.parent.mkdir()
-        current = dict(WORK, change='retry-v2', start=at(60).isoformat(), end=at(100).isoformat())
-        rows = [WORK, dict(WORK, actor='B'), current, dict(current, actor='bot', kind='agent')]
+        previous = dict(WORK, product='shop')
+        current = dict(previous, change='retry-v2', start=at(60).isoformat(), end=at(100).isoformat())
+        rows = [previous, dict(previous, actor='B'), current, dict(current, actor='bot', kind='agent')]
         self.file.write_text(json.dumps(rows), encoding='utf-8')
         side = dict(change='retry', evidence='run-1', scope=['lost', 'duplicate'], detected=['double'])
         pair = dict(basis='동일한 응답 유실 규칙 검토', before=side,
@@ -152,7 +198,7 @@ class RecordingTest(unittest.TestCase):
                 self.assertTrue(report['blocked'])
                 self.assertIsNone(report['delta']['human'])
 
-        begin(rows, 101, change='retry-v2')
+        begin(rows, 101, change='retry-v2', product='shop')
         self.file.write_text(json.dumps(rows), encoding='utf-8')
         proc = self.spawn('--compare', path)
         output, err = proc.communicate(timeout=30)
@@ -180,6 +226,36 @@ class RecordingTest(unittest.TestCase):
         report = self.cli()
         self.assertEqual(report['unfinished'], [])
         self.assertGreater(report['changes']['retry']['human']['actor_seconds'], 0)
+
+    def test_recorded_product_binds_the_comparison(self):
+        def record(change, *product):
+            self.cli(*starting(change), *product)
+            self.cli('--stop', '--actor', 'A')
+
+        record('old', '--product', 'shop')
+        adopted = datetime.now(timezone.utc).isoformat()
+        record('new', '--product', 'shop')
+        record('untagged')
+        before = self.file.read_bytes()
+        self.cli(*starting('old'), code=2)
+        self.cli(*starting('old'), '--product', 'admin', code=2)
+        self.cli(*starting('untagged'), '--product', 'shop', code=2)
+        self.cli('--stop', '--actor', 'A', '--product', 'shop', code=2)
+        self.assertEqual(self.file.read_bytes(), before)
+
+        def compare(after, code):
+            side = dict(change='old', evidence='run-1', scope=['lost'], detected=['double'])
+            plan = dict(product='shop', rule='credit', adopted_at=adopted, pairs=[
+                dict(basis='같은 규칙', before=side, after=dict(side, change=after, evidence='run-2'))])
+            path = self.file.with_name('pairs.json')
+            path.write_text(json.dumps(plan), encoding='utf-8')
+            process = self.spawn('--compare', path)
+            output, error = process.communicate(timeout=30)
+            self.assertEqual(process.returncode, code, output + error)
+            return json.loads(output)['pairs'][0]
+
+        self.assertIsNotNone(compare('new', 0)['delta']['human'])
+        self.assertIsNone(compare('untagged', 1)['delta']['human'])
 
     def test_invalid_files_are_never_rewritten(self):
         self.file.parent.mkdir()

@@ -4,7 +4,7 @@
 # ///
 """List what to review when a verification rule, scenario, check or file changes.
 
-Reads the catalogs only: runs no check, writes nothing and never judges a result.
+Reads catalogs, mappings and optionally Git changes. Never runs or judges a check.
 """
 
 import argparse
@@ -180,12 +180,10 @@ def coverage_records(skills):
         entries = None if covers is None else []
         for index, entry in enumerate(covers or ()):
             where = f'{source.as_posix()} covers[{index}]'
-            path = entry.get('path') if isinstance(entry, dict) else None
-            if not isinstance(path, str) or '\\' in path or repo_path(path, where) != path:
-                raise ValueError(f'{where}: 저장소 루트 기준의 정규화한 / 경로가 필요합니다')
-            entries.append({'path': path,
-                            'symbols': formal_sync.strings(entry.get('symbols', []), f'{where}.symbols'),
-                            'checks': formal_sync.strings(entry.get('checks', []), f'{where}.checks')})
+            try:
+                entries.append(formal_sync.cover(entry))
+            except ValueError as error:
+                raise ValueError(f'{where}: {error}') from error
         records[folder] = entries
     return records
 
@@ -230,9 +228,9 @@ def maintenance(owned, selected, specs, code_maps, locations, baseline, linked):
     }
 
 
-def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None):
-    if not (rules or scenarios or checks or paths or baseline):
-        raise ValueError('--rule, --scenario, --check, --path, --baseline 중 하나 이상을 지정하세요')
+def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None, since=None):
+    if not (rules or scenarios or checks or paths or baseline or since):
+        raise ValueError('--rule, --scenario, --check, --path, --baseline, --since 중 하나 이상을 지정하세요')
     adopted = adopted_scenarios(root)
     current = Rules(read(formal.INVENTORY), adopted)
     previous = Rules(read(Path(baseline))) if baseline else None
@@ -276,16 +274,28 @@ def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None):
         if not any(check in v.links for v in versions) and not any(check in m['checks'] for m in owned.values()):
             raise ValueError(f'--check: 규칙 목록과 실행 명세에 없는 검사 ID: {check}')
         seeds.add(check)
-    selected_paths = []
-    for value in paths:
-        path = repo_path(value.replace('\\', '/'), '--path')
-        selected_paths.append(path)
+    selected_paths = [repo_path(value.replace('\\', '/'), '--path') for value in paths]
+    changed, review_inputs = set(), {}
+    if since is not None:
+        since = formal_sync.commit_id(root, since, '--since')
+        delta, renames = formal_sync.Repository(root).changes(since)
+        changed.update(delta)
+        changed.update(renames)
+    for path in sorted(changed.union(selected_paths)):
         matched = False
-        for name, manifest in owned.items():
+        for manifest in owned.values():
             folder = manifest['folder']
-            skill = folder.is_relative_to(formal.SKILLS)
-            if (any(related(entry, path) for entry in (*manifest['inputs'], name, formal.MANIFEST_SCHEMA.as_posix()))
-                    or skill and path.startswith(folder.as_posix() + '/')):
+            # A removed model file is absent from implicit_inputs in the current checkout.
+            in_skill = folder.is_relative_to(formal.SKILLS) and path.startswith(folder.as_posix() + '/')
+            implicit = in_skill and path[len(folder.as_posix()) + 1:] not in ('SKILL.md', 'coverage.json')
+            if (implicit or related(formal.MANIFEST_SCHEMA.as_posix(), path)
+                    or any(related(entry, path) for entry in manifest['inputs'])):
+                matched = True
+                seeds.update(manifest['checks'])
+                if path in changed:
+                    for check in manifest['checks']:
+                        review_inputs.setdefault(check, set()).add(path)
+            elif in_skill:
                 matched = True
                 seeds.update(manifest['checks'])
         for folder, entries in records.items():
@@ -302,7 +312,7 @@ def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None):
                 matched = True
                 select_tag(tag)
         if not matched:
-            if not (root / path).exists():
+            if path not in changed and not (root / path).exists():
                 raise ValueError(f'--path: 파일이 없고 어떤 명세·기록에도 없는 경로: {path}')
             gaps.add(('unowned_path', path))
 
@@ -333,6 +343,8 @@ def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None):
             for axis in AXES.values():
                 seeds.update(version.checks(key, axis))
     mutations, paired = {}, set()
+    protected = current.protected('mutations')
+    formerly_protected = previous.protected('mutations') if previous else set()
     for name in sorted(set().union(*(v.section('mutations') for v in versions))):
         specs = [v.section('mutations')[name] for v in versions if name in v.section('mutations')]
         if name not in mutation_ids and not any(
@@ -345,9 +357,11 @@ def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None):
                  'added' if not then else 'removed' if not now else 'changed')
         item = {'state': state, 'axis': 'design' if spec['axis'] == 'design' else 'implementation',
                 'target': spec['target'], 'check': spec['check'], 'unit_check': spec.get('unit_check'),
-                'protected': name in current.protected('mutations')}
-        if state == 'changed':
+                'protected': name in protected,
+                'min_rounds': spec.get('min_rounds', 1) if name in protected else None}
+        if then and (state == 'changed' or (name in formerly_protected) != item['protected']):
             item['former'] = {key: then.get(key) for key in ('target', 'check', 'unit_check')}
+            item['former']['min_rounds'] = then.get('min_rounds', 1) if name in formerly_protected else None
         mutations[name] = item
         for spec in specs:
             paired.update(filter(None, (spec['check'], spec.get('unit_check'))))
@@ -419,20 +433,33 @@ def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None):
         gaps.update(('missing_input', f'{name}: {entry}') for entry in inputs
                     if entry not in files.names and not files.under(entry))
 
+    review_candidates = {}
+    protected_rules = current.protected('rules')
+    for check, inputs in sorted(review_inputs.items()):
+        rules_to_review = {key.partition('/')[0] for key in current.links.get(check, ())} & protected_rules
+        if rules_to_review:
+            review_candidates[check] = {'axis': current.axis[check], 'rules': sorted(rules_to_review),
+                                        'paths': sorted(inputs)}
+
+    # An implementation-only change can still affect the observation mapped by its rule's model.
+    related_design = {check for key in keys for check in current.checks(key, 'design')}
     locations, code_maps = [], []
     for folder, entries in records.items():
         selected = skill_checks[folder] & affected
-        if not selected:
+        related_checks = skill_checks[folder] & related_design
+        if not selected and not related_checks:
             continue
         code_map = (folder / 'coverage.json').as_posix()
-        if code_map in files.names:
-            code_maps.append(code_map)
         known, wanted = labels_of(skill_checks[folder]), labels_of(selected)
+        related_labels = labels_of(related_checks)
         count = len(locations)
         for entry in entries or ():
+            if not selected and not entry.get('role'):
+                continue
             labels = set(entry['checks'])
             match = ('skill' if not labels else 'unresolved' if labels - known else
-                     'check' if labels & wanted else None)
+                     'check' if labels & wanted else
+                     'rule' if entry.get('role') and labels & related_labels else None)
             if match is None:
                 continue
             exists = entry['path'] in files.names
@@ -441,8 +468,10 @@ def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None):
                 gaps.add(('missing_cover_path', f'{folder.name}: {entry["path"]}'))
             if match == 'unresolved':
                 gaps.add(('unresolved_cover_check', f'{folder.name}: {entry["path"]}'))
-        if len(locations) == count:
+        if selected and len(locations) == count:
             gaps.add(('no_coverage_record', folder.name))
+        if (selected or len(locations) > count) and code_map in files.names:
+            code_maps.append(code_map)
 
     def protection(section, relevant):
         now = current.protected(section)
@@ -460,7 +489,8 @@ def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None):
         'version': 1, 'note': NOTE, 'revision': current.data['revision'],
         'baseline_revision': previous.data['revision'] if previous else None,
         'selection': {'rule': list(rules), 'scenario': list(scenarios), 'check': list(checks),
-                      'path': selected_paths, 'baseline': baseline_path},
+                      'path': selected_paths, 'baseline': baseline_path, 'since': since},
+        'review_candidates': review_candidates,
         'changes': found, 'rules': rule_rows, 'scenarios': scenario_rows,
         'specs': specs,
         'checks': check_rows, 'manifests': manifest_rows, 'implementation_locations': locations,
@@ -502,12 +532,23 @@ def render(result):
                    + (f'\n    이전 시험: {", ".join(row["former_test_ids"])}' if row['former_test_ids'] else '')
                    for check, row in result['checks'].items()])
     section('명세 입력', [f'{name}: {", ".join(row["inputs"])}' for name, row in result['manifests'].items()])
-    section('구현 위치', [f'{row["path"]}' + (f' ({", ".join(row["symbols"])})' if row['symbols'] else '')
+    section('보호 규칙 재검토 후보 (검사 입력 변경)', [
+        f'{", ".join(row["rules"])} · {check} ({"모델·명제" if row["axis"] == "design" else "생성기·기대값"}): '
+        + ', '.join(row['paths']) for check, row in result['review_candidates'].items()])
+    section('구현 위치', [(formal_sync.ROLES[row['role']] + ' ' if 'role' in row else '') + row['path']
+                      + (f' ({", ".join(row["symbols"])})' if row['symbols'] else '')
                       + f' [{row["skill"]}, {row["match"]}]' for row in result['implementation_locations']])
     section('보호', [f'{kind} {name} [{state}]' for kind, names in result['protection'].items()
                    for name, state in names.items()])
+    def rounds(row):
+        after = row['min_rounds']
+        before = row.get('former', {}).get('min_rounds', after)
+        if before != after:
+            return f' · 최소 회차 {before or "없음"} → {after or "없음"}'
+        return f' · 최소 {after}회' if after else ''
+
     section('변형', [f'{name} [{row["state"]}] {row["target"]}: {row["check"]}'
-                   + (f' ↔ {row["unit_check"]}' if row['unit_check'] else '')
+                   + (f' ↔ {row["unit_check"]}' if row['unit_check'] else '') + rounds(row)
                    for name, row in result['mutations'].items()])
     section('빠진 대응', [f'{GAPS[item["gap"]]}: {item["id"]}' for item in result['gaps']])
     plan = result['maintenance']
@@ -537,11 +578,12 @@ def main(argv=None):
     parser.add_argument('--check', action='append', default=[], help='검사 ID')
     parser.add_argument('--path', action='append', default=[], help='저장소 루트 기준 파일·디렉터리')
     parser.add_argument('--baseline', help='비교할 이전 규칙 목록 JSON')
+    parser.add_argument('--since', help='이 커밋 ID 이후 변경 파일로 영향 범위와 보호 규칙의 재검토 후보 조회')
     parser.add_argument('--json', action='store_true', help='JSON으로 출력')
     args = parser.parse_args(argv)
     try:
         result = query(Path.cwd().resolve(), rules=args.rule, scenarios=args.scenario, checks=args.check,
-                       paths=args.path, baseline=args.baseline)
+                       paths=args.path, baseline=args.baseline, since=args.since)
     except (OSError, ValueError) as error:
         print(f'formal-impact: {error}', file=sys.stderr)
         return 2

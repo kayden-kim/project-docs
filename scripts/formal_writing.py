@@ -2,10 +2,11 @@
 # requires-python = ">=3.11"
 # dependencies = ["jsonschema==4.25.1"]
 # ///
-"""Grade reviewed verification code on the template's point-credit example, not on product data."""
+"""Grade reviewed verification code on the template's example rules, not on product data."""
 
 import argparse
 import ast
+from collections import deque
 import hashlib
 import json
 import os
@@ -30,6 +31,15 @@ FAULTS = {
     'phantom-request': ('self.db.close()', '''self.db.execute("INSERT OR IGNORE INTO applied VALUES ('phantom')")
         self.db.close()'''),
 }
+
+
+# The spec-only condition: a reference for the business text in the task file, compared over every
+# reachable history of these seat counts and request numbers.
+SEATS = (1, 2)
+NUMBERS = ('k7', 'm2', 'q9')
+RULES = ('oversell', 'duplicate-save', 'cancelled-reuse', 'phantom-request', 'resumed-after-restart',
+         'unsaved-confirm', 'false-soldout', 'invalid-cancel', 'wrong-remaining', 'restart-durability')
+STATE_LIMIT = 50_000
 
 
 def changed(original, old, new):
@@ -132,6 +142,107 @@ def exercise():
     Path('observations.json').write_text(json.dumps(result), encoding='utf-8')
 
 
+def violations(arrived, lost, saved, cancelled, event, seats):
+    """Names of the business rules that this event would break after this history."""
+    kind, value = event[0], event[-1]
+    active = saved - cancelled
+    broken = []
+    if kind in ('save', 'confirm', 'soldout') and value not in arrived:
+        broken.append('resumed-after-restart' if value in lost else 'phantom-request')
+    if kind == 'save':
+        if value in cancelled:
+            broken.append('cancelled-reuse')
+        elif value in saved:
+            broken.append('duplicate-save')
+        if value not in active and len(active) >= seats:
+            broken.append('oversell')
+    elif kind == 'confirm' and value not in active:
+        broken.append('unsaved-confirm')
+    elif kind == 'soldout' and (value in active or len(active) < seats):
+        broken.append('false-soldout')
+    elif kind == 'cancel' and value not in active:
+        broken.append('invalid-cancel')
+    elif kind == 'remaining' and value != seats - len(active):
+        broken.append('wrong-remaining')
+    return broken
+
+
+def pure(function, *args):
+    first = function(*args)
+    if function(*args) != first:
+        raise ValueError(f'같은 입력에 다른 결과를 반환합니다: {function.__name__}{args!r}')
+    return first
+
+
+def explore_spec():
+    """Child process only. Walk the reference and the submitted model together, breadth first."""
+    model = runpy.run_path('candidate.py')
+    initial, step = model['initial'], model['step']
+    rows = {name: dict(checked=0, missed=0, witness=None) for name in ('normal', *RULES)}
+    states = {}
+    for seats in SEATS:
+        events = [('restart',), *((kind, number) for kind in ('arrive', 'save', 'confirm', 'soldout', 'cancel')
+                                  for number in NUMBERS),
+                  *(('remaining', count) for count in range(-1, seats + 2))]
+        start = pure(initial, seats)
+        if start is None:
+            raise ValueError('initial이 상태를 반환하지 않았습니다')
+        empty = frozenset()
+        # arrived, lost at a restart, saved, cancelled, the records that the last restart kept
+        origin = ((empty, empty, empty, empty, (empty, empty)), start)
+        parents = {origin: None}
+        queue = deque([origin])
+
+        def record(name, node, event, expected, observed):
+            row = rows[name]
+            row['checked'] += 1
+            missed = expected != observed
+            # Breadth first: the first miss kept is a shortest one. Without a miss, a correct example stays.
+            if row['witness'] is None or (missed and not row['missed']):
+                path = [event]
+                while parents[node] is not None:
+                    node, before = parents[node]
+                    path.append(before)
+                row['witness'] = dict(seats=seats, events=path[::-1], expected=expected, observed=observed)
+            row['missed'] += missed
+
+        while queue:
+            node = queue.popleft()
+            (arrived, lost, saved, cancelled, kept), current = node
+            for event in events:
+                result = pure(step, current, event)
+                observed = 'reject' if result is None else 'accept'
+                broken = violations(arrived, lost, saved, cancelled, event, seats)
+                if broken:
+                    # Legal only for someone who lost the records from before the restart.
+                    if not violations(arrived, lost, saved - kept[0], cancelled - kept[1], event, seats):
+                        broken.append('restart-durability')
+                    for name in broken:
+                        record(name, node, event, 'reject', observed)
+                    continue
+                record('normal', node, event, 'accept', observed)
+                if result is None:
+                    continue
+                kind, value = event[0], event[-1]
+                after = (arrived, lost, saved, cancelled, kept)
+                if kind == 'arrive':
+                    after = (arrived | {value}, lost - {value}, saved, cancelled, kept)
+                elif kind == 'restart':
+                    after = (empty, lost | arrived, saved, cancelled, (saved, cancelled))
+                elif kind == 'save':
+                    after = (arrived, lost, saved | {value}, cancelled, kept)
+                elif kind == 'cancel':
+                    after = (arrived, lost, saved, cancelled | {value}, kept)
+                successor = (after, result)
+                if successor not in parents:
+                    if len(parents) >= STATE_LIMIT:
+                        raise ValueError(f'상태 한도 {STATE_LIMIT}개를 넘었습니다')
+                    parents[successor] = (node, event)
+                    queue.append(successor)
+        states[seats] = len(parents)
+    Path('observations.json').write_text(json.dumps(dict(states=states, rows=rows)), encoding='utf-8')
+
+
 def run(directory, argv, env, log):
     with log.open('xb') as stream:
         proc = subprocess.run(argv, cwd=directory, env=env, stdin=subprocess.DEVNULL, stdout=stream,
@@ -211,30 +322,60 @@ def evaluate_model(prefix, candidate, folder, env, discovery):
                 yield name, ok, f'{item["status"]}, 기대 위반과 경로: {violated}, {name}.log'
 
 
-def grade(task, discovery, prompt, source, directory):
-    from test_formal_recovery import DEFECTS
+def evaluate_spec(original, candidate, folder, env, discovery):
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root = Path(tmp)
+        (root / 'candidate.py').write_bytes(candidate)
+        log = folder / 'spec.log'
+        status = run(root, [sys.executable, '-I', '-B', str(Path(__file__).resolve()), '--worker-spec'], env, log)
+        observations = root / 'observations.json'
+        if status or not observations.exists():
+            for name in ('normal', *RULES):
+                yield name, False, f'모델 실행 오류: {log.name}'
+            return
+        data = json.loads(observations.read_bytes())
+        observations.replace(folder / 'spec.json')
+    rows = data['rows']
+    accepted = not rows['normal']['missed']
+    detected = {name: accepted and rows[name]['checked'] > 0 and not rows[name]['missed'] for name in RULES}
+    for name in ('normal', *RULES):
+        row = rows[name]
+        # A model that accepts everything also accepts every legal history; that alone earns nothing.
+        ok = detected[name] if name in detected else accepted and any(detected.values())
+        label = '정상 사건 거부' if name == 'normal' else '위반 사건 허용'
+        yield name, ok, f'{label} {row["missed"]}/{row["checked"]}, 탐색 상태: {data["states"]}', row['witness']
 
-    design = 'until' in task
-    evaluate = evaluate_model if design else evaluate_python
-    candidate = (directory / 'outputs' / task['output']).read_bytes()
+
+def grade(task, condition, prompt, source, directory):
+    discovery = condition == 'discovery'
+    if condition == 'spec-only':
+        evaluate, names, output = evaluate_spec, RULES, task['spec_output']
+    else:
+        from test_formal_recovery import DEFECTS
+
+        design = 'until' in task
+        evaluate, names = (evaluate_model, DEFECTS) if design else (evaluate_python, FAULTS)
+        output = task['output']
+    candidate = (directory / 'outputs' / output).read_bytes()
     logs = directory / 'evidence'
     logs.mkdir()
     env = {k: os.environ[k] for k in ('PATH', 'SystemRoot', 'HOME', 'USERPROFILE', 'TLA2TOOLS', 'LANG') if k in os.environ}
     env.update(TMPDIR=str(logs), TEMP=str(logs), TMP=str(logs), PYTHONUTF8='1')
     rows = {}
     try:
-        for name, passed, evidence in evaluate(source, candidate, logs, env, discovery):
-            rows[name] = (passed, evidence)
+        for name, passed, evidence, *witness in evaluate(source, candidate, logs, env, discovery):
+            rows[name] = dict(passed=passed, evidence=evidence, **({'witness': witness[0]} if witness else {}))
     except subprocess.TimeoutExpired as exc:
         print(f'시간 초과: {exc}', file=sys.stderr)
-    expectations = []
-    for name in ['normal', *(DEFECTS if design else FAULTS)]:
-        passed, evidence = rows.get(name, (False, '미실행: 선행 검사 실패 또는 시간 초과'))
-        expectations.append(dict(text=name, passed=passed, evidence=evidence))
+    missing = dict(passed=False, evidence='미실행: 선행 검사 실패 또는 시간 초과')
+    expectations = [dict(text=name, **rows.get(name, missing)) for name in ['normal', *names]]
     passed = sum(entry['passed'] for entry in expectations)
     total = len(expectations)
-    condition = 'discovery' if discovery else 'detailed'
-    result = dict(skill=task['skill'], task=task['id'], condition=condition,
+    # Spec-only verdicts depend on the reference and bounds in this file, not on a repository model.
+    reference = (dict(grader_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                      bounds=dict(seats=SEATS, numbers=NUMBERS, state_limit=STATE_LIMIT))
+                 if condition == 'spec-only' else {})
+    result = dict(skill=task['skill'], task=task['id'], condition=condition, **reference,
                   prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
                   candidate_sha256=hashlib.sha256(candidate).hexdigest(),
                   expectations=expectations, summary=dict(passed=passed, failed=total-passed, total=total,
@@ -249,26 +390,35 @@ def main():
     tasks = json.loads(TASKS.read_bytes())['evals']
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('skill', choices=[task['skill'] for task in tasks])
-    parser.add_argument('--discovery', action='store_true',
-                        help='성질·순서·채점 기준 없이 목표와 입출력 계약만 주는 요청. 그 응답을 채점할 때도 지정')
+    condition = parser.add_mutually_exclusive_group()
+    condition.add_argument('--discovery', action='store_true',
+                           help='성질·순서·채점 기준 없이 목표와 입출력 계약만 주는 요청. 그 응답을 채점할 때도 지정')
+    condition.add_argument('--spec-only', action='store_true',
+                           help='formal-verification 전용. 모델 원본 없이 업무 명세와 제출 형식만 주고 '
+                                'Python 판정 모델을 받는 별도 과제')
     parser.add_argument('--grade', type=Path, help='검토한 코드가 outputs/ 아래에 있는 새 실행 폴더. 생략하면 요청만 출력')
     args = parser.parse_args()
     task = next(task for task in tasks if task['skill'] == args.skill)
+    if args.spec_only and 'spec_only' not in task:
+        parser.error('--spec-only는 formal-verification에만 지정합니다')
     try:
-        text = (ROOT / task['file']).read_text(encoding='utf-8')
-        if 'until' in task:
-            if text.count(task['until']) != 1:
-                raise ValueError('평가용 모델의 입력 범위를 확인할 수 없습니다')
-            text = text.partition(task['until'])[0]
-        if args.discovery:
-            shown = re.sub(r'[ \t]*\\\*.*', '', text) if 'until' in task else code_only(text)
-            prompt = task['discovery'] + '\n\n' + shown
+        if args.spec_only:
+            name, text, prompt = 'spec-only', None, task['spec_only']
         else:
-            prompt = task['prompt'] + '\n\n' + text
+            text = (ROOT / task['file']).read_text(encoding='utf-8')
+            if 'until' in task:
+                if text.count(task['until']) != 1:
+                    raise ValueError('평가용 모델의 입력 범위를 확인할 수 없습니다')
+                text = text.partition(task['until'])[0]
+            if args.discovery:
+                shown = re.sub(r'[ \t]*\\\*.*', '', text) if 'until' in task else code_only(text)
+                name, prompt = 'discovery', task['discovery'] + '\n\n' + shown
+            else:
+                name, prompt = 'detailed', task['prompt'] + '\n\n' + text
         if args.grade is None:
             print(prompt)
             return 0
-        return grade(task, args.discovery, prompt, text, args.grade.resolve())
+        return grade(task, name, prompt, text, args.grade.resolve())
     except (OSError, ValueError, AssertionError) as error:
         print(f'formal-writing: {error}', file=sys.stderr)
         return 2
@@ -278,5 +428,7 @@ if __name__ == '__main__':
     sys.dont_write_bytecode = True
     if sys.argv[1:] == ['--worker']:
         exercise()
+    elif sys.argv[1:] == ['--worker-spec']:
+        explore_spec()
     else:
         sys.exit(main())

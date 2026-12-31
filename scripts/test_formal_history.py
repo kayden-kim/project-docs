@@ -21,10 +21,17 @@ VIOLATION = 'refunded-twice'
 SIDES = {'then': {'kind': 'unit', 'provenance': 'then'},
          'generated': {'kind': 'generated', 'provenance': 'regression'}}
 OLD_CHECK = b'def test_refund_once(): ...\n'
+LATE_CHECK = b'def test_refund_found_later(): ...\n'
+DISCLOSED = '2026-02-01T00:00:00+00:00'
 
 
 def sha(content):
     return hashlib.sha256(content).hexdigest()
+
+
+def recipe(side, *, seed=7, input_name=b'order-1', source='test_refund.py'):
+    return json.dumps({'check': f'{side}::refund', 'input_hash': sha(input_name), 'seed': seed,
+                       'sources': [source]}).encode()
 
 
 class HistoryTest(unittest.TestCase):
@@ -45,16 +52,24 @@ class HistoryTest(unittest.TestCase):
             return subprocess.run(['git', *args], cwd=repository, env=env, check=True,
                                   capture_output=True).stdout.decode().strip()
 
-        def commit(files):
+        def commit(date, files):
             for name, content in files.items():
                 (repository / name).write_bytes(content)
+            env.update(GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
             git('add', '-A')
             git('commit', '-qm', 'change')
             return git('rev-parse', 'HEAD')
 
         git('init', '-q')
-        cls.old = commit({'refund.py': b'def refund(): return 2\n', 'test_refund.py': OLD_CHECK})
-        cls.fixed = commit({'refund.py': b'def refund(): return 1\n'})
+        cls.cutoff = commit('2026-01-01T00:00:00+00:00', {
+            'refund.py': b'def refund(): return 1\n', 'test_refund.py': OLD_CHECK,
+            'then.recipe.json': recipe('then'), 'generated.recipe.json': recipe('generated'),
+            'unseeded.recipe.json': recipe('generated', seed=None)})
+        # The defect ships, and a check and input chosen after the disclosure are already in the old revision.
+        cls.old = commit('2026-03-01T00:00:00+00:00', {
+            'refund.py': b'def refund(): return 2\n', 'test_late.py': LATE_CHECK,
+            'late.recipe.json': recipe('generated', input_name=b'reported-order', source='test_late.py')})
+        cls.fixed = commit('2026-03-02T00:00:00+00:00', {'refund.py': b'def refund(): return 1\n'})
 
     def setUp(self):
         self.output = self.folder / 'history'
@@ -104,6 +119,76 @@ class HistoryTest(unittest.TestCase):
         done = self.evaluate()
         self.assertEqual((done.returncode, done.stdout), (2, ''), done.stderr)
         self.assertIn(message, done.stderr)
+
+    def pre_discovery(self, **discovery):
+        for side in self.data['sides'].values():
+            side['provenance'] = 'pre-discovery'
+        self.data['defects']['D1']['discovery'] = {
+            'cutoff': self.cutoff, 'disclosed_at': DISCLOSED, 'record': 'INC-1',
+            'recipes': {side: f'{side}.recipe.json' for side in SIDES}, **discovery}
+
+    def record_side(self, side, **changes):
+        """Every run of one side alike, so only the comparison with the frozen recipe can object."""
+        for number in range(1, 4):
+            for version in ('old', 'fixed'):
+                broken = side == 'generated' and version == 'old'
+                self.record(side, number, version, status='violation' if broken else 'passed',
+                            violation=VIOLATION if broken else None, **changes)
+
+    def test_pre_discovery_replays_what_the_cutoff_froze(self):
+        self.pre_discovery()
+        report = self.report()
+        self.assertEqual(report['sides']['generated']['detected'], 1)
+        self.assertEqual(report['sides']['generated']['provenance'], 'pre-discovery')
+        self.assertEqual(report['defects']['D1']['discovery'],
+                         {'cutoff': self.cutoff, 'disclosed_at': DISCLOSED, 'record': 'INC-1'})
+        self.assertEqual(self.comparison()['groups']['right_only'], ['1:D1'])
+
+    def test_a_check_in_the_old_revision_but_not_at_the_cutoff_is_not_pre_discovery(self):
+        self.record_side('generated', input_hash=sha(b'reported-order'),
+                         sources={'test_late.py': sha(LATE_CHECK)})
+        self.data['sides']['generated']['provenance'] = 'then'
+        self.assertEqual(self.report()['sides']['generated']['detected'], 1)
+        self.pre_discovery()
+        self.rejected('cutoff에 고정한 검사·입력·시드')
+        self.data['defects']['D1']['discovery']['recipes']['generated'] = 'late.recipe.json'
+        self.rejected('cutoff에 없는 레시피')
+        self.record_side('generated', sources={'test_late.py': sha(LATE_CHECK)})
+        self.data['defects']['D1']['discovery']['recipes']['generated'] = 'generated.recipe.json'
+        self.rejected('실행한 소스가 다릅니다')
+
+    def test_pre_discovery_rejects_a_changed_check_input_seed_or_source_set(self):
+        self.pre_discovery()
+        for changes, message in (
+                ({'check': 'generated::other'}, '검사·입력·시드'),
+                ({'input_hash': sha(b'reported-order')}, '검사·입력·시드'),
+                ({'seed': 8}, '검사·입력·시드'),
+                ({'sources': {'test_refund.py': sha(LATE_CHECK)}}, '실행한 소스가 다릅니다'),
+                ({'sources': {'test_refund.py': sha(OLD_CHECK), 'test_late.py': sha(LATE_CHECK)}},
+                 '실행한 소스가 다릅니다')):
+            with self.subTest(changes=changes):
+                self.record_side('generated', **changes)
+                self.rejected(message)
+        self.record_side('generated', seed=None)
+        self.data['defects']['D1']['discovery']['recipes']['generated'] = 'unseeded.recipe.json'
+        self.rejected('정수 seed')
+
+    def test_pre_discovery_needs_an_earlier_cutoff_and_a_recipe_for_each_side(self):
+        for changes, message in (
+                ({'cutoff': self.old}, '앞선 조상'),
+                ({'cutoff': self.fixed}, '앞선 조상'),
+                ({'disclosed_at': '2025-12-31T00:00:00+00:00'}, 'disclosed_at보다 앞서야'),
+                ({'disclosed_at': '2026-02-01T00:00:00'}, '시간대'),
+                ({'recipes': {'generated': 'generated.recipe.json'}}, '검사마다 하나씩')):
+            with self.subTest(changes=changes):
+                self.pre_discovery(**changes)
+                self.rejected(message)
+        del self.data['defects']['D1']['discovery']
+        self.rejected('discovery가 필요')
+        self.pre_discovery()
+        for side in self.data['sides'].values():
+            side['provenance'] = 'regression'
+        self.rejected('적지 않습니다')
 
     def test_a_miss_keeps_its_time_and_detection_needs_the_fixed_pass(self):
         report = self.report()

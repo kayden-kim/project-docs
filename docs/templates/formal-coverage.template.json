@@ -16,7 +16,8 @@
     }
   },
   "minimums": {
-    "orders/refund-once": {"cases": 100}
+    "cancel/retry/RefundOnce": {"depth": 3},
+    "orders/refund-once": {"cases": 100, "max_sequence": 2}
   },
   "protection": {
     "rules": ["refund-once"],
@@ -29,6 +30,7 @@
       "axis": "design",
       "target": "refund-once/lost-reply",
       "check": "cancel/retry/RefundOnce",
+      "min_rounds": 1,
       "description": "재시도 전이에 이미 환불한 주문을 다시 허용한다.",
       "expected": "RefundOnce"
     },

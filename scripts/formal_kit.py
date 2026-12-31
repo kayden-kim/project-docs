@@ -1,12 +1,13 @@
 # /// script
 # requires-python = ">=3.11"
 # ///
-"""Install selected verification tools from one local Git commit, or check a product's pinned copy."""
+"""Install selected verification tools from one local Git commit, check a product's pinned copy, or diagnose its setup."""
 
 import argparse
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -21,9 +22,13 @@ sys.dont_write_bytecode = True  # Checking a product must not leave __pycache__ 
 LOCK = 'formal-kit.lock.json'
 RECIPES = 'formal-kit.just'
 INSTALLER = 'scripts/formal_kit.py'
+INVENTORY = 'formal-coverage.json'
+IMPORT = re.compile(rb'''^import +(['"])formal-kit\.just\1[ \t]*$''', re.M)
+IMPORT_PROBLEM = "제품 justfile에 import 'formal-kit.just'가 필요합니다"
 COMMIT = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})')
 # The same grammar the formal-verify recipe accepts for formal_evidence.
-EVIDENCE = re.compile(r'(?:--(?:guard [A-Za-z0-9_./-]+|(?:scenario|mutation)-target [A-Za-z_][A-Za-z0-9_-]*)(?: |$))*')
+EVIDENCE = re.compile(r'(?:--(?:jobs (?:[1-9]|[12][0-9]|3[0-2])|guard [A-Za-z0-9_./-]+|'
+                      r'(?:scenario|mutation)-target [A-Za-z_][A-Za-z0-9_-]*)(?: |$))*')
 RUNNER = ('scripts/formal.py', 'scripts/formal_contract.py', 'scripts/formal_workspace.py',
           'docs/templates/formal-manifest.v1.schema.json')
 REPORT = ('scripts/docs_check.py', 'scripts/formal_contract.py', 'scripts/formal_coverage.py',
@@ -153,9 +158,37 @@ def walk(recipes, name, order):
         walk(recipes, dependency, order)
 
 
+def imports_kit(root):
+    return bool(IMPORT.search(local(root, 'justfile') or b''))
+
+
+def adopted_inventory(root):
+    """Return the adopted rule list and its required check IDs per verification axis, or None."""
+    path = root / INVENTORY
+    if not path.is_file():
+        return None
+    from formal_contract import catalog, read
+    data = read(path)
+    _, checks, _ = catalog(data)
+    if not isinstance(data.get('protection', {}), dict):
+        raise ValueError(f'{INVENTORY}: protection 객체가 필요합니다')
+    return data, checks
+
+
+def axis_features(checks):
+    """A verification axis with required checks needs the feature of the same name."""
+    return {axis for axis, ids in checks.items() if ids}
+
+
+def producer_options(protection):
+    """Evidence producers that formal_evidence must name for the protected targets."""
+    return [option for option, key in (('scenario-target', 'scenarios'), ('mutation-target', 'mutations'))
+            if protection.get(key)]
+
+
 def completion_problems(root, features):
     """Compare a formal-verify product's wiring with its rule list. Tool files must already match the lock."""
-    from formal_contract import catalog, read
+    from formal_guard import completion_pin
 
     product = dump(root / 'justfile')
     with tempfile.TemporaryDirectory() as folder:
@@ -178,31 +211,31 @@ def completion_problems(root, features):
     if values.get('formal_inventory') != '--require-inventory':
         problems.append("formal_inventory := '--require-inventory'로 고정해야 합니다")
 
-    inventory = root / 'formal-coverage.json'
-    if not inventory.is_file():
-        return [*problems, 'formal-verify에는 채택한 formal-coverage.json이 필요합니다']
-    data = read(inventory)
-    _, checks, _ = catalog(data)
+    adopted = adopted_inventory(root)
+    if not adopted:
+        return [*problems, f'formal-verify에는 채택한 {INVENTORY}이 필요합니다']
+    data, checks = adopted
     if not any(checks.values()):
         problems.append('규칙 목록에 연결한 필수 검사가 없습니다')
     problems.extend(f'규칙 목록에 {axis} 검사가 있으므로 {axis} 기능을 설치해야 합니다'
-                    for axis, ids in checks.items() if ids and axis not in features)
+                    for axis in sorted(axis_features(checks) - set(features)))
 
     evidence = values.get('formal_evidence')
     pairs = re.findall(r'--(\S+) (\S+)', evidence) if isinstance(evidence, str) else []
     options = dict(pairs)
     if (not isinstance(evidence, str) or not EVIDENCE.fullmatch(evidence) or len(options) != len(pairs)
             or options.get('guard', '').startswith('-')):
-        return [*problems, 'formal_evidence는 --guard, --scenario-target, --mutation-target을 '
+        return [*problems, 'formal_evidence는 --jobs, --guard, --scenario-target, --mutation-target을 '
                            '한 번씩만 지정하는 문자열로 고정해야 합니다']
     protection = data.get('protection', {})
-    required = [name for name, needed in (('guard', any(protection.values())),
-                                          ('scenario-target', protection.get('scenarios')),
-                                          ('mutation-target', protection.get('mutations'))) if needed]
+    try:
+        completion_pin(protection, options.get('guard'))
+    except ValueError as error:
+        problems.append(f'formal_evidence: {error}')
     problems.extend(f'보호 대상이 있으므로 formal_evidence에 --{name}이 필요합니다'
-                    for name in required if name not in options)
+                    for name in producer_options(protection) if name not in options)
     for option, target in options.items():
-        if option == 'guard':  # The baseline is provisioned with the evidence, possibly after this check.
+        if not option.endswith('-target'):
             continue
         recipe = recipes.get(aliases.get(target, {}).get('target', target))
         if recipe is None:
@@ -223,9 +256,8 @@ def check(root, record, args):
     if args.source and not problems:
         original = hashes(bundle(args.source, record['commit'], record['features']))
         problems.extend(f'원본과 다름: {key}' for key, digest in original.items() if digest != record['sha256'][key])
-    justfile = local(root, 'justfile') or b''
-    if not re.search(rb'''^import +(['"])formal-kit\.just\1[ \t]*$''', justfile, re.M):
-        problems.append("제품 justfile에 import 'formal-kit.just'가 필요합니다")
+    if not imports_kit(root):
+        problems.append(IMPORT_PROBLEM)
     gated = 'formal-verify' in record['features']
     if gated and not problems:
         problems = completion_problems(root, record['features'])
@@ -236,6 +268,112 @@ def check(root, record, args):
     print('완료 설정 일치: 검사는 실행하지 않았으며 검증 통과가 아닙니다' if gated
           else 'formal-verify 미채택: 완료 설정은 확인하지 않았습니다')
     return 0
+
+
+def setup_lines(data):
+    """Example product wiring for the adopted list. Placeholders are the product's choices, never approvals."""
+    from formal_guard import completion_pin
+
+    protection = data.get('protection', {})
+    options = []
+    try:
+        completion_pin(protection, None)
+    except ValueError:  # Protection, or a pin from the trusted job, requires a baseline.
+        options.append('--guard <이전 채택 보고서 경로>')
+    guarded = bool(options)
+    labels = {'scenario-target': '일반 시험', 'mutation-target': '결함 주입'}
+    producers = producer_options(protection)
+    options.extend(f'--{name} <{labels[name]} 타깃>' for name in producers)
+    lines = ['제품 justfile 예시 (기존 verify의 필수 검사는 유지):',
+             "  formal_inventory := '--require-inventory'",
+             f"  formal_evidence := '{' '.join(options)}'",
+             "  import 'formal-kit.just'",
+             '',
+             '  verify: formal-kit-check formal-verify']
+    if producers:
+        lines.append('결과 생성 타깃은 제품이 만듭니다. just <타깃> <출력 경로>가 이번 결과를 새 파일에 써야 합니다.')
+    if guarded:
+        lines.append('FORMAL_GUARD_SHA256은 변경 측이 수정할 수 없는 CI 설정에서 공급합니다. '
+                     '진단은 지문을 계산하거나 기준을 승인하지 않습니다.')
+    else:
+        lines.append('보호 대상이 없어 보호 기준과 결과 생성 타깃은 필요하지 않습니다. 고위험 규칙에만 선택합니다.')
+    return lines
+
+
+def diagnose(root, record):
+    """Report what the product still needs. Reads only: no install, no product checks, no approval."""
+    adopted = adopted_inventory(root)
+    locked = set(record['features']) if record else set()
+    required, problems = set(), []
+    intact = gated = False
+    if record:
+        problems = list(drift(root, record))
+        intact = not problems
+        if not imports_kit(root):
+            problems.append(IMPORT_PROBLEM)
+        gated = 'formal-verify' in locked and not problems
+        if gated:
+            problems = completion_problems(root, record['features'])
+    elif (root / RECIPES).exists() or imports_kit(root):
+        problems.append(f'{LOCK} 없이 {RECIPES} 또는 import가 있습니다. 설치 전이면 설치하고, '
+                        '설치했던 제품이면 채택 커밋의 파일과 잠금을 함께 복구하세요')
+    traces = bool(problems)
+
+    if adopted:
+        data, checks = adopted
+        if any(checks.values()):
+            required = {'formal-verify', *axis_features(checks)}
+            # An existing adapter beside a lock is the product's copy; only a missing one blocks the checks.
+            if (any('native_inputs' in policy for policy in data['check_policy'].values())
+                    and not (record and (root / 'scripts/formal_native.py').is_file())):
+                required.add('native')
+        elif not gated:
+            problems.append('규칙 목록에 연결한 필수 검사가 없습니다')
+    elif not gated and 'FORMAL_GUARD_SHA256' in os.environ:
+        problems.append(f'FORMAL_GUARD_SHA256이 설정돼 있는데 {INVENTORY}이 없습니다. 채택한 규칙 목록을 복구하세요')
+    missing = required - locked
+    # completion_problems has already named missing axis features.
+    if record and (unreported := missing - (axis_features(adopted[1]) if gated else set())):
+        problems.append(f"규칙 목록에 필요한 기능이 설치돼 있지 않습니다: {' '.join(sorted(unreported))}")
+
+    if problems:
+        status, summary = 'misconfigured', '아래 항목을 고친 뒤 다시 진단하세요'
+    elif record:
+        status, summary = 'configured', '도구와 설정이 일치합니다. 검사는 실행하지 않았으며 검증 통과가 아닙니다'
+    elif adopted:
+        status, summary = 'not-installed', ('규칙 목록은 있지만 공통 도구가 없습니다. '
+                                            '다른 실행기로 같은 항목을 확인하는 제품은 설치하지 않아도 됩니다')
+    else:
+        status, summary = 'not-adopted', '규칙 목록과 공통 도구가 없습니다. 지금 설치할 것은 없으며 검증 통과를 뜻하지 않습니다'
+    lines = [f'상태: {status}: {summary}', *(f'- {problem}' for problem in problems)]
+
+    if status == 'not-adopted':
+        lines.extend([
+            '도입 수준은 업무 규칙별로 정합니다 (docs/how-to/AGENTS.md의 "검증 도입 수준").',
+            '  최소: 기존 단위·통합 시험만 씁니다.',
+            '  표준: 기존 시험 명령에 실제 구현의 속성 검사를 더합니다. 순서·원자성이 결과를 바꾸는 규칙만 설계 검증을 더합니다.',
+            '  고위험: 설계 검증, 결함 주입, 보호 기준까지 연결합니다. 공통 도구를 쓰려면 '
+            f'{INVENTORY}을 채택한 뒤 다시 진단하세요.'])
+    elif status != 'configured':
+        if adopted:
+            data, checks = adopted
+            lines.append(f"규칙 목록: 설계 검사 {len(checks['formal'])}개, 구현 검사 {len(checks['properties'])}개")
+        # Installation refuses modified or missing managed files, so repair comes first.
+        if (record and intact and missing) or (not record and (required or traces)):
+            if required:
+                lines.append(f"최소 기능: {' '.join(sorted(required))}")
+                lines.append('언어 어댑터(python·tlc 등)와 선택 도구는 명세 명령이 쓰는 것만 추가합니다.')
+            features = ' '.join(sorted(required | locked)) or '<쓸 기능>'
+            commit = record['commit'] if record else '<채택할 템플릿 전체 커밋 ID>'
+            lines.extend(['설치 (해당 커밋의 템플릿 저장소에서 실행):',
+                          f'  uv run --script {INSTALLER} install "{root.as_posix()}" --commit {commit} '
+                          f'--features {features}'])
+        elif record and not intact:
+            lines.append(f"커밋 {record['commit']}의 파일로 복구한 뒤 다시 진단하세요.")
+        if required:
+            lines.extend(setup_lines(adopted[0]))
+    print('\n'.join(lines))
+    return 0 if status in ('configured', 'not-adopted') else 1
 
 
 def _cleanup(stage):
@@ -313,6 +451,9 @@ def main():
         cmd.add_argument('--source', type=Path, default=Path(__file__).resolve().parents[1] if installing else None)
         cmd.add_argument('--commit', required=installing, help='템플릿 전체 커밋 ID')
         cmd.add_argument('--features', nargs='+', choices=sorted(FEATURES), required=installing)
+    cmd = commands.add_parser('diagnose', allow_abbrev=False, help='파일을 바꾸지 않고 필요한 설정을 진단')
+    cmd.add_argument('project', type=Path, nargs='?', default=Path('.'))
+    cmd.set_defaults(commit=None)
     args = parser.parse_args()
     try:
         if args.commit is not None and not COMMIT.fullmatch(args.commit):
@@ -322,11 +463,16 @@ def main():
         previous = read_lock(data) if data is not None else None
         if args.action == 'install':
             return install(root, previous, args)
+        if args.action == 'diagnose':
+            return diagnose(root, previous)
         if not previous:
             raise ValueError(f'{LOCK} 누락')
         return check(root, previous, args)
     except (OSError, ValueError, tarfile.TarError) as error:
         print(f'formal-kit: {error}', file=sys.stderr)
+        return 2
+    except ImportError as error:  # A partial product copy lacks the modules that read the rule list.
+        print(f'formal-kit: {error}. 템플릿 저장소의 {INSTALLER}로 실행하세요', file=sys.stderr)
         return 2
 
 

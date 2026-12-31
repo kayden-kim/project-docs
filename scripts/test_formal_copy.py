@@ -26,7 +26,7 @@ class CopyTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.env = {k: v for k, v in os.environ.items()
-                    if not k.startswith('GIT_') and k not in ('PYTHONPATH', 'FORMAL_CI_JOB_ID')}
+                    if not k.startswith('GIT_') and k not in ('PYTHONPATH', 'FORMAL_CI_JOB_ID', 'FORMAL_GUARD_SHA256')}
         self.env['PYTHONUTF8'] = '1'
         (self.root / 'scripts').mkdir()
         self.write('.gitignore', '/.work/\n')
@@ -166,7 +166,7 @@ class Amount(unittest.TestCase):
         self.install((*RUNNER, *COVERAGE, 'formal_verify'), 'formal-coverage', 'formal-verify')
         justfile = self.root / 'justfile'
         configured = justfile.read_text(encoding='utf-8').replace(
-            "formal_evidence := ''", "formal_evidence := '--guard .work/before.json "
+            "formal_evidence := ''", "formal_evidence := '--jobs 2 --guard .work/before.json "
             "--scenario-target acceptance --mutation-target mutate'")
         self.write('justfile', configured + '''
 verify: formal-verify
@@ -220,10 +220,11 @@ if __name__ == '__main__':
                        'properties': {'coverage': 'direct', 'checks': ['refund', 'conservation']}}],
             'protection': {'rules': ['balance'], 'scenarios': ['orders.md:SCN-1'], 'mutations': ['add']},
             'mutations': {key: {'target': 'balance', 'axis': 'properties', 'check': 'conservation',
-                                'unit_check': 'refund', 'description': description, 'expected': 'wrong-balance'}
+                                'unit_check': 'refund', 'description': description, 'expected': 'wrong-balance',
+                                **({'min_rounds': 3} if key == 'add' else {})}
                           for key, description in [('add', 'add instead of subtract'),
                                                    ('round', 'round refund down to a multiple of three')]}})
-        self.write('evidence.py', r'''import hashlib, json, re, shutil, subprocess, sys, tempfile
+        self.write('evidence.py', r'''import hashlib, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 from time import perf_counter_ns
 from orders import refund
@@ -238,8 +239,12 @@ if kind == 'scenario':
         sys.exit(3)
     balance = refund(20, 5)
     log.write_text(str(balance))
-    results = {'tests': {'balance': {'scenarios': ['orders.md:SCN-1'], 'evidence': str(log),
-                                      'status': 'passed' if balance == 15 else 'failed'}}}
+    results = {'run_id': os.environ['FORMAL_SCENARIO_RUN'], 'tests': {'balance': {
+        'scenarios': ['orders.md:SCN-1'], 'evidence': log.as_posix(),
+        'log_hash': hashlib.sha256(log.read_bytes()).hexdigest(),
+        'status': 'passed' if balance == 15 else 'failed'}}}
+    if Path('.work/stale').exists():
+        results['run_id'] = Path('.work/stale').read_text()
     if Path('.work/empty').exists():
         results['tests'].clear()
 else:
@@ -283,9 +288,20 @@ output.write_text(json.dumps(dict(results, revision='r1')))
 ''')
         self.just('formal-coverage')
         summary = self.root / '.work/reports/formal-coverage/summary.json'
-        summary.rename(self.root / '.work/before.json')
+        before = summary.rename(self.root / '.work/before.json')
+        self.env['FORMAL_GUARD_SHA256'] = hashlib.sha256(before.read_bytes()).hexdigest()
         console = self.just('verify')
         result = json.loads(summary.read_bytes())
+        completion = self.root / '.work/reports/formal/completion.json'
+        record = json.loads(completion.read_bytes())
+        self.assertEqual(record['attempt'], result['scenario_run'])
+        self.assertEqual(record['producers'], {'scenarios': 'acceptance', 'mutations': 'mutate'})
+        self.assertEqual(record['summary_hash'], hashlib.sha256(summary.read_bytes()).hexdigest())
+        batch = (completion.parent / 'properties.json').read_bytes()
+        self.assertEqual(record['reports'], {'properties': hashlib.sha256(batch).hexdigest()})
+        self.assertEqual(json.loads(batch)['metrics']['jobs'], 2)
+        self.assertGreater(record['verify_ms'], record['coverage_ms'])
+        self.assertGreater(record['coverage_ms'], 0)
         self.assertEqual(result['scenarios']['orders.md:SCN-1']['test_status'], 'passed')
         self.assertEqual(result['mutations']['items']['add']['verdict'], 'detected')
         costs = result['mutations']['comparison']
@@ -317,6 +333,11 @@ output.write_text(json.dumps(dict(results, revision='r1')))
             log.write_bytes(original)
         # Start from an accepted baseline that also requires the actual ordinary test.
         self.write('.work/before.json', result)
+        self.env['FORMAL_GUARD_SHA256'] = hashlib.sha256(before.read_bytes()).hexdigest()
+        stale = self.write('.work/stale', result['scenario_run'])
+        self.assertIn('FORMAL_SCENARIO_RUN', self.just('verify', expected=2))
+        self.assertFalse(completion.exists())
+        stale.unlink()
         omitted = self.write('.work/omit', '')
         self.assertIn('이번 실행 결과 확인 불가', self.just('verify', expected=2))
         omitted.unlink()
@@ -387,12 +408,15 @@ output.write_text(json.dumps(dict(results, revision='r1')))
         self.write('.work/run.json', dict(json.loads(receipt.read_bytes()), inventory_hash=pin))
         self.write('.work/expected.json', {'ci': ci, 'revision': 'r1', 'checks': {'refund': identity}, 'inventory_hash': pin,
                                           'result_hashes': [hashlib.sha256(receipt.read_bytes()).hexdigest()]})
+        self.env['FORMAL_GUARD_SHA256'] = hashlib.sha256((self.root / '.work/before.json').read_bytes()).hexdigest()
+        self.assertIn('--guard', self.just(*args[:-2], '--complete', expected=2))
         self.just(*args, '--complete', expected=1)
         self.assertEqual(json.loads(summary.read_bytes())['mutations']['unmet'], ['repeat'])
         self.assertIn('필수 결함 검출 누락', self.just(*args[:-2], expected=1))
         mutation = self.write('.work/mutant.json', {'ci': ci, 'revision': 'r1', 'mutations': {'repeat': {
             'check': 'refund', 'baseline_run': 'run1', 'baseline_input_hash': identity['input_hash'],
             'status': 'failed', 'failure': 'RefundOnce', 'evidence': '.work/mutant.log',
+            'mutant_hash': hashlib.sha256(b'refund even if already paid').hexdigest(),
             'log_hash': hashlib.sha256(b'RefundOnce').hexdigest()}}})
         self.write('.work/mutant.log', 'RefundOnce')
         with_mutant = (*args, '--mutations', '.work/mutant.json')

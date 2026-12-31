@@ -14,6 +14,24 @@ SIDES = ('unit', 'generated')
 ORDERS = ('unit_first', 'generated_first')
 
 
+def minimum_rounds(key, spec):
+    minimum = spec.get('min_rounds', 1)
+    if type(minimum) is not int or minimum < 1:
+        raise ValueError(f'{key}.min_rounds: 양의 정수가 필요합니다')
+    return minimum
+
+
+def detection_problem(item):
+    if item['verdict'] != 'detected':
+        return f'필수 결함을 검출하지 못했습니다 ({item["verdict"]})'
+    if rounds := item.get('unmet_rounds'):
+        return f'필수 결함을 검출하지 못한 회차 {rounds}'
+    declared = 1 + len(item.get('repeats', ()))
+    if declared < item.get('min_rounds', 1):
+        return f"필수 검출 회차 부족 ({declared} < min_rounds {item['min_rounds']})"
+    return None
+
+
 def _judge(key, record, check, result, expected, used_evidence, *, policy=None, allow_unit=False):
     """Apply the same binding, baseline, failure and evidence rules to either side of a comparison.
 
@@ -29,8 +47,8 @@ def _judge(key, record, check, result, expected, used_evidence, *, policy=None, 
         if record.get('status') != 'not_run':
             if policy is not None:
                 required.update(('log_hash', 'mutant_hash', 'duration_ns'))
-            elif 'log_hash' in record:
-                required.add('log_hash')
+            else:
+                required.update(record.keys() & {'log_hash', 'mutant_hash'})
         fields(record, required, {'unit'} if allow_unit else set(), key)
         for name in required - {'duration_ns'}:
             text(record[name], f'{key}.{name}')
@@ -74,8 +92,10 @@ def _judge(key, record, check, result, expected, used_evidence, *, policy=None, 
             'evidence': None if status == 'not_run' else record['evidence'], 'reason': reason,
             'failure': record.get('failure'), 'check': check, 'baseline_run': record.get('baseline_run'),
             'baseline_input_hash': record.get('baseline_input_hash')}
+    if policy is not None or 'mutant_hash' in record:
+        item['mutant_hash'] = record.get('mutant_hash')
     if policy is not None:
-        item.update(duration_ns=record.get('duration_ns'), mutant_hash=record.get('mutant_hash'))
+        item['duration_ns'] = record.get('duration_ns')
     return item
 
 
@@ -180,11 +200,19 @@ def summarize(catalog, runs, report):
     axes = {'design': report, 'properties': report['properties']}
     if not isinstance(catalog, dict):
         raise ValueError('변이 목록: 변이 ID별 객체가 필요합니다')
+    protected = set(report['protection']['mutations'])
+    if missing := protected - catalog.keys():
+        raise ValueError(f'protection.mutations: 등록하지 않은 변형: {sorted(missing)}')
     for key, spec in catalog.items():
         text(key, '변이 ID')
-        fields(spec, {'axis', 'target', 'check', 'description', 'expected'}, {'unit_check'}, key)
+        fields(spec, {'axis', 'target', 'check', 'description', 'expected'}, {'unit_check', 'min_rounds'}, key)
         for name, value in spec.items():
-            text(value, f'{key}.{name}')
+            if name == 'min_rounds':
+                if key not in protected:
+                    raise ValueError(f'{key}.min_rounds: protection.mutations에 지정한 변형에만 사용할 수 있습니다')
+                minimum_rounds(key, spec)
+            else:
+                text(value, f'{key}.{name}')
         axis, target = spec['axis'], spec['target']
         if axis not in AXES:
             raise ValueError(f'{key}.axis: {AXES} 중 하나여야 합니다')
@@ -234,8 +262,6 @@ def summarize(catalog, runs, report):
         policies = report['check_policy']
         item = items[key] = {**spec, **_attempt(key, records, key, spec, results, policies, used_evidence)}
         counts[spec['axis']][item['verdict']] += 1
-        if order is None and 'unit_check' not in spec:
-            continue
         attempts = [item]
         if order is not None:
             item['repeats'] = [_attempt(f'repeats[{index}].{key}', repeat, key, spec, results, policies, used_evidence)
@@ -243,11 +269,16 @@ def summarize(catalog, runs, report):
             attempts.extend(item['repeats'])
             item['unmet_rounds'] = [number for number, attempt in enumerate(attempts, 1)
                                     if attempt['verdict'] != 'detected']
+        hashes = {attempt.get('mutant_hash') for attempt in attempts if attempt['mutant_status'] != 'not_run'}
+        if key in protected and None in hashes:
+            raise ValueError(f'{key}: 실행한 보호 변형에는 mutant_hash가 필요합니다')
+        if 'unit_check' in spec:
+            hashes.update(attempt['unit']['mutant_hash'] for attempt in attempts
+                          if attempt['unit']['mutant_status'] != 'not_run')
+        if len(hashes) > 1:
+            raise ValueError(f'{key}: 같은 변형의 모든 검사와 회차에서 mutant_hash가 같아야 합니다')
         if 'unit_check' not in spec:
             continue
-        hashes = {row['mutant_hash'] for attempt in attempts for row in (attempt, attempt['unit'])} - {None}
-        if len(hashes) > 1:
-            raise ValueError(f'{key}: 두 검사와 모든 회차의 mutant_hash가 같아야 합니다')
         if hashes & fingerprints:
             raise ValueError(f'{key}: 같은 구현 변형을 다른 결함으로 중복 집계할 수 없습니다')
         fingerprints.update(hashes)
@@ -259,6 +290,8 @@ def summarize(catalog, runs, report):
         summary[axis] = {'total': total, **values,
                          'detected_percent': round(100 * values['detected'] / total, 2) if total else None}
     output = {'summary': summary, 'items': items}
+    if protected:
+        output['unmet'] = [key for key in sorted(protected) if detection_problem(items[key])]
     if pairs:
         output['comparison'] = _compare(pairs, order)
     return output

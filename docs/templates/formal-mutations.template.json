@@ -8,6 +8,7 @@
       "status": "failed",
       "failure": "RefundOnce",
       "evidence": "ci/42/mutations/retry-without-history.log",
+      "mutant_hash": "c4ad903ba49be784769ea0e3744db410ecaab1f975917f7d3858a69fd42f183d",
       "log_hash": "8f9c0e1e543b9d9819f602329f046e0dc6c4b2d524de6f5338b2780987a47ecc"
     },
     "remove-refund-check": {

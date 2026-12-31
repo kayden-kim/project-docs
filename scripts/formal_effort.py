@@ -7,9 +7,10 @@ Each JSON array entry describes one uninterrupted interval:
   {"rule":"credit", "change":"retry", "actor":"A", "kind":"human", "activity":"review",
    "start":"2026-01-01T09:00:00+09:00", "end":"2026-01-01T09:05:00+09:00"}
 An entry without "end" is unfinished: it is listed, never counted.
+"product" is optional. Every entry of one rule and change names the same product, or none does.
 
 Record while working, with the current UTC clock:
-  FILE --rule credit --start --change retry --actor A --kind human --activity review
+  FILE --rule credit --start --change retry --actor A --kind human --activity review [--product store]
   FILE --rule credit --stop --actor A [--change retry]
   FILE --rule credit --status          unfinished entries of the rule
   FILE --rule credit                   time per change; reads only
@@ -19,6 +20,8 @@ PLAN (JSON): {"product":"store","rule":"credit","adopted_at":"2026-01-01T00:00Z"
  "pairs":[{"basis":"same retry rule and review steps","before":SIDE,"after":SIDE}]}
 SIDE: {"change":"retry","scope":["R1"],"detected":["D1"],"evidence":"run ID or report path"}.
 Both sides need the same scope and known detections. Unrecorded categories stay null.
+The intervals of both changes must name the plan's product, otherwise the pair is blocked.
+One evidence value cannot support both a before and an after side, in any pair.
 An actor has at most one unfinished entry. To record a pause, stop, then start kind wait
 with the same actor identifier. No inference from Git history.
 """
@@ -80,12 +83,15 @@ def parse(records, *, additions=()):
     """Validate every entry. Returns (row, start, end) for each; end is None while unfinished."""
     if not isinstance(records, list):
         raise ValueError('작업 기록은 배열이어야 합니다')
-    parsed, timeline, unfinished = [], defaultdict(list), set()
+    parsed, timeline, unfinished, products = [], defaultdict(list), set(), {}
     for index, row in enumerate(chain(records, additions)):
         where = f'기록 {index + 1}'
-        fields(row, KEYS, {'end'}, where)
+        fields(row, KEYS, {'end', 'product'}, where)
         for key, value in row.items():
             text(value, f'{where}.{key}')
+        product = row.get('product')
+        if products.setdefault((row['rule'], row['change']), product) != product:
+            raise ValueError(f'{where}: {row["rule"]}/{row["change"]}의 제품 식별이 다르거나 일부에만 있습니다')
         start = instant(row['start'])
         end = instant(row['end']) if 'end' in row else None
         kind, actor = row['kind'], row['actor']
@@ -131,18 +137,19 @@ def _summary(parsed, rule):
 def compare(records, rule, plan):
     """Match actual intervals by change; don't price a reduction in assurance as a saving."""
     fields(plan, {'product', 'rule', 'adopted_at', 'pairs'}, set(), '비교 계획')
-    text(plan['product'], 'product')
+    product = text(plan['product'], 'product')
     if plan['rule'] != rule or not isinstance(plan['pairs'], list) or not plan['pairs']:
         raise ValueError(f'{rule}: 같은 규칙의 도입 전후 변경 쌍이 필요합니다')
     adopted = instant(text(plan['adopted_at'], 'adopted_at'))
     parsed = parse(records)
     changes = _summary(parsed, rule)['changes']
-    periods = defaultdict(list)
+    periods, products = defaultdict(list), {}
     for row, start, end in parsed:
         if row['rule'] == rule:
             periods[row['change']].append((start, end))
+            products[row['change']] = row.get('product')
 
-    pairs, seen = [], set()
+    pairs, seen, evidence_sides = [], set(), {}
     for pair in plan['pairs']:
         fields(pair, {'basis', 'before', 'after'}, set(), '변경 쌍')
         text(pair['basis'], 'basis')
@@ -151,7 +158,9 @@ def compare(records, rule, plan):
             side = pair[key]
             fields(side, {'change', 'scope', 'detected', 'evidence'}, set(), key)
             change = text(side['change'], f'{key}.change')
-            text(side['evidence'], f'{key}.evidence')
+            evidence = text(side['evidence'], f'{key}.evidence')
+            if evidence_sides.setdefault(evidence, key) != key:
+                raise ValueError(f'{evidence}: 같은 근거를 도입 전과 후에 함께 쓸 수 없습니다')
             for name in ('scope', 'detected'):
                 if not unique_ids(side[name], f'{key}.{name}'):
                     blocked.append(f'{change}: {name} 근거 없음')
@@ -160,6 +169,10 @@ def compare(records, rule, plan):
             seen.add(change)
             if not periods[change]:
                 blocked.append(f'{change}: 작업 기록 없음')
+            elif products[change] is None:
+                blocked.append(f'{change}: 작업 기록에 제품 식별 없음')
+            elif products[change] != product:
+                blocked.append(f'{change}: 작업 기록의 제품이 비교 계획과 다름: {products[change]}')
             for start, end in periods[change]:
                 if (key == 'before' and (start >= adopted or (end is not None and end > adopted))
                         or key == 'after' and start < adopted):
@@ -182,8 +195,10 @@ def compare(records, rule, plan):
     return {**plan, 'pairs': pairs}
 
 
-def start(records, rule, change, actor, kind, activity, now):
+def start(records, rule, change, actor, kind, activity, now, *, product=None):
     row = dict(rule=rule, change=change, actor=actor, kind=kind, activity=activity, start=now.isoformat())
+    if product is not None:
+        row['product'] = product
     parse(records, additions=(row,))
     records.append(row)
     return row
@@ -268,13 +283,14 @@ def main():
     mode.add_argument('--compare', type=Path, metavar='PLAN', help='도입 전후의 같은 규칙 변경 비용 비교')
     for name in ('change', 'actor', 'activity'):
         parser.add_argument(f'--{name}')
+    parser.add_argument('--product', help='--start 구간의 제품 식별자')
     parser.add_argument('--kind', choices=KINDS)
     args = parser.parse_args()
 
     action = next((name for name in ('start', 'stop', 'status', 'compare') if getattr(args, name)), 'summary')
-    required, optional = {'start': (('change', 'actor', 'kind', 'activity'), ()),
+    required, optional = {'start': (('change', 'actor', 'kind', 'activity'), ('product',)),
                           'stop': (('actor',), ('change',))}.get(action, ((), ()))
-    for name in ('change', 'actor', 'kind', 'activity'):
+    for name in ('change', 'actor', 'kind', 'activity', 'product'):
         given = getattr(args, name) is not None
         if name in required and not given:
             parser.error(f'--{action}에는 --{name}이 필요합니다')
@@ -283,7 +299,8 @@ def main():
     try:
         if action == 'start':
             report = {'started': update(args.file, lambda records, now: start(
-                records, args.rule, args.change, args.actor, args.kind, args.activity, now), create=True)}
+                records, args.rule, args.change, args.actor, args.kind, args.activity, now,
+                product=args.product), create=True)}
         elif action == 'stop':
             report = {'stopped': update(args.file, lambda records, now: stop(
                 records, args.rule, args.actor, args.change, now))}

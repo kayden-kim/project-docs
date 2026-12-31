@@ -267,6 +267,7 @@ class RecoveryTest(DeploymentCase):
         (self.root / '.work/mutants').mkdir()
         for key, (_, old, new, invariant, path) in DEFECTS.items():
             undo = self.mutate(MODEL, old, new)
+            mutant_hash = hashlib.sha256((self.root / MODEL).read_bytes()).hexdigest()
             item, log = self.verify('failed')
             undo()
             counterexamples[key] = item['replay']
@@ -277,7 +278,7 @@ class RecoveryTest(DeploymentCase):
             evidence = f'.work/mutants/{key}.log'
             shutil.copyfile(self.root / item['evidence'], self.root / evidence)
             observed[key] = {
-                'status': item['status'], 'evidence': evidence,
+                'status': item['status'], 'evidence': evidence, 'mutant_hash': mutant_hash,
                 'failure': re.search(r'Invariant \w+ is violated', log)[0],
                 'log_hash': item['run']['log_hash']}
 
