@@ -29,12 +29,13 @@ SOURCE = Path(__file__).resolve().parent
 A = 'verify-orders'
 B = 'verify-balances'
 CHECK = '''from pathlib import Path
+from tempfile import NamedTemporaryFile
 import os
 import sys
 from product import limit
 
 name = sys.argv[1]
-with Path('.work/runs').open('a') as log:
+with NamedTemporaryFile('w', dir='.work', prefix='invocation-', delete=False) as log:
     print(name, file=log)
 value = int(Path(f'config/{name}.txt').read_text())
 print(value)
@@ -45,6 +46,7 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text('{"states": 1}')
 
 
 PROPERTY_CHECK = '''from pathlib import Path
+from tempfile import NamedTemporaryFile
 import sys
 import unittest
 from implementation import limit
@@ -53,7 +55,7 @@ from implementation import limit
 class Limit(unittest.TestCase):
     def test_limit(self):
         name = sys.argv[1]
-        with Path('.work/runs').open('a') as log:
+        with NamedTemporaryFile('w', dir='.work', prefix='invocation-', delete=False) as log:
             print(name, file=log)
         value = int(Path(f'config/{name}.txt').read_text())
         self.assertLessEqual(value, limit)
@@ -167,9 +169,11 @@ class FormalTest(unittest.TestCase):
         return self.invoke(formal_coverage.main, ('--current', *argv), expected)
 
     def runs(self, *names):
-        path = self.root / '.work/runs'
-        self.assertCountEqual(path.read_text().splitlines() if path.exists() else [], names)
-        path.unlink(missing_ok=True)
+        # Parallel appends to a shared file can overwrite one another on Windows.
+        records = list((self.root / '.work').glob('invocation-*'))
+        self.assertCountEqual((path.read_text().strip() for path in records), names)
+        for path in records:
+            path.unlink()
 
     def test_only_changed_inputs_run_and_single_skill_does_not_clear_other_changes(self):
         self.formal('--plan')
