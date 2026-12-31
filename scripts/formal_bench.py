@@ -2,7 +2,8 @@
 # requires-python = ">=3.11"
 # dependencies = ["jsonschema==4.25.1"]
 # ///
-"""Measure input scans, dependencies and saved receipts without executing or writing anything in the target."""
+"""Measure input scans, fingerprint methods, dependencies and saved receipts without executing or writing
+anything in the target."""
 
 import argparse
 from collections import defaultdict
@@ -10,8 +11,11 @@ from contextlib import chdir
 import heapq
 import json
 import math
+import os
 from pathlib import Path
+import platform
 import re
+from statistics import median
 import subprocess
 import sys
 from time import perf_counter_ns
@@ -27,10 +31,13 @@ RERUNS = {'유효한 결과 없음', '공통 입력 지문 누락 또는 손상'
           '검증 규칙 목록 버전 변경', '입력 관찰 불완전', '실행 근거 누락 또는 손상', '이전 검사 실패 또는 미실행'}
 # Changes of the measuring setup rather than of the product.
 SETUP = {'실행기', '환경', '도구'}
+# Files whose bytes decide what a fingerprint measurement means.
+MEASURED = ('formal.py', 'formal_workspace.py', 'formal_contract.py', 'formal_bench.py')
 
 
-def scan(step, sample):
-    print(f'{step}/2 경로 열거 시작', file=sys.stderr, flush=True)
+def scan(step, sample, serial=False):
+    """List the work tree once and fingerprint it by `prefetch`, or by one access per path."""
+    print(f'{step} 경로 열거 시작', file=sys.stderr, flush=True)
     start = perf_counter_ns()
     tree = formal.Workspace()
     listed = perf_counter_ns()
@@ -41,13 +48,74 @@ def scan(step, sample):
     if sample and sample < count:
         # Pick the middle of each equal-sized interval, not just the first directory.
         paths = [paths[(2 * n + 1) * count // (2 * sample)] for n in range(sample)]
-    print(f'{step}/2 전체 {count}개 중 {len(paths)}개 지문 계산 시작', file=sys.stderr, flush=True)
-    tree.prefetch(paths)
+    print(f'{step} 전체 {count}개 중 {len(paths)}개 지문 계산 시작', file=sys.stderr, flush=True)
+    chosen = perf_counter_ns()
+    if serial:
+        for path in paths:
+            tree[path]
+    else:
+        tree.prefetch(paths)
     done = perf_counter_ns()
-    print(f'{step}/2 지문 계산 완료', file=sys.stderr, flush=True)
-    return tree, paths, {'list_ms': formal.milliseconds(listed - start), 'hash_ms': formal.milliseconds(done - listed),
+    print(f'{step} 지문 계산 완료', file=sys.stderr, flush=True)
+    return tree, paths, {'list_ms': formal.milliseconds(listed - start), 'hash_ms': formal.milliseconds(done - chosen),
                          'total_ms': formal.milliseconds(done - start), 'files': count,
                          'hashed_files': tree.hashed, 'hashed_bytes': tree.bytes_hashed}
+
+
+def head_revision():
+    head = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', 'HEAD'], capture_output=True, text=True)
+    return head.stdout.strip() or None
+
+
+def environment():
+    git = subprocess.run(['git', '--version'], capture_output=True, text=True)
+    return {'runner': {name: formal.file_hash(Path(__file__).with_name(name)) for name in MEASURED},
+            'python': f'{platform.python_implementation()} {platform.python_version()}',
+            'git': git.stdout.strip(), 'platform': platform.platform(), 'cpu_count': os.cpu_count()}
+
+
+def compare_hashing(root, pairs, sample=None):
+    """Alternate one access per path with `prefetch` over one unchanged work tree."""
+    if pairs < 1:
+        raise ValueError('--pairs에는 양의 정수가 필요합니다')
+    if sample is not None and sample < 1:
+        raise ValueError('--sample에는 양의 정수가 필요합니다')
+    setup = environment()
+    with chdir(root):
+        if not Path('.git').exists():
+            raise ValueError('Git 작업 트리 루트가 필요합니다')
+        head = head_revision()
+        reference = None
+
+        def run(step, method):
+            nonlocal reference
+            tree, paths, cost = scan(step, sample, method == 'serial')
+            # Already hashed: comparing reads nothing again.
+            identity = sorted(tree.names), {path: tree[path] for path in paths}, cost['hashed_bytes']
+            if reference is None:
+                reference = identity
+            elif identity != reference:
+                raise ValueError('측정 중 경로 목록 또는 측정 대상의 내용이 바뀌었습니다')
+            return {'method': method, **cost}
+
+        # The first read may come from disk. It is reported apart and not part of the medians.
+        warmup = run('준비', 'current')
+        runs = []
+        for pair in range(1, pairs + 1):
+            order = ('serial', 'current') if pair % 2 else ('current', 'serial')
+            runs.extend({'pair': pair, **run(f'{pair}/{pairs} {method}', method)} for method in order)
+        if head_revision() != head:
+            raise ValueError('측정 중 HEAD가 바뀌었습니다')
+    names, fingerprints, _ = reference
+    return {'head': head, 'sample': sample, 'pairs': pairs,
+            'measures': '파일 열거와 지문 계산만. 검증 명령, 재대조와 전체 실행 시간은 포함하지 않음',
+            'identity': {'files': len(names), 'paths_sha256': formal.digest(names),
+                         'hashed_files': len(fingerprints), 'fingerprints_sha256': formal.digest(fingerprints),
+                         'hashed_bytes': warmup['hashed_bytes']},
+            'environment': setup, 'warmup': warmup, 'runs': runs,
+            'median': {method: {key: round(median(row[key] for row in runs if row['method'] == method), 3)
+                                for key in ('list_ms', 'hash_ms', 'total_ms')}
+                       for method in ('serial', 'current')}}
 
 
 def load_report(path):
@@ -365,12 +433,12 @@ def measure(root, paths, sample=None, top=None, report=None):
     with chdir(root):
         if not Path('.git').exists():
             raise ValueError('Git 작업 트리 루트가 필요합니다')
-        head = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', 'HEAD'], capture_output=True, text=True)
-        first, selected, initial = scan(1, sample)
-        second, _, repeated = scan(2, sample)
+        head = head_revision()
+        first, selected, initial = scan('1/2', sample)
+        second, _, repeated = scan('2/2', sample)
         if first.names != second.names or any(first[name] != second[name] for name in selected):
             raise ValueError('측정 중 경로 목록 또는 측정 대상의 내용이 바뀌었습니다')
-        result = {'head': head.stdout.strip() or None, 'sample': sample, 'initial': initial, 'repeat': repeated}
+        result = {'head': head, 'sample': sample, 'initial': initial, 'repeat': repeated}
         if analyze:
             result['base_inputs'] = impact(second, paths, validator, top or 10, loaded)
         return result
@@ -383,18 +451,27 @@ def main():
                         help='따로 저장한 전체·무변경·비공유 입력 변경·공유 입력 변경 실행 보고서 비교 (root 불필요)')
     parser.add_argument('--change', action='append', default=[], metavar='FILE', help='해당 파일을 쓰는 기본 명세와 검사 수 (반복 가능)')
     parser.add_argument('--sample', type=int, metavar='N', help='전체 경로 중 균등 간격으로 최대 N개만 지문 계산')
+    parser.add_argument('--pairs', type=int, metavar='N',
+                        help='경로별 직렬 접근과 현재 prefetch(32개 미만은 직렬)를 순서를 바꿔 N쌍 측정')
     parser.add_argument('--top', type=int, metavar='N', help='기본 명세의 검사가 많이 의존하는 상위 N개 파일 (분석 시 기본 10)')
     parser.add_argument('--report', type=Path, metavar='FILE',
                         help='실행기가 저장한 formal.json 또는 properties.json의 실측 검사 시간 분석')
     args = parser.parse_args()
     if args.series:
-        if any(value not in (None, []) for value in (args.root, args.change, args.sample, args.top, args.report)):
+        if any(value not in (None, []) for value in
+               (args.root, args.change, args.sample, args.top, args.report, args.pairs)):
             parser.error('--series는 저장한 보고서만 읽으므로 다른 인수와 함께 쓸 수 없습니다')
     elif args.root is None:
         parser.error('측정할 Git 작업 트리 루트 또는 --series가 필요합니다')
+    elif args.pairs is not None and any(value not in (None, []) for value in (args.change, args.top, args.report)):
+        parser.error('--pairs는 지문 계산만 비교하므로 --sample 외의 분석 인수와 함께 쓸 수 없습니다')
     try:
-        result = (compare_series(args.series) if args.series
-                  else measure(args.root, args.change, args.sample, args.top, args.report))
+        if args.series:
+            result = compare_series(args.series)
+        elif args.pairs is not None:
+            result = compare_hashing(args.root, args.pairs, args.sample)
+        else:
+            result = measure(args.root, args.change, args.sample, args.top, args.report)
         print(json.dumps(result, ensure_ascii=False, indent=2))
     except (OSError, ValueError) as error:
         print(f'formal-bench: {error}', file=sys.stderr)

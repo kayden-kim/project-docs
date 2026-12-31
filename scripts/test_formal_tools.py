@@ -3,6 +3,7 @@
 # dependencies = ["jsonschema==4.25.1", "hypothesis==6.179.0"]
 # ///
 """Deploy the runner with each language example into a fresh project and run the real tools.
+Each example is also run directly, as during development, without the runner's variables.
 
 Needs git, cargo, node, npm, Java 11+ and the pinned tla2tools.jar (TLA2TOOLS, or
 ~/.cache/tlaplus/v1.7.4/tla2tools.jar). Crates and npm packages may need the network.
@@ -126,29 +127,38 @@ class DeploymentCase(unittest.TestCase):
             self.assertGreaterEqual(workload[name], 0, name)
         return workload
 
-    def judged(self, item, *, limit):
+    def judged(self, item, test_id, *, limit):
         workload = self.measured(item)
         self.assertEqual(workload['rejected'], 0)  # Normal generators build only valid inputs.
         self.assertEqual(workload['sequence_limit'], limit)
         self.assertGreaterEqual(workload['cases'], 50)
         self.assertGreaterEqual(workload['class_hits']['duplicate'], 10)
         self.assertGreater(workload['max_sequence'], 1)
+        # The batch is filed under the ID that the real tool reported for the test.
+        self.assertEqual(workload['test_cases'], {test_id: workload['cases']})
+        self.assertEqual(workload['test_class_hits'], {test_id: workload['class_hits']})
+        # Overlapping labels: every immediate retry is also a duplicate, and counts for both.
+        self.assertGreaterEqual(workload['class_hits']['duplicate'], workload['class_hits']['retry'])
         return workload
 
 
 class Deployment(DeploymentCase):
     def test_python_hypothesis(self):
-        for name in ('ledger.py', 'hypothesis_sequence.py'):
+        names = ('ledger.py', 'metering.py', 'hypothesis_sequence.py')
+        for name in names:
             self.copy(NATIVE / name, f'tests/native/{name}')
         # The tool selected on PATH holds the pinned Hypothesis, not necessarily the base interpreter.
         self.env['PATH'] = os.pathsep.join((str(Path(sys.executable).parent), self.env['PATH']))
+        self.command([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests/native',
+                      '-p', 'hypothesis_sequence.py'])
+        test = 'SequenceTest.test_accepts_each_key_once'
         self.register(
             'properties', ['python', 'scripts/formal_python.py', 'tests/native/hypothesis_sequence.py'],
-            ['scripts/formal_python.py', 'tests/native/ledger.py', 'tests/native/hypothesis_sequence.py'],
-            {'kind': 'generated', 'test_ids': ['SequenceTest.test_accepts_each_key_once'],
-             'required_classes': {'duplicate': 10}}, minimums={'cases': 50})
+            ['scripts/formal_python.py', *(f'tests/native/{name}' for name in names)],
+            {'kind': 'generated', 'test_ids': [test],
+             'required_test_classes': {test: {'duplicate': 10, 'retry': 5}}}, minimums={'cases': 50})
         item, _ = self.verify('passed')
-        self.judged(item, limit=8)
+        self.judged(item, test, limit=8)
 
         undo = self.mutate('tests/native/ledger.py', 'self._keys.add(key)', 'pass')
         item, log = self.verify('failed')
@@ -159,21 +169,22 @@ class Deployment(DeploymentCase):
         undo()
 
         # unittest still reports one successful test when the property never judges a case.
-        undo = self.mutate('tests/native/hypothesis_sequence.py', 'ledger = Ledger()',
-                           'return\n            ledger = Ledger()')
+        undo = self.mutate('tests/native/hypothesis_sequence.py', 'record.start()',
+                           'return\n            record.start()')
         item, _ = self.verify('not_run')
         self.assertIn('cases: 실제 검사 0건', item['reason'])
         undo()
 
         self.mutate('tests/native/hypothesis_sequence.py', 'LIMIT = 8', 'LIMIT = 1')
         item, _ = self.verify('not_run')
-        self.assertIn('class_hits.duplicate', item['reason'])
+        self.assertIn(f'test_class_hits.{test}.duplicate', item['reason'])
 
     def test_rust_proptest(self):
         cargo = tool('cargo')
         self.env['CARGO_TARGET_DIR'] = str(self.temp / 'target')
         self.copy(SCRIPTS / 'formal_native.py', 'scripts/formal_native.py')
         self.copy(NATIVE / 'sequence.rs', 'tests/sequence.rs')
+        self.copy(NATIVE / 'support/mod.rs', 'tests/support/mod.rs')
         self.write('src/lib.rs', '')
         self.write('Cargo.toml', f'''[package]
 name = "sequence-example"
@@ -188,36 +199,36 @@ serde_json = "={SERDE_JSON}"
 ''')
         self.command([cargo, 'generate-lockfile'])
         self.command([cargo, 'fetch', '--locked'])
+        self.command([cargo, 'test', '--locked', '--test', 'sequence'])
         self.register(
             'properties',
             ['python', 'scripts/formal_native.py', 'rust', '--', 'cargo', 'test', '--locked', '--test', 'sequence'],
             ['scripts/formal_native.py', 'scripts/formal_contract.py', 'Cargo.toml', 'Cargo.lock',
-             'src/lib.rs', 'tests/sequence.rs'],
-            {'kind': 'generated', 'test_ids': ['repeated_insert'], 'required_classes': {'duplicate': 10}},
+             'src/lib.rs', 'tests/sequence.rs', 'tests/support/mod.rs'],
+            {'kind': 'generated', 'test_ids': ['repeated_insert'],
+             'required_test_classes': {'repeated_insert': {'duplicate': 10, 'retry': 5}}},
             env=['CARGO_HOME', 'RUSTUP_HOME', 'RUSTUP_TOOLCHAIN', 'CARGO_TARGET_DIR', 'ProgramData',
                  'ProgramFiles', 'ProgramFiles(x86)', 'SystemDrive', 'LOCALAPPDATA', 'APPDATA'],
             tools=['cargo', 'rustc'], minimums={'cases': 50})
         item, _ = self.verify('passed')
-        self.judged(item, limit=8)
+        self.judged(item, 'repeated_insert', limit=8)
 
         # The inserted value is reported as new every time.
         undo = self.mutate('tests/sequence.rs', 'seen.insert(*key) == first', '(seen.insert(*key) || true) == first')
         item, _ = self.verify('failed')
         self.assertRegex(item['replay'], r'seed=41 minimal=\[(\d), \1\]')
         self.assertGreater(self.measured(item)['judge_ns'], 0)
+        self.assertEqual(list(item['run']['workload']['test_cases']), ['repeated_insert'])
         undo()
 
         def discard(unless):
-            """Inject a precondition that counts its own discards: proptest exposes no reject count."""
-            undo = self.mutate('tests/sequence.rs', 'let cases = Cell::new(0);',
-                               'let cases = Cell::new(0);\n    let discarded = Cell::new(0);')
-            self.mutate('tests/sequence.rs', 'let start = Instant::now();', f'''if !({unless}) {{
-            discarded.set(discarded.get() + 1);
+            """Inject a precondition that records its own discards: proptest exposes no reject count."""
+            return self.mutate('tests/sequence.rs', 'meter.start();', f'''if !({unless}) {{
+            meter.start();
+            meter.reject();
             return Err(proptest::test_runner::TestCaseError::reject("injected precondition"));
         }}
-        let start = Instant::now();''')
-            self.mutate('tests/sequence.rs', '"rejected": 0', '"rejected": discarded.get()')
-            return undo
+        meter.start();''')
 
         undo = discard('keys.len() > 1')
         item, _ = self.verify('passed')
@@ -232,22 +243,26 @@ serde_json = "={SERDE_JSON}"
         self.assertEqual((discarded['cases'], discarded['setup_ns'], discarded['judge_ns']), (0, 0, 0))
 
     def test_node_fast_check(self):
-        tool('node')
+        node = tool('node')
         self.copy(SCRIPTS / 'formal_native.py', 'scripts/formal_native.py')
-        for name in ('ledger.mjs', 'ledger.test.mjs'):
+        names = ('ledger.mjs', 'metering.mjs', 'ledger.test.mjs')
+        for name in names:
             self.copy(NATIVE / name, f'tests/native/{name}')
         self.write('.gitignore', 'node_modules/\n')
         self.command([tool('npm'), 'install', '--prefix', str(self.root), '--save-exact', '--ignore-scripts',
                       '--no-audit', '--no-fund', f'fast-check@{FAST_CHECK}'])
+        self.command([node, '--test', 'tests/native/ledger.test.mjs'])
+        test = 'tests/native/ledger.test.mjs::accepts each key once'
         self.register(
             'properties',
             ['python', 'scripts/formal_native.py', 'node', '--', 'node', '--test', 'tests/native/ledger.test.mjs'],
             ['scripts/formal_native.py', 'scripts/formal_contract.py', 'package.json', 'package-lock.json',
-             'tests/native/ledger.mjs', 'tests/native/ledger.test.mjs'],
-            {'kind': 'generated', 'test_ids': ['tests/native/ledger.test.mjs::accepts each key once'],
-             'required_classes': {'duplicate': 10}}, tools=['node'], minimums={'cases': 50})
+             *(f'tests/native/{name}' for name in names)],
+            {'kind': 'generated', 'test_ids': [test],
+             'required_test_classes': {test: {'duplicate': 10, 'retry': 5}}},
+            tools=['node'], minimums={'cases': 50})
         item, _ = self.verify('passed')
-        self.judged(item, limit=8)
+        self.judged(item, test, limit=8)
 
         undo = self.mutate('tests/native/ledger.mjs', 'this.#keys.add(key);', '')
         item, _ = self.verify('failed')
@@ -258,8 +273,7 @@ serde_json = "={SERDE_JSON}"
         def discard(unless):
             """Inject a precondition; the example already reports fast-check's own skip count."""
             undo = self.mutate('tests/native/ledger.test.mjs', 'integer, property }', 'integer, pre, property }')
-            self.mutate('tests/native/ledger.test.mjs', 'const start = process.hrtime.bigint();',
-                        f'pre({unless});\n    const start = process.hrtime.bigint();')
+            self.mutate('tests/native/ledger.test.mjs', 'meter.start();', f'pre({unless});\n    meter.start();')
             return undo
 
         undo = discard('keys.length > 1')

@@ -16,6 +16,14 @@ formal_inventory := ''
 # 이전 기준과 이번 결과를 생성할 프로젝트 타깃을 고정한다. 현재 목록에서 추론하지 않는다.
 formal_evidence := ''
 
+# 제품에 설치한 공통 도구와 잠금 파일 대조. --commit으로 별도 채택 버전을 지정할 수 있다.
+formal-kit-check *args:
+    @uv run --script scripts/formal_kit.py check {{ if args =~ '^[[:alnum:]_./ -]*$' { args } else { error("프로젝트 경로와 버전 옵션을 확인하세요.") } }}
+
+# 규칙·시나리오·검사·입력 변경의 검토 범위 조회. 실행 근거를 만들지 않는다.
+formal-impact *args:
+    @{{formal_python}} scripts/formal_impact.py {{ if args =~ '^(--(json|(rule|scenario|check|path|baseline) [\p{L}\p{N}_./:-]+)( |$))*$' { args } else { error("조회 옵션과 식별자·경로를 확인하세요.") } }}
+
 # 실행 명세 생성·대조. --observe 또는 --observe-partial을 지정할 때만 검사 명령을 실행한다.
 formal-manifest *args:
     @{{formal_python}} scripts/formal_manifest.py {{formal_inventory}} {{ if args =~ '^[A-Za-z0-9_./= -]*$' { args } else { error("경로와 옵션을 확인하세요. 복잡한 인수는 --commands 파일을 쓰세요.") } }}
@@ -52,8 +60,12 @@ formal-verify:
 # 템플릿 자체 검사. 제품 저장소에서는 기존 verify에 필요한 검사만 병합한다.
 verify: docs-check properties _verify-native
     @uv run --script scripts/test_formal_workspace.py
+    @uv run --script scripts/test_formal_kit.py
+    @uv run --script scripts/test_formal_impact.py
     @uv run --script scripts/test_formal_sync.py
     @uv run --script scripts/test_formal_bench.py
+    @uv run --script scripts/test_formal_effort.py
+    @uv run --script scripts/test_formal_history.py
     @uv run --script scripts/test_formal_manifest.py
     @uv run --script scripts/test_formal_copy.py
     @uv run --script scripts/test_formal_suite.py
@@ -68,8 +80,10 @@ _verify-native:
 # 실제 도구 통합 시험은 필수 도구가 없으면 실패한다.
 verify-tools: _verify-native
     @uv run --script scripts/test_formal_tools.py
+    @uv run --script scripts/test_formal_tlc.py
     @uv run --script scripts/test_formal_proof.py
     @uv run --script scripts/test_formal_recovery.py
+    @uv run --script scripts/test_formal_writing.py
 
 # 추가 도구 체인을 사용하는 프로젝트 예제. 기본 제품 검사와 분리한다.
 verify-languages:

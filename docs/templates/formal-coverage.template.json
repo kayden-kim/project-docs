@@ -10,8 +10,9 @@
     "orders/refund-unit": {"kind": "test", "test_ids": ["Refund.test_repeated_order"]},
     "orders/refund-once": {
       "kind": "generated",
-      "test_ids": ["Refund.test_once"],
-      "required_classes": {"duplicate-request": 10}
+      "test_ids": ["Refund.test_once", "Refund.test_retry"],
+      "required_classes": {"duplicate-request": 10},
+      "required_test_classes": {"Refund.test_retry": {"duplicate-request": 5}}
     }
   },
   "minimums": {

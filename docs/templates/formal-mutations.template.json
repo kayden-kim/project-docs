@@ -2,21 +2,27 @@
   "revision": "orders-v2",
   "mutations": {
     "retry-without-history": {
+      "check": "cancel/retry/RefundOnce",
       "baseline_run": "orders-model-42",
+      "baseline_input_hash": "514d1ece3511f22fdabade804c0c075d7a262b8bc945c410ce56f426feb69be2",
       "status": "failed",
       "failure": "RefundOnce",
       "evidence": "ci/42/mutations/retry-without-history.log",
       "log_hash": "8f9c0e1e543b9d9819f602329f046e0dc6c4b2d524de6f5338b2780987a47ecc"
     },
     "remove-refund-check": {
+      "check": "orders/refund-once",
       "baseline_run": "orders-tests-42",
+      "baseline_input_hash": "338b36479758dc85a1084422c4818e759314a10700d00cb488b4ec243a971e8c",
       "status": "passed",
       "evidence": "ci/42/mutations/remove-refund-check.log",
       "log_hash": "a12b7cb43c9d9134b5bb1b35e9096b66775d9e92e7611d1cc92b02edd6782a87",
       "mutant_hash": "db28284cfa47cda42d607a856cbfb5aae4ed639f8bd5e662a5eba0bdcf3e0ad5",
       "duration_ns": 24000000,
       "unit": {
-        "baseline_run": "orders-unit-42",
+        "check": "orders/refund-unit",
+        "baseline_run": "orders-tests-42",
+        "baseline_input_hash": "012d29bfc7d79724e888a2ab1906942e1020f1c4282d3e4afa69de7421f6a9b5",
         "status": "failed",
         "failure": "refund-count-not-one",
         "evidence": "ci/42/mutations/remove-refund-check-unit.log",

@@ -184,14 +184,18 @@ def regressions(previous, current):
             for field, label in (('test_ids', '시험'), ('required_predicates', '명제')):
                 if lost := ids(before.get(field, []), check) - ids(after.get(field, []), check):
                     found.append(f'{check}: 필수 {label} 삭제: {", ".join(sorted(lost))}')
-            for field, _ in HIT_FIELDS.values():
-                if field not in before:
-                    continue
-                original = hit_counts(before[field], f'{check}.{field}', minimum=1)
-                limits = after.get(field, {})
+            floors = [(field, before[field], after.get(field, {}))
+                      for field, _ in HIT_FIELDS.values() if field in before]
+            # Each test keeps its own floor: moving a class to another test removes the original one.
+            field = 'required_test_classes'
+            per_test = mapping(after.get(field, {}), f'{check}.{field}')
+            floors += [(f'{field}.{test}', classes, per_test.get(test, {}))
+                       for test, classes in sorted(mapping(before.get(field, {}), f'{check}.{field}').items())]
+            for label, classes, limits in floors:
+                original = hit_counts(classes, f'{check}.{label}', minimum=1)
                 for key, minimum in sorted(original.items()):
                     if limits.get(key, 0) < minimum:
-                        found.append(f'{check}: {field}.{key} 도달 하한 축소 ({minimum} → {limits.get(key, "삭제")})')
+                        found.append(f'{check}: {label}.{key} 도달 하한 축소 ({minimum} → {limits.get(key, "삭제")})')
         for check in sorted(checks & old_minimums.keys()):
             for name, value in sorted(old_minimums[check].items()):
                 limit = new_minimums.get(check, {}).get(name)

@@ -153,7 +153,7 @@ class RecoveryTest(DeploymentCase):
         self.assertEqual(baseline['run']['workload']['checked_predicates'], INVARIANTS)
         receipt = json.loads((self.root / '.work/reports/formal/formal.json').read_bytes())
         fingerprint = hashlib.sha256((self.root / 'formal-coverage.json').read_bytes()).hexdigest()
-        normal = merge_results([receipt], data['revision'], fingerprint, complete=True)
+        normal = merge_results([receipt], data['revision'], fingerprint, required_properties={})
 
         # Never replace the normal run's receipt or logs with an injected failure.
         clone = shutil.copytree(self.root, self.temp / 'isolated', ignore=shutil.ignore_patterns('.work', '.git'))
@@ -164,7 +164,8 @@ class RecoveryTest(DeploymentCase):
             self.assertEqual(restored['run']['input_hash'], baseline['run']['input_hash'])
         shutil.copytree(clone / '.work/mutants', self.root / '.work/mutants')
         runs = {'revision': data['revision'], 'mutations': {
-            key: dict(record, baseline_run=baseline['run']['id']) for key, record in observed.items()}}
+            key: dict(record, check=self.check, baseline_run=baseline['run']['id'],
+                      baseline_input_hash=baseline['run']['input_hash']) for key, record in observed.items()}}
         result = report(data, normal, adopted={'example.md:SCN-1': {}}, mutations=runs)
         with chdir(self.root):
             verify_evidence_files(result, runs, Path('.work/summary.json'))

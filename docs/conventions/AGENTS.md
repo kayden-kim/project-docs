@@ -59,6 +59,8 @@
 | `just scenarios-check`, `just report-scenarios`, `just coverage` | 각각 시나리오 연결 검사, 시나리오 보고서 생성, 코드 커버리지 측정에 쓴다. `coverage`는 시나리오 커버리지 보고에 쓰지 않는다. | 해당 검사나 보고가 있는 저장소 |
 | `just formal-manifest` | 설계·구현의 [실행 명세 생성과 대조](../how-to/AGENTS.md#실행-명세-자동-생성). `--check`는 명세를 쓰지 않는다. `--observe`를 지정할 때만 실제 검사를 실행해 입력을 모은다. | 실행 명세를 자동 생성하는 저장소 |
 | `just formal-sync` | [코드 대조](../how-to/AGENTS.md#형식-검증-선택-실행) 이후 검토 후보를 조회한다. `--skill <이름>`은 한 스킬만, `--json`은 대응 밖 변경까지 출력한다. 검증 통과 여부는 판정하지 않는다. | `coverage.json`으로 코드 대응을 관리하는 저장소 |
+| `just formal-impact` | [규칙 변경 영향](../how-to/AGENTS.md#규칙-변경-영향-조회)을 조회한다. 검증기를 실행하거나 검사 대상을 줄이지 않는다. | 규칙과 명세를 통합 조회하는 저장소 |
+| `just formal-kit-check` | 공통 검증 도구의 파일 목록과 지문을 고정한 버전에 대조한다. 설치·복구하지 않는다. | `formal-kit.lock.json`을 채택한 제품 저장소 |
 | `just formal` | [입력이 바뀌었거나 통과 근거가 없는 스킬](../how-to/AGENTS.md#형식-검증-선택-실행)을 실행한다. `--plan`은 선정 이유만 표시하고, `--fresh`는 전체, `--skill <이름>`은 지정한 스킬만 강제 실행한다. 일부 실행으로 전체 완료를 판정하지 않는다. | 형식 검증 스킬이 있는 저장소 |
 | `just properties` | 실제 구현의 [기본 속성 테스트](../how-to/AGENTS.md#설계-검증과-구현-속성-테스트)를 실행한다. 기본은 전체, `--changed`는 영향받은 묶음, `--subsystem <이름>`은 지정한 묶음, `--plan`은 계획 조회다. 기존 전체 시험과 중복 호출하지 않는다. | 구현 속성 테스트가 있는 저장소 |
 | `just properties-extended` | `properties`와 같은 방식으로 선택하되 더 많은 사례나 긴 동작 시퀀스 등 별도 정의한 확장 범위만 실행한다. 기본 검사를 대체하지 않는다. | 확장 범위를 정한 저장소 |

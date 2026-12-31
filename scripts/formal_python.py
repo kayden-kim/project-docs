@@ -112,6 +112,13 @@ def suite_files(args):
     return files, paths
 
 
+def qualified(counts, label, ids, field):
+    """Prefix one module's per-test entries, which must name exactly the tests it collected."""
+    if not isinstance(counts, dict) or counts.keys() != set(ids):
+        raise ValueError(f'{label}: {field}의 이름이 수집한 시험과 다릅니다')
+    return {f'{label}::{name}': count for name, count in counts.items()}
+
+
 def measurement(contract, path, label, ids, passed):
     """One module's statistics, with its test names qualified like the suite's test ids."""
     data = contract.read(path)
@@ -123,11 +130,11 @@ def measurement(contract, path, label, ids, passed):
         counts = {ids[0]: data['cases']}
     else:
         raise ValueError(f'{label}: 시험별 판정 건수(test_cases)가 필요합니다')
-    if not isinstance(counts, dict) or counts.keys() != set(ids):
-        raise ValueError(f'{label}: test_cases의 이름이 수집한 시험과 다릅니다')
+    data['test_cases'] = qualified(counts, label, ids, 'test_cases')
     if passed and not all(counts.values()):
         raise ValueError(f'{label}: 실제 판정 0건인 시험이 있습니다')
-    data['test_cases'] = {f'{label}::{name}': count for name, count in counts.items()}
+    if 'test_class_hits' in data:
+        data['test_class_hits'] = qualified(data['test_class_hits'], label, ids, 'test_class_hits')
     return data
 
 

@@ -179,6 +179,21 @@ def property_folders():
     return sorted(folders)
 
 
+def property_group(folder, *, extended=False):
+    root = 'properties-extended' if extended else 'properties'
+    return (Path(root) / folder.relative_to(PROPERTIES)).as_posix()
+
+
+def property_owners(required):
+    """Read the checkout's basic plan without executing commands or resolving producer tools."""
+    validator = manifest_validator()
+    owners, commands = {}, {}
+    for folder in property_folders():
+        register_commands(manifest(folder, validator), property_group(folder), True, owners, commands)
+    require_ids(required, owners.keys(), 'properties 필수 검사와 기본 명세')
+    return owners
+
+
 def register_commands(data, name, implementation, owners, commands):
     for check, argv in data['commands'].items():
         if check in owners:
@@ -218,26 +233,102 @@ def native_command(argv, policy):
     return mode
 
 
+def tlc_isolated(argv):
+    """An opt-in TLC command whose result may be reused. See tests/native/tlc_check.py."""
+    return '--isolated' in argv and len(argv) > 1 and Path(argv[1]).name == 'tlc_check.py'
+
+
+def tlc_java(env):
+    """The real java of the manifest's environment. A shim could start a different JVM on each call."""
+    found = shutil.which(env.get('JAVA') or 'java', path=env.get('PATH'))
+    if found:
+        java = Path(found).resolve()
+        home = java.parent.parent
+        if (java.name.lower() in ('java', 'java.exe') and java.parent.name == 'bin'
+                and (home / 'release').is_file() and (home / 'lib/modules').is_file()):
+            with java.open('rb') as stream:
+                # PE, ELF and Mach-O: not a wrapper script.
+                if stream.read(4).startswith((b'MZ', b'\x7fELF', b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe')):
+                    return java
+    raise ValueError(f'격리 TLC: JDK의 실제 java 실행 파일이 아닙니다: {found}. JAVA에 <JDK>/bin/java를 지정하세요')
+
+
+def tlc_runtime(java):
+    """The JDK files that can run TLC: launcher, libraries, modules and configuration."""
+    home = java.parent.parent
+    paths = [home / 'release']
+
+    def fail(error):
+        raise error
+
+    for part in ('bin', 'lib', 'conf'):
+        for folder, _, names in os.walk(home / part, followlinks=True, onerror=fail):
+            # Avoid following a cycle in a linked JDK configuration directory.
+            parent = Path(folder)
+            if parent.resolve() in (p.resolve() for p in parent.parents if p.is_relative_to(home)):
+                raise ValueError(f'격리 TLC: JDK의 순환 경로: {folder}')
+            # The sources and the compiler's symbol table are large and no run loads them.
+            paths.extend(parent / name for name in names if name not in ('src.zip', 'ct.sym'))
+    paths.sort()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        hashes = pool.map(file_hash, paths)
+        return str(java), digest([(path.relative_to(home).as_posix(), value) for path, value in zip(paths, hashes)])
+
+
+def tlc_fingerprint(commands, env, runtimes, files):
+    """What decides isolated TLC verdicts besides the manifest's declared inputs."""
+    root = Path.cwd().resolve()
+    models = {}
+    for check, argv in commands:
+        if len(argv) < 4 or not argv[2].endswith('.tla') or not argv[3].endswith('.cfg'):
+            raise ValueError(f'{check}: --isolated 명령은 python …/tlc_check.py SPEC.tla CONFIG.cfg … 순서여야 합니다')
+        for raw in argv[1:4]:
+            path = root / raw
+            if (path.resolve() != path or not path.is_relative_to(root) or path.is_relative_to(root / '.work')
+                    or not path.is_file()):
+                raise ValueError(f'{check}: 격리 TLC에는 프로젝트 안의 일반 파일이 필요합니다: {raw}')
+        # A new sibling can shadow a previously resolved module even before the next observation.
+        folder = (root / argv[2]).parent
+        if folder.as_posix() not in models:
+            siblings = {}
+            for path in folder.glob('*.tla'):
+                if path.is_symlink() or not path.is_file():
+                    raise ValueError(f'{check}: 지역 모듈이 일반 파일이 아닙니다: {path}')
+                siblings[path.name] = files.executable_hash(path)
+            models[folder.as_posix()] = siblings
+    jar = Path(env.get('TLA2TOOLS') or Path.home() / '.cache/tlaplus/v1.7.4/tla2tools.jar')
+    try:
+        java = tlc_java(env)
+    except (OSError, ValueError) as error:
+        runtime = str(error)  # An unsupported launcher is reported as not_run by the adapter.
+    else:
+        # Never turn an incomplete runtime scan into a reusable fingerprint.
+        if java not in runtimes:
+            runtimes[java] = tlc_runtime(java)
+        runtime = runtimes[java]
+    if jar not in runtimes:
+        runtimes[jar] = file_hash(jar) if jar.is_file() else None
+    return digest((models, runtimes[jar], runtime))
+
+
 def snapshot(scope='formal', target=None, *, require_inventory=False, workspace=None, recheck=None):
     validator = manifest_validator()
     identity, required, contracts = execution_policy(require_inventory=require_inventory)
     declared = {'formal': set(), 'properties': set()}
     files = workspace if workspace is not None else Workspace()
-    plans, errors, owners, tools = {}, {}, {}, {}
+    plans, errors, owners, tools, runtimes = {}, {}, {}, {}, {}
     models = [f for f in sorted(SKILLS.glob('verify-*')) if f.is_dir()]
     groups = property_folders()
     extended = scope == 'properties-extended'
     native = scope.startswith('properties')
     # Reporting is downstream of execution. An actual check of these tools still declares them in inputs.
-    unknown = files.names - {'README.md', INVENTORY.as_posix(), 'scripts/formal_coverage.py',
+    unknown = files.names - {'README.md', INVENTORY.as_posix(), 'scripts/formal_coverage.py', 'scripts/formal_impact.py',
                              'scripts/formal_guard.py', 'scripts/formal_mutations.py', 'scripts/formal_verify.py'}
     unregistered = set(files.under(PROPERTIES.as_posix()))
     commands = {}
     for folder in [*models, *groups]:
         implementation = folder.is_relative_to(PROPERTIES)
-        name = folder.name
-        if implementation:
-            name = (Path('properties-extended' if extended else 'properties') / folder.relative_to(PROPERTIES)).as_posix()
+        name = property_group(folder, extended=extended) if implementation else folder.name
         try:
             data = manifest(folder, validator)
             declared['properties' if implementation else 'formal'].update(data['commands'])
@@ -277,6 +368,8 @@ def snapshot(scope='formal', target=None, *, require_inventory=False, workspace=
                     binary = _binary(tool)
                     tools[tool] = digest((binary, files.executable_hash(Path(binary))))
                 versions[tool] = tools[tool]
+            if isolated := [(check, argv) for check, argv in data['commands'].items() if tlc_isolated(argv)]:
+                versions['TLC 격리 실행'] = tlc_fingerprint(isolated, env, runtimes, files)
             plans[name] = (data, selected, env, versions)
         except (OSError, ValueError) as error:
             if not native or implementation:
@@ -362,7 +455,7 @@ def evidence_problem(item, revision, *, explicit=False, selecting=False):
     return ''
 
 
-def current_results(revision, inventory_hash, *, explicit=False):
+def current_results(revision, inventory_hash, *, explicit=False, complete=False):
     plans, errors, shared, identity = snapshot('all')
     if identity != (revision, inventory_hash):
         raise ValueError('현재 규칙 목록과 집계 목록의 버전 또는 지문이 다릅니다')
@@ -385,6 +478,10 @@ def current_results(revision, inventory_hash, *, explicit=False):
                 continue
             if not isinstance(batch[axis], dict):
                 raise ValueError(f'{path}: 검사별 실행 기록이 필요합니다')
+            if scope == 'properties' and complete:
+                groups = sorted(name for name in plans if not name.startswith('verify-'))
+                if batch.get('selection') != {'mode': 'all', 'groups': groups}:
+                    raise ValueError(f'{path}: 마지막 실행의 selection이 전체 기본 구현 명세와 다릅니다')
             for check, item in batch[axis].items():
                 if not isinstance(item, dict) or not isinstance(item.get('run'), dict):
                     raise ValueError(f'{path}: {check} 실행 근거 누락')
@@ -487,6 +584,14 @@ def invoke_command(argv, env, scope, check, tmp, stream, policy):
     child.pop('FORMAL_NATIVE_INPUTS', None)
     if mode := native_command(argv, policy):
         child['FORMAL_NATIVE_INPUTS'] = mode
+    child.pop('FORMAL_TLC_JAVA', None)
+    child.pop('FORMAL_TLC_ERROR', None)
+    if tlc_isolated(argv):
+        # The adapter runs the same JDK that the plan fingerprinted.
+        try:
+            child['FORMAL_TLC_JAVA'] = str(tlc_java(env))
+        except (OSError, ValueError) as error:
+            child['FORMAL_TLC_ERROR'] = str(error)
     timeout = policy.get('timeout_seconds')
     if timeout:
         child['PYTHONUNBUFFERED'] = '1'

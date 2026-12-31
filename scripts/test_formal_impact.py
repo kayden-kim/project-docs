@@ -1,0 +1,235 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["jsonschema==4.25.1", "markdown-it-py==4.0.0", "mdurl==0.1.2"]
+# ///
+"""formal_impact against a small temporary Git project with shared inputs and changed links."""
+
+from contextlib import chdir, redirect_stderr, redirect_stdout
+from copy import deepcopy
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.dont_write_bytecode = True
+import formal
+import formal_impact
+
+
+ROOT = Path(__file__).resolve().parents[1]
+ORDERS = '.agents/skills/verify-orders'
+PAYMENTS = '.agents/skills/verify-payments'
+MAIN = 'tests/properties/orders/manifest.json'
+EXTRA = 'tests/properties/orders/extended.json'
+SPEC = '''| 항목 | 값 |
+| --- | --- |
+| 상태 | Accepted |
+
+| 시나리오 ID | 요구사항 ID | 기대 결과 |
+| --- | --- | --- |
+| SCN-1 | FR-1 | 환불 한 번 |
+| SCN-2 | FR-1 | 응답 유실 재시도 |
+| SCN-3 | FR-2 | 결제 한 번 |
+'''
+ONE, TWO, THREE = (f'orders.md:SCN-{number}' for number in (1, 2, 3))
+CATALOG = {
+    'revision': 'r2',
+    'check_policy': {
+        'orders/model': {'kind': 'model', 'required_predicates': ['RefundOnce']},
+        'pay/model': {'kind': 'model'},
+        'orders/prop': {'kind': 'test', 'test_ids': ['Refund.test_once']},
+    },
+    'mutations': {'skip-check': {'axis': 'design', 'target': 'refund', 'check': 'orders/model',
+                                 'description': '중복 확인 제거', 'expected': 'RefundOnce'}},
+    'protection': {'rules': ['refund'], 'scenarios': [], 'mutations': ['skip-check']},
+    'rules': [
+        {'id': 'refund', 'source': 'orders:cancel', 'description': '환불은 한 번', 'coverage': 'direct',
+         'scenarios': [ONE, TWO], 'checks': ['orders/model'],
+         'properties': {'coverage': 'direct', 'checks': ['orders/prop']},
+         'boundaries': [{'id': 'lost-reply', 'description': '응답 유실', 'coverage': 'direct',
+                         'checks': ['orders/model'],
+                         'properties': {'coverage': 'none', 'note': '아직 생성하지 않음'}}]},
+        {'id': 'charge', 'source': 'orders:charge', 'description': '결제는 한 번', 'coverage': 'direct',
+         'scenarios': [THREE], 'checks': ['pay/model'],
+         'properties': {'coverage': 'none', 'note': '시험 없음'}},
+    ],
+}
+
+
+class ImpactTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.enterContext(chdir(directory.name))
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        self.enterContext(patch.dict(os.environ, env, clear=True))
+        subprocess.run(['git', 'init', '-q'], check=True)
+        self.put(formal.MANIFEST_SCHEMA, (ROOT / formal.MANIFEST_SCHEMA).read_bytes())
+        self.put('formal-coverage.json', CATALOG)
+        self.put('docs/specs/orders.md', SPEC)
+        for name in ('src/shared.py', 'src/orders.py', 'src/other.py', 'README.md',
+                     'tests/properties/orders/test_refund.py', 'tests/properties/orders/corpus/case.json'):
+            self.put(name, '{}')
+        self.manifest(f'{ORDERS}/manifest.json', ['src/shared.py', 'src/orders.py'],
+                      {'orders/model': ['model', '--token=SECRET-VALUE'], 'orders/stale': ['stale']})
+        self.put(f'{ORDERS}/check.tla', 'model')
+        self.put(f'{ORDERS}/coverage.json', {'covers': [
+            {'path': 'src/orders.py', 'symbols': ['cancel'], 'checks': ['RefundOnce']},
+            {'path': 'src/other.py', 'checks': ['orders/stale']},
+            {'path': 'src/shared.py', 'checks': ['renamed-check']}]})
+        self.manifest(f'{PAYMENTS}/manifest.json', ['src/shared.py'], {'pay/model': ['pay']})
+        self.manifest(MAIN, ['src/orders.py', 'tests/properties/orders/test_refund.py'], {'orders/prop': ['unit']})
+        self.manifest(EXTRA, ['tests/properties/orders/corpus'], {'orders/prop': ['unit', '--extended']})
+
+    def put(self, name, value):
+        path = Path(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(value, bytes):
+            path.write_bytes(value)
+        else:
+            path.write_text(value if isinstance(value, str) else json.dumps(value), encoding='utf-8')
+
+    def manifest(self, name, inputs, commands):
+        self.put(name, {'schema_version': 1, 'inputs': inputs, 'commands': commands})
+
+    def run_query(self, *args, expected=0):
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = formal_impact.main(args)
+        self.assertEqual(code, expected, err.getvalue())
+        return out.getvalue() if code == 0 else err.getvalue()
+
+    def impact(self, *args):
+        return json.loads(self.run_query(*args, '--json'))
+
+    def gaps(self, result, code):
+        return [item['id'] for item in result['gaps'] if item['gap'] == code]
+
+    def files(self):
+        return {path.as_posix(): path.read_bytes() for path in Path('.').rglob('*')
+                if path.is_file() and path.parts[0] != '.git'}
+
+    def test_shared_paths_select_every_owner_and_extension_inputs_stay_separate(self):
+        shared = self.impact('--path', 'src\\shared.py')
+        self.assertEqual(set(shared['checks']), {'orders/model', 'orders/stale', 'pay/model'})
+        self.assertEqual(set(shared['manifests']), {f'{ORDERS}/manifest.json', f'{PAYMENTS}/manifest.json'})
+        self.assertEqual(set(shared['rules']), {'refund', 'refund/lost-reply', 'charge'})
+        self.assertEqual(self.gaps(shared, 'unlinked_check'), ['orders/stale'])
+        self.assertEqual(self.gaps(shared, 'no_coverage_record'), ['verify-payments'])
+
+        code = self.impact('--path', 'src/orders.py')
+        self.assertEqual(set(code['checks']), {'orders/model', 'orders/stale', 'orders/prop'})
+        self.assertEqual(code['checks']['orders/prop']['manifests'], [EXTRA, MAIN])
+
+        # Only the extension reads the corpus, so the model checks stay out.
+        corpus = self.impact('--path', 'tests/properties/orders/corpus/case.json')
+        self.assertEqual(set(corpus['checks']), {'orders/prop'})
+        self.assertEqual(corpus['manifests'][EXTRA]['tier'], 'extended')
+        self.assertIn('src/orders.py', corpus['manifests'][EXTRA]['inputs'])
+
+        both = self.impact('--path', 'src/shared.py', '--path', 'tests/properties/orders/corpus')
+        self.assertEqual(set(both['checks']), {'orders/model', 'orders/stale', 'pay/model', 'orders/prop'})
+
+    def test_rule_lists_boundaries_locations_and_never_copies_commands(self):
+        result = self.impact('--rule', 'refund')
+        self.assertEqual(set(result['rules']), {'refund', 'refund/lost-reply'})
+        self.assertEqual(result['rules']['refund/lost-reply']['scenarios'], [ONE, TWO])
+        self.assertEqual(set(result['checks']), {'orders/model', 'orders/prop'})
+        self.assertEqual(result['checks']['orders/prop']['test_ids'], ['Refund.test_once'])
+        self.assertEqual(result['specs'], ['docs/specs/orders.md'])
+        self.assertIn(f'{ORDERS}/check.tla', result['manifests'][f'{ORDERS}/manifest.json']['inputs'])
+        # The entry that names only another check is excluded; an unknown name cannot be excluded.
+        self.assertEqual([(row['path'], row['match']) for row in result['implementation_locations']],
+                         [('src/orders.py', 'check'), ('src/shared.py', 'unresolved')])
+        self.assertEqual(result['protection']['rules'], {'refund': 'current'})
+        self.assertEqual(result['protection']['mutations'], {'skip-check': 'current'})
+        self.assertEqual(self.gaps(result, 'no_implementation_check'), ['refund/lost-reply'])
+
+        boundary = self.impact('--rule', 'refund/lost-reply')
+        self.assertEqual(set(boundary['rules']), {'refund/lost-reply'})
+        self.assertEqual(set(boundary['checks']), {'orders/model'})
+        self.assertEqual(set(self.impact('--scenario', THREE)['checks']), {'pay/model'})
+        self.assertEqual(set(self.impact('--check', 'pay/model')['rules']), {'charge'})
+        for output in (json.dumps(result), self.run_query('--rule', 'refund')):
+            self.assertNotIn('SECRET-VALUE', output)
+
+    def test_baseline_keeps_removed_moved_and_unprotected_links(self):
+        old = deepcopy(CATALOG)
+        old['revision'] = 'r1'
+        refund = old['rules'][0]
+        refund['description'] = '이전 설명'
+        refund['checks'] = ['orders/model', 'orders/old', 'pay/model']
+        old['rules'].append({'id': 'legacy', 'source': 'orders:legacy', 'description': '삭제된 규칙',
+                             'coverage': 'direct', 'scenarios': ['orders.md:SCN-9'], 'checks': ['legacy/model']})
+        old['check_policy'].update({'orders/old': {'kind': 'model'}, 'legacy/model': {'kind': 'proof'}})
+        old['mutations']['old-mutant'] = dict(old['mutations']['skip-check'], check='orders/old')
+        old['protection'] = {'rules': ['refund'], 'scenarios': [THREE], 'mutations': ['skip-check', 'old-mutant']}
+        self.put('previous.json', old)
+
+        result = self.impact('--baseline', 'previous.json')
+        found = {(item['kind'], item.get('section'), item['id']): item['change'] for item in result['changes']}
+        self.assertEqual(found['rule', None, 'refund'], 'changed')
+        self.assertEqual(found['rule', None, 'refund/lost-reply'], 'inherited')
+        self.assertEqual(found['rule', None, 'legacy'], 'removed')
+        self.assertEqual(found['protection', 'scenarios', THREE], 'removed')
+        self.assertEqual(found['mutation', None, 'old-mutant'], 'removed')
+        self.assertEqual(result['rules']['legacy']['state'], 'removed')
+        self.assertEqual(result['rules']['legacy']['former_checks']['design'], ['legacy/model'])
+        self.assertEqual(result['rules']['refund']['former_checks']['design'], ['orders/old', 'pay/model'])
+        self.assertEqual(result['checks']['orders/old']['state'], 'removed')
+        self.assertEqual(result['checks']['orders/old']['former_rules'], ['refund'])
+        self.assertEqual(result['checks']['pay/model']['rules'], ['charge'])
+        self.assertEqual(result['checks']['pay/model']['former_rules'], ['refund'])
+        self.assertEqual(result['scenarios']['orders.md:SCN-9']['state'], 'former')
+        self.assertEqual(self.gaps(result, 'unadopted_scenario'), ['orders.md:SCN-9'])
+        self.assertEqual(result['protection']['scenarios'], {THREE: 'removed'})
+        self.assertEqual(result['protection']['mutations']['old-mutant'], 'removed')
+
+        # A former link is reachable by its old ID, and an unchanged catalog selects nothing explicitly.
+        self.assertIn('legacy', self.impact('--rule', 'legacy', '--baseline', 'previous.json')['rules'])
+        same = self.impact('--baseline', 'formal-coverage.json')
+        self.assertEqual((same['changes'], same['rules'], same['checks']), ([], {}, {}))
+
+    def test_missing_ownership_stays_visible(self):
+        unowned = self.impact('--path', 'README.md')
+        self.assertEqual(self.gaps(unowned, 'unowned_path'), ['README.md'])
+        self.assertEqual(unowned['checks'], {})
+
+        Path('src/shared.py').unlink()
+        deleted = self.impact('--path', 'src/shared.py')
+        self.assertIn('pay/model', deleted['checks'])
+        self.assertIn(f'{PAYMENTS}/manifest.json: src/shared.py', self.gaps(deleted, 'missing_input'))
+        self.assertEqual(self.gaps(deleted, 'missing_cover_path'), ['verify-orders: src/shared.py'])
+
+        shutil.rmtree(PAYMENTS)
+        orphan = self.impact('--rule', 'charge')
+        self.assertEqual(self.gaps(orphan, 'no_manifest'), ['pay/model'])
+        self.assertEqual(orphan['checks']['pay/model']['manifests'], [])
+
+    def test_invalid_selection_or_catalog_is_an_error_and_nothing_is_written(self):
+        before = self.files()
+        self.run_query('--rule', 'refund', '--path', 'docs/specs/orders.md')
+        for args in ((), ('--rule', 'nope'), ('--scenario', 'orders.md:SCN-99'), ('--check', 'nope'),
+                     ('--path', '../outside'), ('--path', 'src/typo.py'), ('--baseline', 'absent.json'),
+                     ('--rule', 'refund', '--check', 'nope')):
+            with self.subTest(args=args):
+                self.assertIn('formal-impact:', self.run_query(*args, expected=2))
+        self.assertEqual(self.files(), before)
+
+        broken = deepcopy(CATALOG)
+        broken['rules'][1]['scenarios'] = ['orders.md:SCN-99']
+        self.put('formal-coverage.json', broken)
+        self.assertIn('SCN-99', self.run_query('--rule', 'refund', expected=2))
+        self.put('formal-coverage.json', CATALOG)
+        self.put(f'{ORDERS}/coverage.json', {'covers': [{'path': '../outside.py'}]})
+        self.assertIn('coverage.json', self.run_query('--rule', 'refund', expected=2))
+
+
+if __name__ == '__main__':
+    unittest.main()

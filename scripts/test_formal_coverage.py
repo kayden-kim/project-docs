@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["markdown-it-py==4.0.0", "mdurl==0.1.2"]
+# dependencies = ["jsonschema==4.25.1", "markdown-it-py==4.0.0", "mdurl==0.1.2"]
 # ///
 """Check rule accounting and the reporting/CI distinction."""
 
@@ -432,6 +432,55 @@ class CoverageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'test_ids'):
             report(data, run, adopted=ADOPTED)
 
+    def test_mandatory_classes_belong_to_the_named_generated_test(self):
+        data = inventory(dict(RULE, properties={'coverage': 'direct', 'checks': ['native']}))
+        policy = {'kind': 'generated', 'test_ids': ['cancel', 'retry'], 'required_classes': {'lost': 20},
+                  'required_test_classes': {'cancel': {'lost': 1}}}
+        data['check_policy']['native'] = policy
+        totals = {'cases': 40, 'test_cases': {'cancel': 20, 'retry': 20}, 'class_hits': {'duplicate': 20, 'lost': 20}}
+
+        def collect(workload, before=None):
+            item = dict(evidence('passed', 'properties'), collected=2, executed=2, test_ids=['cancel', 'retry'])
+            item['run']['workload'] = workload
+            return report(data, dict(results(), properties={'native': item}), adopted=ADOPTED, previous_report=before)
+
+        cancel = {'duplicate': 20, 'lost': 1}
+        split = {'cancel': cancel, 'retry': {'lost': 19}}
+        valid = dict(totals, test_class_hits=split)
+        invalid = [
+            totals, {'cases': 40, 'test_class_hits': split}, dict(valid, test_class_hits={'cancel': cancel}),
+            dict(valid, test_class_hits={'cancel': cancel, 'other': {'lost': 19}}),
+            dict(valid, test_class_hits={'cancel': {'duplicate': 20}, 'retry': {'lost': 20}}),
+            dict(valid, test_class_hits={'cancel': {'duplicate': 20, 'lost': 0}, 'retry': {'lost': 20}}),
+            dict(valid, class_hits={'duplicate': 20, 'lost': 21}),
+        ]
+        for count in (-1, True, 1.5, 21):
+            invalid.append(dict(valid, test_class_hits=dict(split, cancel=dict(cancel, duplicate=count)),
+                                class_hits={'duplicate': 20 if count != 21 else 21, 'lost': 20}))
+        for workload in invalid:
+            with self.subTest(workload=workload), self.assertRaises(ValueError):
+                collect(workload)
+
+        # These labels overlap: 20 duplicate requests can include a lost reply.
+        before = collect(dict(valid, test_class_hits={'cancel': dict(cancel, lost=2), 'retry': {'lost': 18}}))
+        current = collect(valid, before)
+        self.assertEqual(current['properties']['rules']['refund']['status'], 'passed')
+        self.assertEqual(current['exploration_warnings'],
+                         [{'check': 'native', 'metric': 'test_class_hits.cancel.lost', 'before': 2, 'after': 1}])
+
+    def test_per_test_minima_must_name_registered_generated_tests(self):
+        data = inventory(dict(RULE, properties={'coverage': 'direct', 'checks': ['native']}))
+        valid = {'kind': 'generated', 'test_ids': ['cancel'], 'required_test_classes': {'cancel': {'lost': 1}}}
+        invalid = [{'kind': 'generated', 'required_test_classes': valid['required_test_classes']},
+                   dict(valid, kind='test')]
+        for limits in (None, {}, {'unknown': {'lost': 1}}, {'cancel': {}}, {'cancel': {'lost': 0}},
+                       {'cancel': {'lost': True}}, {'cancel': {'lost': 0.5}}):
+            invalid.append(dict(valid, required_test_classes=limits))
+        for policy in invalid:
+            data['check_policy']['native'] = policy
+            with self.subTest(policy=policy), self.assertRaises(ValueError):
+                report(data, adopted=ADOPTED)
+
     def test_case_timings_must_measure_both_phases_and_cannot_replace_case_counts(self):
         data = inventory(dict(RULE, properties={'coverage': 'direct', 'checks': ['native']}))
         data['check_policy']['native'] = {'kind': 'generated'}
@@ -660,6 +709,64 @@ class CoverageTest(unittest.TestCase):
             self.assertEqual(json.loads(output.read_text(encoding='utf-8'))['rules']['refund']['status'], 'not_run')
             run.write_text('{"revision":"v2","results":{},"results":{}}', encoding='utf-8')
             cli(2, '--results', run)
+
+    def test_external_completion_requires_scope_even_for_an_authentic_passing_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+            ci = ci_checkout(root, env)
+            groups = ['properties', 'properties/orders']
+            checks = ['balance', 'refund']
+            rule = dict(RULE, scenarios=[], basis='contract', coverage='not_applicable', note='implementation only',
+                        checks=[], properties={'coverage': 'direct', 'checks': checks})
+            source = root / 'formal-coverage.json'
+            source.write_bytes(json.dumps(inventory(rule)).encode())
+            schema = Path('docs/templates/formal-manifest.v1.schema.json')
+            (root / schema).parent.mkdir(parents=True)
+            (root / schema).write_bytes((SCRIPT.parents[1] / schema).read_bytes())
+            (root / 'test.log').write_bytes(b'passed')
+            identity = dict(id='ci-1', input_hash='1' * 64, log_hash=hashlib.sha256(b'passed').hexdigest())
+            item = evidence('passed', 'properties')
+            item['run'].update(identity)
+            item['evidence'] = 'test.log'
+            binding = dict(ci=ci, revision='v2', inventory_hash=hashlib.sha256(source.read_bytes()).hexdigest())
+
+            def batch(selected, ids=checks, mode='all'):
+                receipt = dict(binding, results={}, properties=dict.fromkeys(ids, item))
+                if mode:
+                    receipt['selection'] = {'mode': mode, 'groups': selected}
+                return receipt
+
+            def complete(code, *receipts):
+                args = [sys.executable, SCRIPT, '--complete', '--expected-runs', 'expected.json']
+                hashes = []
+                for index, receipt in enumerate(receipts):
+                    name = f'run{index}.json'
+                    raw = json.dumps(receipt).encode()
+                    (root / name).write_bytes(raw)
+                    hashes.append(hashlib.sha256(raw).hexdigest())
+                    args.extend(['--results', name])
+                expected = dict(binding, checks=dict.fromkeys(checks, identity), result_hashes=hashes)
+                (root / 'expected.json').write_bytes(json.dumps(expected).encode())
+                proc = subprocess.run(args, cwd=root, env=env, capture_output=True)
+                self.assertEqual(proc.returncode, code, proc.stderr)
+
+            complete(2, batch(groups))  # A trusted CI receipt cannot define the plan for itself.
+            for group, check in zip(groups, checks):
+                folder = root / 'tests' / group
+                folder.mkdir(parents=True)
+                manifest = {'schema_version': 1, 'inputs': [], 'commands': {check: ['python', f'{check}.py']}}
+                (folder / 'manifest.json').write_bytes(json.dumps(manifest).encode())
+            complete(0, batch(groups[::-1]))
+            for mode in (None, 'changed', 'subsystem'):
+                complete(2, batch(groups, mode=mode))
+            for wrong in ([], groups[:1], groups + ['extra'], ['properties', 'properties/typo'], groups * 2):
+                complete(2, batch(wrong))
+            complete(2, batch(groups[:1], checks[:1]), batch(groups[1:], checks[1:]))
+            complete(2, batch(groups, checks[:1]), batch(groups, checks[1:]))
+            manifest['commands'] = {'other': ['python', 'other.py']}
+            (folder / 'manifest.json').write_bytes(json.dumps(manifest).encode())
+            complete(2, batch(groups))
 
     def test_remote_scenario_results_need_the_recorded_original_and_run(self):
         with tempfile.TemporaryDirectory() as tmp:

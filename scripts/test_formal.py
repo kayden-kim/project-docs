@@ -947,6 +947,71 @@ class Limits(unittest.TestCase):
         self.formal()
         self.coverage('--strict')
 
+    def test_a_sibling_cannot_supply_the_missing_requester_or_its_expected_effect(self):
+        key = 'schedule/refresh'
+        source = 'tests/properties/check.py'
+        self.put('tests/properties/manifest.json', {
+            'schema_version': 1, 'inputs': ['implementation.py', 'config/native.txt', 'scripts/formal_python.py', source],
+            'commands': {key: [sys.executable, 'scripts/formal_python.py', source]}})
+        data = formal.read(self.root / formal.INVENTORY)
+        data['rules'].append({'id': 'refresh', 'description': 'Manual refresh preserves the next scheduled run',
+                              'source': 'implementation:refresh', 'basis': 'contract', 'scenarios': [],
+                              'coverage': 'not_applicable', 'note': 'implementation only',
+                              'properties': {'coverage': 'direct', 'checks': [key]}})
+        data['check_policy'][key] = {
+            'kind': 'generated', 'test_ids': ['Refresh.test_pending', 'Refresh.test_due'],
+            'required_classes': {'user': 1}, 'required_test_classes': {'Refresh.test_pending': {'user': 1}}}
+        self.put(formal.INVENTORY, data)
+        self.put('implementation.py', 'def refresh(by, remaining): return remaining if by == "user" else 10')
+        self.put(source, '''import json, os, unittest
+from pathlib import Path
+from implementation import refresh
+
+class Refresh(unittest.TestCase):
+    counts, hits = {}, {}
+
+    def check_refresh(self, remaining, requesters):
+        name = "Refresh." + self._testMethodName
+        self.hits[name] = {"user": 0}
+        self.counts[name] = 0
+        for delay in remaining:
+            for by in requesters:
+                after = refresh(by, delay)
+                if by == "user":
+                    self.assertEqual(after, delay, "manual-refresh-shifted-deadline")
+                else:
+                    self.assertEqual(after, 10)
+                self.counts[name] += 1
+                self.hits[name]["user"] += by == "user"
+
+    def test_due(self):
+        self.check_refresh([0], ["timer", "user"])
+
+    def test_pending(self):
+        self.check_refresh(range(1, 4), Path("config/native.txt").read_text().split())
+
+    @classmethod
+    def tearDownClass(cls):
+        Path(os.environ["FORMAL_WORKLOAD"]).write_text(json.dumps({
+            "cases": sum(cls.counts.values()), "test_cases": cls.counts, "test_class_hits": cls.hits,
+            "class_hits": {"user": sum(row["user"] for row in cls.hits.values())}}))
+''')
+        self.put('config/native.txt', 'timer')
+        receipt = self.root / formal.OUTPUT / 'properties.json'
+        self.assertIn('test_class_hits', self.formal('--scope', 'properties', expected=2))
+        missed = formal.read(receipt)['properties'][key]
+        self.assertEqual(missed['status'], 'not_run')
+        self.assertEqual(missed['run']['workload']['class_hits'], {'user': 1})
+        self.put('config/native.txt', 'timer user')
+        self.formal('--scope', 'properties')
+        self.assertEqual(formal.read(receipt)['properties'][key]['status'], 'passed')
+        # Keep the generator and oracle fixed. Break only manual refresh while a timer is pending.
+        self.put('implementation.py', 'def refresh(by, remaining): return 0 if by == "user" and not remaining else 10')
+        self.formal('--scope', 'properties', expected=1)
+        failed = formal.read(receipt)['properties'][key]
+        self.assertEqual(failed['status'], 'failed')
+        self.assertIn('manual-refresh-shifted-deadline', (self.root / failed['evidence']).read_text(encoding='utf-8'))
+
     def test_invalid_measurements_preserve_the_observed_counterexample(self):
         self.put(self.file(A, 'check.py'), CHECK.replace('if value > limit:', '''
 Path(os.environ['FORMAL_WORKLOAD']).write_text('{"states":-1}')
@@ -1111,6 +1176,25 @@ subprocess.run([sys.executable, '-V'], check=True)
         self.put(args[1], formal.read(path))
         self.put(item['evidence'], 'changed')
         self.invoke(formal_coverage.main, args, 2)
+
+    def test_full_selection_must_match_the_original_even_when_changed_ran_every_check(self):
+        self.property_suite()
+        self.formal()
+        self.formal('--scope', 'properties', '--changed')
+        receipt = formal.OUTPUT / 'properties.json'
+        args = ('--complete', '--results', str(formal.OUTPUT / 'formal.json'), '--results', '.work/copy.json')
+        batch = formal.read(self.root / receipt)
+        self.assertEqual(set(batch['properties']), {'orders/limit'})
+        batch['selection']['mode'] = 'all'
+        self.put(args[-1], batch)
+        self.assertIn('selection', self.invoke(formal_coverage.main, args, 2))
+        self.formal('--scope', 'properties')
+        batch = formal.read(self.root / receipt)
+        self.put(args[-1], batch)
+        self.invoke(formal_coverage.main, args, 0)
+        batch['selection']['groups'] = ['properties/other']
+        self.put(args[-1], batch)
+        self.assertIn('selection', self.invoke(formal_coverage.main, args, 2))
 
     def test_completion_runs_both_axes_and_enforces_the_pinned_baseline(self):
         shutil.copyfile(SOURCE.parent / 'justfile', self.root / 'justfile')
@@ -1451,7 +1535,8 @@ os.utime(entry, ns=(before.st_atime_ns, before.st_mtime_ns))
         self.assertIn('amount-within-limit', log)
         self.put('.work/mutant/failed.log', log)
         self.put('.work/mutations.json', {'revision': 'v1', 'mutations': {'lower-limit': {
-            'baseline_run': normal['run']['id'], 'status': 'failed',
+            'check': 'orders/limit', 'baseline_run': normal['run']['id'],
+            'baseline_input_hash': normal['run']['input_hash'], 'status': 'failed',
             'failure': 'amount-within-limit', 'evidence': '.work/mutant/failed.log'}}})
         self.cmd('just', 'formal-coverage', '--results', '.work/reports/formal/formal.json',
                  '--results', '.work/reports/formal/properties.json', '--mutations', '.work/mutations.json', '--strict')

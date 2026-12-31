@@ -9,57 +9,134 @@ permissions:
 
 jobs:
   release:
-    runs-on: windows-2025
+    name: verify (${{ matrix.id }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    strategy:
+      # Every environment reports its own verdict.
+      fail-fast: false
+      matrix:
+        include:
+          - {id: windows-py3.14, os: windows-2025, python: '3.14.11'}
+          - {id: linux-py3.14, os: ubuntu-24.04, python: '3.14.11'}
+          # The oldest Python that the scripts declare (requires-python >=3.11).
+          - {id: linux-py3.11, os: ubuntu-24.04, python: '3.11.18'}
+    defaults:
+      run:
+        shell: pwsh
     env:
       PYTHONUTF8: '1'
       PYTHONUNBUFFERED: '1'
-      RUSTUP_TOOLCHAIN: stable
-      FORMAL_CI_JOB_ID: ${{ github.run_id }}-${{ github.run_attempt }}-release
+      # uv must use this entry's interpreter, not another installed or downloaded one.
+      UV_PYTHON: ${{ matrix.python }}
+      UV_PYTHON_PREFERENCE: only-system
+      UV_PYTHON_DOWNLOADS: never
+      RUSTUP_TOOLCHAIN: '1.101.0'
+      FORMAL_CI_JOB_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14'
-      - uses: actions/setup-go@v5
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.25.x'
+          go-version: '1.25.14'
           cache: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.x'
-      - uses: actions/setup-java@v4
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: '17'
-      - name: Install tools and verify the clean checkout
-        shell: pwsh
+          java-version: '17.0.21+1.2'
+      - name: Install tools into an empty directory
+        id: tools
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           [Console]::OutputEncoding = [Text.UTF8Encoding]::new()
           $root = Join-Path $env:RUNNER_TEMP 'verification'
-          New-Item -ItemType Directory $root | Out-Null
-          $env:UV_CACHE_DIR = "$root\uv"
-          $env:CARGO_HOME = "$root\cargo"
-          $env:GOCACHE = "$root\go"
-          $env:npm_config_cache = "$root\npm"
-          $env:MAVEN_REPO = "$root\repository"
-          $env:MAVEN_HOME = "$root\apache-maven-3.9.16"
-          $env:TLA2TOOLS = "$root\tla2tools.jar"
-          python -m venv "$root\tools"
-          $env:PATH = "$root\tools\Scripts;$env:PATH"
-          python -m pip install --no-cache-dir uv==0.12.2 rust-just==1.59.0
-          if (-not (rustup toolchain list | Select-String '^stable-')) {
-            rustup toolchain install stable --profile minimal --no-self-update
+          New-Item -ItemType Directory $root, "$root/logs" | Out-Null
+          $settings = @{
+            UV_CACHE_DIR = "$root/uv"
+            CARGO_HOME = "$root/cargo"
+            GOCACHE = "$root/go"
+            npm_config_cache = "$root/npm"
+            MAVEN_REPO = "$root/repository"
+            MAVEN_HOME = "$root/apache-maven-3.9.16"
+            TLA2TOOLS = "$root/tla2tools.jar"
           }
-          curl.exe -fsSL https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.16/apache-maven-3.9.16-bin.zip -o "$root\maven.zip"
-          if ((Get-FileHash "$root\maven.zip" -Algorithm SHA512).Hash -ne 'ed41650d42485cfc243fad22158caf9cbb5dc408ce7a09ddb94dd42a019de929ca43065bfa450612cf12bf78b5cafa3884b96c090de326ff590448c933454af3') { throw 'Unexpected Maven archive' }
-          Expand-Archive "$root\maven.zip" $root
-          curl.exe -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o $env:TLA2TOOLS
-          python -V; uv --version; just --version; cargo --version; rustc --version
-          node -v; npm.cmd -v; go version; java -version; git rev-parse HEAD
-          just verify-release
-          just properties-extended
+          # Java 17 and the runner's child processes take their text encoding from LANG.
+          if ($IsLinux) { $settings.LANG = 'C.UTF-8' }
+          foreach ($item in $settings.GetEnumerator()) {
+            Set-Item "env:$($item.Key)" $item.Value
+            "$($item.Key)=$($item.Value)" >> $env:GITHUB_ENV
+          }
+
+          python -m venv "$root/tools"
+          $bin = Join-Path $root 'tools' ($IsWindows ? 'Scripts' : 'bin')
+          $bin >> $env:GITHUB_PATH
+          $env:PATH = $bin + [IO.Path]::PathSeparator + $env:PATH
+          # Windows x64 and manylinux x86_64 wheels.
+          @'
+          uv==0.12.2 --hash=sha256:0c837592d9f5bc88e3c0c8da9ab868e79cf26f2938e0a02b59221af084d83de0 --hash=sha256:3a8d93d1fe019561b70494a8e1332492afb5f14dadc33d5239569d0964164d10
+          rust-just==1.59.0 --hash=sha256:75bde89d36bb0c7b35fb9cecefb303f154dc320d4b5b8c832c5ad0bf1904077b --hash=sha256:3ee47f26e3aff917107602d57a08ede20df447f78dc4f9ceb08e57a883c56eb9
+          '@ | Set-Content "$root/requirements.txt"
+          python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r "$root/requirements.txt"
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+
+          curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.16/apache-maven-3.9.16-bin.zip -o "$root/maven.zip"
+          if ((Get-FileHash "$root/maven.zip" -Algorithm SHA512).Hash -ne 'ed41650d42485cfc243fad22158caf9cbb5dc408ce7a09ddb94dd42a019de929ca43065bfa450612cf12bf78b5cafa3884b96c090de326ff590448c933454af3') { throw 'Unexpected Maven archive' }
+          Expand-Archive "$root/maven.zip" $root
+          curl -fsSL --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o $env:TLA2TOOLS
+          # The adapter that runs TLC owns the pinned digest.
+          $pin = [regex]::Match((Get-Content tests/native/tlc_check.py -Raw), "JAR_SHA256 = '([0-9a-f]{64})'").Groups[1].Value
+          if (-not $pin -or (Get-FileHash $env:TLA2TOOLS -Algorithm SHA256).Hash -ne $pin) { throw 'Unexpected tla2tools.jar' }
+
+          $report = 'import platform; print(platform.python_version())'
+          foreach ($version in @(
+              (python -c $report),
+              (uvx --python '>=3.11' python -c $report),
+              (uv run --no-project python -c $report))) {
+            if ($version -ne $env:UV_PYTHON) { throw "Python $version runs instead of $env:UV_PYTHON" }
+          }
+          & {
+            python -VV
+            uv --version
+            just --version
+            cargo --version
+            rustc --version
+            node --version
+            & ($IsWindows ? 'npm.cmd' : 'npm') --version
+            go version
+            java -version
+            git rev-parse HEAD
+          } 2>&1 | Tee-Object "$root/logs/versions.log"
+      - name: Release verification
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          [Console]::OutputEncoding = [Text.UTF8Encoding]::new()
+          just verify-release 2>&1 | Tee-Object "$env:RUNNER_TEMP/verification/logs/verify-release.log"
+      - name: Extended properties
+        # A release failure does not hide the verdict of the extended inputs.
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          [Console]::OutputEncoding = [Text.UTF8Encoding]::new()
+          just properties-extended 2>&1 | Tee-Object "$env:RUNNER_TEMP/verification/logs/properties-extended.log"
+      - name: Upload diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verification-${{ matrix.id }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/verification/logs
+            .work/reports
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14

@@ -178,8 +178,8 @@ def catalog(data):
     fields(policy, checks['formal'] | checks['properties'], set(), 'check_policy')
     for check, entry in policy.items():
         where = f'check_policy.{check}'
-        fields(entry, {'kind'}, {'test_ids', 'required_classes', 'required_states', 'required_predicates',
-                                 'timeout_seconds', 'native_inputs'}, where)
+        fields(entry, {'kind'}, {'test_ids', 'required_classes', 'required_test_classes', 'required_states',
+                                 'required_predicates', 'timeout_seconds', 'native_inputs'}, where)
         if 'timeout_seconds' in entry:
             limit = entry['timeout_seconds']
             if type(limit) is not int or not 1 <= limit <= 86400:
@@ -202,6 +202,15 @@ def catalog(data):
         if 'test_ids' in entry:
             if check not in checks['properties'] or not unique_ids(entry['test_ids'], f'{where}.test_ids'):
                 raise ValueError(f'{where}: 구현 검사에만 비어 있지 않은 시험 ID 목록을 지정하세요')
+        if 'required_test_classes' in entry:
+            field = f'{where}.required_test_classes'
+            required = entry['required_test_classes']
+            if entry['kind'] != 'generated' or not isinstance(required, dict) or not required:
+                raise ValueError(f'{field}: 생성 검사에만 시험 ID별 필수 분류를 지정할 수 있습니다')
+            if unknown := required.keys() - set(entry.get('test_ids', [])):
+                raise ValueError(f'{field}: test_ids에 등록하지 않은 시험: {sorted(unknown)}')
+            for test, classes in required.items():
+                hit_counts(classes, f'{field}.{test}', minimum=1)
     minimums = validate_minimums(data.get('minimums', {}))
     if unknown := minimums.keys() - policy.keys():
         raise ValueError(f'minimums: 규칙에 연결되지 않은 검사: {sorted(unknown)}')
@@ -223,6 +232,16 @@ def catalog(data):
                     if policy[check]['kind'] == 'test':
                         contracts[check]['protected'] = True
     return groups, checks, contracts
+
+
+def hit_shortfall(required, measured, where):
+    for key, minimum in required.items():
+        count = measured.get(key)
+        if count is None:
+            return f'{where}.{key}: 필수 도달 건수 누락'
+        if count < minimum:
+            return f'{where}.{key}: 필수 도달 건수 미달 ({count} < {minimum})'
+    return ''
 
 
 def pass_problem(item, workload, contract):
@@ -255,12 +274,12 @@ def pass_problem(item, workload, contract):
         if empty := sorted(key for key, count in counts.items() if not count):
             return f'test_cases: 실제 판정 0건: {empty}'
     for field, measured in HIT_FIELDS.values():
-        for key, minimum in policy.get(field, {}).items():
-            count = workload.get(measured, {}).get(key)
-            if count is None:
-                return f'{measured}.{key}: 필수 도달 건수 누락'
-            if count < minimum:
-                return f'{measured}.{key}: 필수 도달 건수 미달 ({count} < {minimum})'
+        if problem := hit_shortfall(policy.get(field, {}), workload.get(measured, {}), measured):
+            return problem
+    for test, required in policy.get('required_test_classes', {}).items():
+        measured = workload.get('test_class_hits', {}).get(test, {})
+        if problem := hit_shortfall(required, measured, f'test_class_hits.{test}'):
+            return problem
     for name, minimum in contract.get('minimums', {}).items():
         if name not in workload:
             return f'{name}: 필수 통계 누락 (최소 {minimum})'
@@ -272,7 +291,7 @@ def pass_problem(item, workload, contract):
 def validate_workload(data, key):
     fields(data, set(), MINIMUM_FIELDS | CASE_TIMES | {
         'states', 'proofs', 'depth', 'bounds', 'class_hits', 'state_hits',
-        'rejected', 'max_sequence', 'test_cases', 'checked_predicates'}, f'{key}.workload')
+        'rejected', 'max_sequence', 'test_cases', 'test_class_hits', 'checked_predicates'}, f'{key}.workload')
     if not data:
         raise ValueError(f'{key}: 빈 탐색 통계입니다')
     for name, value in data.items():
@@ -294,8 +313,22 @@ def validate_workload(data, key):
                 raise ValueError(f'{key}.checked_predicates: 상태 수 또는 증명 건수가 필요합니다')
         elif name == 'bounds':
             text(value, f'{key}.bounds')
+        elif name == 'test_class_hits':
+            continue  # Checked below, against the counts it must agree with.
         elif type(value) is not int or value < 0:
             raise ValueError(f'{key}.{name}: 음수가 아닌 정수가 필요합니다')
+    if 'test_class_hits' in data:
+        if 'test_cases' not in data or 'class_hits' not in data:
+            raise ValueError(f'{key}: test_class_hits에는 test_cases와 class_hits가 필요합니다')
+        per_test, cases = data['test_class_hits'], data['test_cases']
+        if not isinstance(per_test, dict) or per_test.keys() != cases.keys():
+            raise ValueError(f'{key}: test_class_hits와 test_cases의 시험 목록이 다릅니다')
+        totals = Counter()
+        for test, classes in per_test.items():
+            hit_counts(classes, f'{key}.test_class_hits.{test}', minimum=0, total=cases[test])
+            totals.update(classes)
+        if totals != Counter(data['class_hits']):
+            raise ValueError(f'{key}: test_class_hits의 분류별 합과 class_hits가 다릅니다')
     if not CASE_TIMES.isdisjoint(data):
         if not CASE_TIMES.issubset(data) or 'cases' not in data:
             raise ValueError(f'{key}: 시간 측정에는 cases, setup_ns, judge_ns가 모두 필요합니다')
@@ -311,8 +344,8 @@ def validate_workload(data, key):
 def add_generated_workload(total, stats, source):
     """Combine disjoint batches of the same generated check, never their configured budgets."""
     validate_workload(stats, source)
-    fields(stats, {'cases'}, CASE_TIMES | {'class_hits', 'test_cases', 'rejected', 'max_sequence',
-                                           'sequence_limit', 'concurrency'}, source)
+    fields(stats, {'cases'}, CASE_TIMES | {'class_hits', 'test_cases', 'test_class_hits', 'rejected',
+                                           'max_sequence', 'sequence_limit', 'concurrency'}, source)
     if total and (stats.keys() != total.keys() or any(stats.get(k) != total.get(k)
                                                      for k in ('sequence_limit', 'concurrency'))):
         raise ValueError(f'{source}: 작업자별 통계 항목 또는 적용 한도가 다릅니다')
@@ -321,6 +354,10 @@ def add_generated_workload(total, stats, source):
             if key not in total:
                 total[key] = Counter()
             total[key].update(value)
+        elif key == 'test_class_hits':
+            merged = total.setdefault(key, {})
+            for test, classes in value.items():
+                merged.setdefault(test, Counter()).update(classes)
         elif key in ('cases', 'rejected') or key in CASE_TIMES:
             total[key] = total.get(key, 0) + value
         elif key == 'max_sequence':

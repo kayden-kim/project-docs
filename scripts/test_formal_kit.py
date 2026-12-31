@@ -1,0 +1,223 @@
+# /// script
+# requires-python = ">=3.11"
+# ///
+"""Install from real commits into disposable products, never from a dirty template checkout."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from test_formal_workspace import ci_checkout
+
+
+ROOT = Path(__file__).resolve().parents[1]
+KIT = 'scripts/formal_kit.py'
+LOCK = 'formal-kit.lock.json'
+PRODUCT = '''set windows-shell := ["cmd.exe", "/D", "/C"]
+formal_inventory := '--require-inventory'
+formal_evidence := ''
+import 'formal-kit.just'
+
+verify: formal-kit-check formal-verify
+'''
+
+
+class KitTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        work = ROOT / '.work/tmp'
+        work.mkdir(parents=True, exist_ok=True)
+        tmp = tempfile.TemporaryDirectory(dir=work, prefix='kit-')
+        cls.addClassCleanup(tmp.cleanup)
+        cls.source = Path(tmp.name).resolve() / 'template clone'
+        cls.source.mkdir()
+        cls.env = {key: value for key, value in os.environ.items()
+                   if not key.startswith('GIT_') and key not in ('PYTHONPATH', 'FORMAL_CI_JOB_ID')}
+        cls.env.update(PYTHONUTF8='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+        subprocess.run(['git', 'init', '-q'], cwd=cls.source, env=cls.env, check=True)
+        sources = [*ROOT.glob('scripts/formal*.py'), ROOT / 'scripts/docs_check.py', ROOT / 'justfile',
+                   ROOT / 'docs/templates/formal-manifest.v1.schema.json', ROOT / 'tests/native/tlc_check.py']
+        names = []
+        for path in sources:
+            relative = path.relative_to(ROOT)
+            (cls.source / relative.parent).mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, cls.source / relative)
+            names.append(relative.as_posix())
+
+        def snapshot():
+            subprocess.run(['git', 'update-index', '--add', '--', *names], cwd=cls.source, env=cls.env, check=True)
+            return ci_checkout(cls.source, cls.env.copy())['commit']
+
+        cls.first = snapshot()
+        runner = cls.source / 'scripts/formal.py'
+        with runner.open('ab') as stream:
+            stream.write(b'\n# next release\n')
+        cls.second = snapshot()
+        runner.write_text('raise RuntimeError("dirty tree")', encoding='utf-8')
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=self.source.parent, prefix='product ')
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        subprocess.run(['git', 'init', '-q'], cwd=self.root, env=self.env, check=True)
+        self.write('.gitignore', '/.work/\n')
+        self.write('justfile', PRODUCT.partition('verify:')[0])
+
+    def write(self, name, content):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content if isinstance(content, str) else json.dumps(content), encoding='utf-8', newline='\n')
+        return path
+
+    def command(self, *args, code=0):
+        proc = subprocess.run(args, cwd=self.root, env=self.env, capture_output=True, encoding='utf-8', errors='replace')
+        self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
+        return proc.stdout + proc.stderr
+
+    def kit(self, *args, code=0):
+        return self.command(sys.executable, '-B', self.source / KIT, *args, code=code)
+
+    def install(self, *features, commit=None, code=0):
+        return self.kit('install', self.root, '--commit', commit or self.first, '--features', *features, code=code)
+
+    def test_cost_tools_work_without_installing_the_runner(self):
+        self.install('effort', 'history')
+        self.write('intervals.json', [dict(rule='refund', change='retry', actor='worker', kind='agent',
+                                           activity='review', start='2026-01-01T00:00Z', end='2026-01-01T00:02Z')])
+        report = self.command(sys.executable, '-B', 'scripts/formal_effort.py', 'intervals.json', '--rule', 'refund')
+        self.assertEqual(json.loads(report)['changes']['retry']['agent']['actor_seconds'], 120)
+        self.write('history.json', dict(repository='.', sides={}, defects={}, rounds=0, runs=[]))
+        error = self.command(sys.executable, '-B', 'scripts/formal_history.py', 'history.json', code=2)
+        self.assertIn('rounds', error)
+
+    def test_pinned_product_verifies_without_template_or_global_imports(self):
+        self.write('justfile', PRODUCT)
+        self.write('tests/properties/manifest.json', {
+            'schema_version': 1, 'inputs': ['scripts/formal_python.py', 'balance.py'],
+            'commands': {'refund': ['python', 'scripts/formal_python.py', 'balance.py']}})
+        self.write('balance.py', '''import unittest
+class Refund(unittest.TestCase):
+    def test_once(self):
+        self.assertEqual(10 - 3, 7)
+''')
+        self.write('docs/specs/orders.md', '''| 항목 | 값 |
+| --- | --- |
+| 상태 | Accepted |
+
+| 시나리오 ID | 요구사항 ID | 기대 결과 |
+| --- | --- | --- |
+| SCN-1 | FR-1 | 환불한 금액을 뺀다 |
+''')
+        self.write('formal-coverage.json', {
+            'revision': 'v1', 'check_policy': {'refund': {'kind': 'test'}},
+            'rules': [{'id': 'balance', 'source': 'orders', 'description': 'refund',
+                       'scenarios': ['orders.md:SCN-1'], 'coverage': 'not_applicable', 'note': 'no model',
+                       'properties': {'coverage': 'direct', 'checks': ['refund']}}]})
+        features = ('properties', 'formal-verify', 'formal-impact', 'python')
+        self.install(*features)
+        self.command('just', 'verify')
+        self.assertIn('refund', self.command('just', 'formal-impact', '--rule', 'balance', '--json'))
+        report = self.root / '.work/reports/formal-coverage/summary.json'
+        self.assertEqual(json.loads(report.read_bytes())['properties']['results']['refund']['status'], 'passed')
+        self.assertFalse((self.root / 'scripts/formal_native.py').exists())
+        self.assertEqual((self.root / 'justfile').read_text(encoding='utf-8'), PRODUCT)
+        self.kit('check', '--source', self.source, '--commit', self.first, '--features', *features)
+        self.write('scripts/formal_python.py', 'raise RuntimeError("drift")')
+        self.assertIn('scripts/formal_python.py', self.command('just', 'verify', code=1))
+
+    def test_upgrade_preserves_project_inputs_and_refuses_partial_migration(self):
+        features = ('formal', 'formal-manifest', 'tlc')
+        inventory = self.write('formal-coverage.json', 'product data')
+        self.install(*features)
+        runner = self.root / 'scripts/formal.py'
+        before = runner.read_bytes()
+        lock = (self.root / LOCK).read_bytes()
+        self.assertNotIn(b'next release', before)
+        self.install('formal', commit=self.second, code=2)
+        self.assertIn('커밋 불일치', self.kit('check', '--commit', self.second, code=1))
+        adapter = self.write('scripts/formal_native.py', '# product adapter')
+        self.assertIn('formal_native.py', self.install(*features, 'native', commit=self.second, code=2))
+        self.assertEqual((self.root / LOCK).read_bytes(), lock)
+        self.assertEqual(runner.read_bytes(), before)
+        self.assertEqual(adapter.read_bytes(), b'# product adapter')
+        self.install(*features, 'formal-sync', commit=self.second)
+        self.assertIn(b'next release', runner.read_bytes())
+        self.assertEqual(inventory.read_bytes(), b'product data')
+        runner.write_bytes(runner.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))
+        self.command('just', 'formal-kit-check', '--commit', self.second)
+        (self.root / 'tests/native/tlc_check.py').unlink()
+        self.assertIn('tlc_check.py', self.kit('check', code=1))
+        self.assertIn('tlc_check.py', self.install(*features, 'formal-sync', code=2))
+
+    def test_pin_and_path_set_cannot_hide_mixed_versions(self):
+        self.install('formal-coverage')
+        name = 'scripts/formal_contract.py'
+        self.write(name, '# local edit')
+        self.assertIn(name, self.kit('check', code=1))
+        self.assertIn(name, self.install('formal-coverage', commit=self.second, code=2))
+        record = json.loads((self.root / LOCK).read_bytes())
+        record['sha256'][name] = hashlib.sha256(b'# local edit').hexdigest()
+        self.write(LOCK, record)
+        self.assertIn(name, self.kit('check', '--source', self.source, '--commit', self.first, code=1))
+        del record['sha256'][name]
+        self.write(LOCK, record)
+        self.assertIn('목록', self.kit('check', code=2))
+
+    def test_missing_recipe_import_and_modified_fragment_block_check(self):
+        self.write('justfile', 'verify:\n    @echo local\n')
+        self.install('formal-sync')
+        self.assertIn('import', self.kit('check', code=1))
+        self.write('formal-kit.just', 'formal-kit-check:\n    @echo local\n')
+        self.assertIn('수정: formal-kit.just', self.kit('check', code=1))
+
+    def test_unwritable_destination_never_publishes_a_partial_upgrade(self):
+        self.install('formal')
+        runner = self.root / 'scripts/formal.py'
+        before = runner.read_bytes()
+        lock = (self.root / LOCK).read_bytes()
+        blocker = self.write('tests/native', 'product file')
+        self.install('formal', 'tlc', commit=self.second, code=2)
+        self.assertEqual(blocker.read_bytes(), b'product file')
+        self.assertEqual(runner.read_bytes(), before)
+        self.assertEqual((self.root / LOCK).read_bytes(), lock)
+        self.kit('check', '--commit', self.first)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows 파일 공유 잠금 동작')
+    def test_locked_lockfile_rolls_back_replacements_and_additions(self):
+        self.install('formal')
+        with (self.root / LOCK).open('rb'):
+            self.install('formal', 'formal-sync', commit=self.second, code=2)
+        self.kit('check', '--source', self.source, '--commit', self.first)
+        self.assertFalse((self.root / 'scripts/formal_sync.py').exists())
+        self.install('formal', 'formal-sync', commit=self.second)
+        self.kit('check', '--source', self.source, '--commit', self.second)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows 읽기 전용 파일 삭제 동작')
+    def test_cleanup_warning_does_not_undo_a_published_upgrade(self):
+        self.install('formal')
+        # Windows permits renaming a read-only file to the backup but refuses its deletion.
+        (self.root / 'scripts/formal.py').chmod(0o444)
+        output = self.install('formal', commit=self.second)
+        self.assertIn('임시 폴더 정리 실패', output)
+        stage, = self.root.glob('.formal-kit-*')
+        self.assertIn(str(stage), output)
+        (stage / 'previous/scripts/formal.py').chmod(0o644)
+        self.kit('check', '--source', self.source, '--commit', self.second)
+
+    def test_moving_revision_and_conflicts_never_create_a_partial_product(self):
+        self.install('formal', commit='HEAD', code=2)
+        path = self.write('docs/templates/formal-manifest.v1.schema.json', 'product schema')
+        self.install('formal', code=2)
+        self.assertEqual(path.read_bytes(), b'product schema')
+        self.assertFalse((self.root / KIT).exists())
+        self.assertFalse((self.root / LOCK).exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

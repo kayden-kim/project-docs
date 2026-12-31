@@ -50,12 +50,17 @@ def adopted_scenarios(root):
     }
 
 
-def merge_results(parts, revision, inventory_hash, *, complete):
+def merge_results(parts, revision, inventory_hash, *, required_properties):
+    """None permits partial reports. Completion uses the checkout's check → group mapping."""
     merged = {'revision': revision, 'results': {}, 'properties': {}}
+    complete = required_properties is not None
+    required_groups = sorted(set(required_properties.values())) if complete else None
     for part in parts:
         fields(part, {'revision', 'inventory_hash', 'results'}, {'properties', 'selection', 'metrics', 'ci'}, '실행 결과')
         if part['inventory_hash'] != inventory_hash:
             raise ValueError('실행 결과와 규칙 목록의 inventory_hash가 다릅니다')
+        if complete and part.get('properties') and 'selection' not in part:
+            raise ValueError('완료 검사에는 구현 원본마다 전체 기본 구현 실행 범위(selection)가 필요합니다')
         if 'selection' in part:
             selection = part['selection']
             fields(selection, {'mode', 'groups'}, set(), 'selection')
@@ -69,12 +74,16 @@ def merge_results(parts, revision, inventory_hash, *, complete):
                     raise ValueError('변경 없음 기록에 실행 결과가 있습니다')
             elif not groups:
                 raise ValueError('선택한 구현 검사 묶음이 없습니다')
+            if complete and part.get('properties') and groups != required_groups:
+                raise ValueError(f'전체 기본 구현 명세와 selection.groups 불일치: 기대 {required_groups}, 제출 {groups}')
         if part['revision'] != revision:
             raise ValueError('규칙 목록과 실행 결과의 revision이 다릅니다')
         for axis in ('results', 'properties'):
             values = part.get(axis, {})
             if not isinstance(values, dict):
                 raise ValueError(f'{axis}: 검사 ID별 객체가 필요합니다')
+            if complete and axis == 'properties' and values and values.keys() != required_properties.keys():
+                raise ValueError('전체 기본 구현 검사를 한 원본에 모두 제출해야 합니다')
             if overlap := values.keys() & merged[axis].keys():
                 raise ValueError(f'중복 검사 결과: {sorted(overlap)}')
             merged[axis].update(values)
@@ -144,10 +153,10 @@ def file_identity(path):
 def verify_evidence_files(result, mutations, output):
     """Keep the report off its evidence, and match each protected detection to its own unchanged log."""
     normal = [item['evidence'] for axis in (result, result['properties']) for item in axis['results'].values()]
-    records = mutations['mutations'] if mutations is not None else {}
+    rounds = [mutations['mutations'], *mutations.get('repeats', [])] if mutations is not None else []
     # A not_run record carries a reason instead of a log, and stays unmet without any file access.
-    observed = [(key, row) for key, record in records.items() for row in (record, record.get('unit'))
-                if row and row['status'] != 'not_run']
+    observed = [(key, row) for records in rounds for key, record in records.items()
+                for row in (record, record.get('unit')) if row and row['status'] != 'not_run']
     normal.extend(test['evidence'] for test in (result['test_results'] or {}).values() if test['status'] != 'not_run')
     if (target := file_identity(output)) is not None:
         mutant = [record['evidence'] for _, record in observed]
@@ -179,14 +188,14 @@ def verify_evidence_files(result, mutations, output):
         taken.add(identity)
 
 
-def verify_receipts(run, expected, inventory_hash):
+def verify_receipts(run, expected, inventory_hash, *, complete):
     """Local receipts have a current original. Remote receipts need an independent CI record."""
     checks = run['results'].keys() | run['properties'].keys()
     if expected is None:
         if not checks:
             return
         from formal import current_results
-        current = current_results(run['revision'], inventory_hash, explicit=True)
+        current = current_results(run['revision'], inventory_hash, explicit=True, complete=complete)
         for axis in ('results', 'properties'):
             for check, item in run[axis].items():
                 if item != current[axis].get(check):
@@ -377,9 +386,15 @@ def _measurements(kind, before, after):
             yield name, before.get(name), after.get(name)
     else:
         yield 'max_sequence', before.get('max_sequence'), after.get('max_sequence')
-        old, new = before.get('class_hits', {}), after.get('class_hits', {})
-        for name in sorted(old.keys() | new.keys()):
-            yield f'class_hits.{name}', old.get(name), new.get(name)
+        yield from _class_measurements('class_hits', before.get('class_hits', {}), after.get('class_hits', {}))
+        old, new = before.get('test_class_hits', {}), after.get('test_class_hits', {})
+        for test in sorted(old.keys() | new.keys()):
+            yield from _class_measurements(f'test_class_hits.{test}', old.get(test, {}), new.get(test, {}))
+
+
+def _class_measurements(prefix, before, after):
+    for name in sorted(before.keys() | after.keys()):
+        yield f'{prefix}.{name}', before.get(name), after.get(name)
 
 
 def compare_exploration(previous, current):
@@ -460,6 +475,36 @@ def print_summary(result, axis):
             print(f"  추가 {len(delta['added'])}, 삭제 {len(delta['removed'])}, 변경 {len(delta['changed'])}")
 
 
+def print_cost(title, row):
+    per = row['ns_per_detection']
+    cost = f'{per / 1e6:g} ms' if per is not None else '산출 불가'
+    print(f"{title}: 총 {row['duration_ns'] / 1e6:g} ms, 검출 {row['detected']}개, "
+          f"건당 {cost}, 공통 예산 내 검출 {row['within_budget']:g}개")
+
+
+def print_costs(costs):
+    """Print the comparison, followed by every round of a repeated measurement."""
+    rounds = costs.get('rounds', [])
+    sides = [('unit', '단위'), ('generated', '속성')]
+    if costs['incomplete']:
+        print(f"검출 비용 비교 불가: {', '.join(costs['incomplete'])}")
+        for number, sample in enumerate(rounds, 1):
+            if sample['incomplete']:
+                print(f"  {number}회차 판정 누락: {', '.join(sample['incomplete'])}")
+        if costs.get('mixed'):
+            print(f"  회차 간 결과 불일치: {', '.join(costs['mixed'])}")
+        return
+    repeated = f'{len(rounds)}회 중앙값 · ' if rounds else ''
+    print(f"같은 결함 {costs['total']}개 · {repeated}공통 예산 {costs['budget_ns'] / 1e6:g} ms "
+          f"· 단위만 {len(costs['unit_only'])}개 · 속성만 {len(costs['generated_only'])}개")
+    for name, label in sides:
+        print_cost(f'  {label}', costs[name])
+    for number, sample in enumerate(rounds, 1):
+        first = '단위' if sample['order'] == 'unit_first' else '속성'
+        for name, label in sides:
+            print_cost(f'  {number}회차({first} 먼저) {label}', sample[name])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('inventory', type=Path, nargs='?', help='규칙 목록 (기본: formal-coverage.json)')
@@ -494,10 +539,16 @@ def main(argv=None):
     try:
         source = args.inventory or Path('formal-coverage.json')
         data, inventory_hash = read_inventory(source)
-        if args.complete and not results:
-            from formal import OUTPUT
+        required_properties = None
+        if args.complete:
             _, required, _ = catalog(data)
-            results = [OUTPUT / f'{scope}.json' for scope, checks in required.items() if checks]
+            if not results:
+                from formal import OUTPUT
+                results = [OUTPUT / f'{scope}.json' for scope, checks in required.items() if checks]
+            required_properties = {}
+            if required['properties']:
+                from formal import property_owners
+                required_properties = property_owners(required['properties'])
         inputs = (args.baseline, args.scenario_baseline, args.guard, args.expected_runs)
         sources_to_keep = (source, *inputs, args.scenario_results, args.mutations, *(results or []))
         output_id = file_identity(args.output)
@@ -527,7 +578,7 @@ def main(argv=None):
                 from formal import current_results
                 run = current_results(data['revision'], inventory_hash)
             else:
-                run = merge_results(parts, data['revision'], inventory_hash, complete=args.complete)
+                run = merge_results(parts, data['revision'], inventory_hash, required_properties=required_properties)
         result = report(data, run, previous, adopted=adopted, tests=tests,
                         previous_report=previous_report, mutations=mutations)
         result['inventory_hash'] = inventory_hash
@@ -536,7 +587,7 @@ def main(argv=None):
         if args.complete and guard is None and any(result['protection'].values()):
             raise ValueError('보호 대상이 있는 완료 검사에는 --guard 기준 보고서가 필요합니다')
         if parts:
-            verify_receipts(run, expected, inventory_hash)
+            verify_receipts(run, expected, inventory_hash, complete=bool(required_properties))
         verify_evidence_files(result, mutations, args.output)
         if guard is not None:
             from formal_guard import regressions
@@ -572,17 +623,7 @@ def main(argv=None):
             print(f"{label} 결함 주입 {stats['total']}개: 검출 {stats['detected']} ({percentage}), "
                   f"미검출 {stats['survived']}, 판정 불가 {stats['inconclusive']}, 미실행 {stats['not_run']}")
         if costs := result['mutations'].get('comparison'):
-            if costs['incomplete']:
-                print(f"검출 비용 비교 불가: {', '.join(costs['incomplete'])}")
-            else:
-                print(f"같은 결함 {costs['total']}개 · 공통 예산 {costs['budget_ns'] / 1e6:g} ms "
-                      f"· 단위만 {len(costs['unit_only'])}개 · 속성만 {len(costs['generated_only'])}개")
-                for name, label in [('unit', '단위'), ('generated', '속성')]:
-                    row = costs[name]
-                    per = row['ns_per_detection']
-                    cost = f'{per / 1e6:g} ms' if per is not None else '산출 불가'
-                    print(f"  {label}: 총 {row['duration_ns'] / 1e6:g} ms, 검출 {row['detected']}개, "
-                          f"건당 {cost}, 공통 예산 내 검출 {row['within_budget']}개")
+            print_costs(costs)
     for skip in result.get('exploration_skipped', []):
         period = '이전' if skip['missing'] == 'previous' else '현재'
         print(f"탐색 비교 제외: {skip['check']} {skip['metric']} ({period} 보고서 미측정)")

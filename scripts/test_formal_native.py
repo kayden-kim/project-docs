@@ -16,6 +16,7 @@ import unittest
 
 ADAPTER = Path(__file__).resolve().with_name('formal_native.py')
 PYTHON_ADAPTER = ADAPTER.with_name('formal_python.py')
+METERING = ADAPTER.parent.parent / 'tests/native/metering.py'
 CODES = {'passed': 0, 'failed': 1, 'not_run': 2}
 # The same failure situation in every language: status, collected, executed, skipped.
 VERDICTS = {
@@ -66,10 +67,10 @@ class AdapterCase(unittest.TestCase):
 
 
 class PythonTest(AdapterCase):
-    def python(self, body):
+    def python(self, body, **extra):
         (self.root / 'probe.py').write_text('import unittest\n' + body, encoding='utf-8')
         env = dict(os.environ, FORMAL_RESULT=str(self.target), FORMAL_CHECK_ID='orders/Limit',
-                   FORMAL_SCOPE='properties', FORMAL_READS=str(self.trace))
+                   FORMAL_SCOPE='properties', FORMAL_READS=str(self.trace), **extra)
         proc = subprocess.run([sys.executable, str(PYTHON_ADAPTER), 'probe.py'], cwd=self.root, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
         self.log = proc.stdout.decode('utf-8', 'replace')
@@ -79,6 +80,50 @@ class PythonTest(AdapterCase):
 
     def suite(self, *methods, base='TestCase'):
         return f'class Probe(unittest.{base}):\n' + ''.join(f'    {method}\n' for method in methods)
+
+    def test_metering_files_each_test_and_stops_counting_after_a_failed_or_aborted_case(self):
+        shutil.copy(METERING, self.root / 'metering.py')
+        result = self.python('''from metering import Meter
+meter = Meter(sequence_limit=4)
+
+class Probe(unittest.TestCase):
+    def test_judged(self):
+        record = meter.record(self)
+        record.start()
+        record.reject()
+        for steps in (2, 3):
+            record.start()
+            record.prepared()
+            record.judged(True, steps, {'duplicate': steps > 2, 'retry': False})
+
+    def test_violation(self):
+        record = meter.record(self)
+        record.start()
+        record.judged(False, 1, {'duplicate': True, 'retry': True})
+        for _ in range(3):  # Shrinking and replay.
+            record.start()
+            record.judged(True, 4, {'duplicate': True, 'retry': True})
+        record.start()
+        record.reject()
+        self.fail('violation')
+
+    def test_aborted(self):
+        record = meter.record(self)
+        record.start()  # Raises before its verdict, as a product error does.
+        record.start()
+        record.judged(True, 4, {'duplicate': True, 'retry': True})
+''', FORMAL_WORKLOAD=str(self.stats), FORMAL_COLLECT_IDS='1')
+        self.check(result, 'failed', 3, 3, 0)
+        workload = json.loads(self.stats.read_bytes())
+        for phase in ('setup_ns', 'judge_ns'):
+            self.assertGreaterEqual(workload.pop(phase), 0)
+        self.assertEqual(workload, {
+            'cases': 3, 'rejected': 1, 'sequence_limit': 4, 'max_sequence': 3,
+            'class_hits': {'duplicate': 2, 'retry': 1},
+            'test_cases': {'Probe.test_judged': 2, 'Probe.test_violation': 1, 'Probe.test_aborted': 0},
+            'test_class_hits': {'Probe.test_judged': {'duplicate': 1, 'retry': 0},
+                                'Probe.test_violation': {'duplicate': 1, 'retry': 1},
+                                'Probe.test_aborted': {}}})
 
     def test_common_verdicts(self):
         assertion = 'def test_a(self): self.assertEqual(41, 42)'
@@ -149,7 +194,7 @@ class RustTest(AdapterCase):
         cases += 1;
         if amount > limit::LIMIT {
             let dir = std::path::PathBuf::from(std::env::var_os("FORMAL_PARTS").unwrap());
-            let stats = format!(r#"{{"workload":{{"cases":{cases}}},"replay":"amount={amount}"}}"#);
+            let stats = format!(r#"{{"test_id":"amount","workload":{{"cases":{cases}}},"replay":"amount={amount}"}}"#);
             std::fs::write(dir.join("amount.json"), stats).unwrap();
             assert!(amount <= limit::LIMIT);
         }
@@ -157,7 +202,10 @@ class RustTest(AdapterCase):
 }''', '--lib')
         self.check(result, 'failed', 1, 1, 0)
         self.assertIn('amount=4', result['replay'])
-        self.assertEqual(json.loads(self.stats.read_bytes()), {'cases': 3})  # 0 and 2 passed, 4 failed.
+        # 0 and 2 passed, 4 failed; libtest reports the ID of the failing test too.
+        self.assertEqual(json.loads(self.stats.read_bytes()),
+                         {'cases': 3, 'class_hits': {}, 'test_cases': {'amount': 3},
+                          'test_class_hits': {'amount': {}}})
         trace = json.loads(self.trace.read_bytes())
         self.assertFalse(trace['complete'])
         self.assertTrue({'Cargo.toml', 'src/lib.rs', 'src/limit.rs'} <= set(trace['files']), trace)
@@ -470,6 +518,63 @@ class JUnitTest(AdapterCase):
     def suite(self, *cases, attrs=''):
         body = ''.join(f'<testcase name="t{i}">{case}</testcase>' for i, case in enumerate(cases))
         return f'<testsuites><testsuite {attrs}>{body}</testsuite></testsuites>'
+
+    def test_worker_classes_are_added_per_test(self):
+        def run(*workloads):
+            script = self.root / 'classes.py'
+            script.write_text('import os, sys, json\nfrom pathlib import Path\n'
+                              f'Path(sys.argv[1]).write_text({self.suite("", "")!r})\n'
+                              'folder = Path(os.environ["FORMAL_PARTS"])\n'
+                              f'for i, stats in enumerate({list(workloads)!r}):\n'
+                              '    (folder / f"{i}.json").write_text(json.dumps({"workload": stats}))\n',
+                              encoding='utf-8')
+            return self.adapt('junit', sys.executable, str(script), '{report}')
+
+        def part(**tests):
+            totals = {}
+            for classes in tests.values():
+                for name, count in classes.items():
+                    totals[name] = totals.get(name, 0) + count
+            return {'cases': 2 * len(tests), 'test_cases': dict.fromkeys(tests, 2), 'class_hits': totals,
+                    'test_class_hits': tests}
+
+        self.check(run(part(t0={'retry': 1}), part(t0={'retry': 2, 'lost': 1}, t1={})), 'passed', 2, 2, 0)
+        stats = json.loads(self.stats.read_bytes())
+        self.assertEqual(stats['test_class_hits'], {'t0': {'retry': 3, 'lost': 1}, 't1': {}})
+        self.assertEqual((stats['test_cases'], stats['class_hits']), ({'t0': 4, 't1': 2}, {'retry': 3, 'lost': 1}))
+        aggregate = {'cases': 2, 'test_cases': {'t1': 2}, 'class_hits': {}}
+        for broken in (aggregate, dict(part(t1={}), test_class_hits={'t1': {'retry': 1}})):
+            with self.subTest(broken=broken):
+                self.check(run(part(t0={'retry': 1}), broken), 'not_run', 2, 2, 0)
+                self.assertFalse(self.stats.exists())
+
+    def test_a_part_that_names_its_test_is_counted_for_that_collected_test(self):
+        def run(*parts, **env):
+            script = self.root / 'labelled.py'
+            script.write_text('import os, sys, json\nfrom pathlib import Path\n'
+                              f'Path(sys.argv[1]).write_text({self.suite("", "")!r})\n'
+                              f'for i, part in enumerate({list(parts)!r}):\n'
+                              '    Path(os.environ["FORMAL_PARTS"], f"{i}.json").write_text(json.dumps(part))\n',
+                              encoding='utf-8')
+            return self.adapt('junit', sys.executable, str(script), '{report}', **env)
+
+        def part(test, cases, **classes):
+            return {'test_id': test, 'workload': {'cases': cases, 'class_hits': classes}}
+
+        # Two disjoint workers of t0; a retry is also a duplicate.
+        self.check(run(part('t0', 3, duplicate=2, retry=1), part('t0', 2, duplicate=1, retry=1),
+                       part('t1', 4, duplicate=0, retry=0)), 'passed', 2, 2, 0)
+        self.assertEqual(json.loads(self.stats.read_bytes()), {
+            'cases': 9, 'class_hits': {'duplicate': 3, 'retry': 2}, 'test_cases': {'t0': 5, 't1': 4},
+            'test_class_hits': {'t0': {'duplicate': 3, 'retry': 2}, 't1': {'duplicate': 0, 'retry': 0}}})
+        # A check without registered test_ids has no per-test accounting.
+        self.check(run(part('t0', 3), FORMAL_COLLECT_IDS=''), 'passed', 2, 2, 0)
+        self.assertEqual(json.loads(self.stats.read_bytes()), {'cases': 3, 'class_hits': {}})
+        for broken in (part('absent', 1), {'test_id': 't0'},
+                       {'test_id': 't0', 'workload': {'cases': 1, 'test_cases': {'t1': 1}}}):
+            with self.subTest(broken=broken):
+                self.check(run(part('t1', 1), broken), 'not_run', 2, 2, 0)
+                self.assertFalse(self.stats.exists())
 
     def test_junit_does_not_inflate_measurements_or_override_partial_observation(self):
         def run(parts, extra=''):

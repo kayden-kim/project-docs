@@ -24,6 +24,10 @@ node   a thrown AssertionError, directly or as the cause of a fast-check failure
 junit  <failure>, as opposed to <error>
 go     `t.Attr("formal.violation", <minimal input>)` on the failing test (Go 1.25+)
 
+Measurements. Each worker of a test may write one JSON file into FORMAL_PARTS:
+{"workload", "replay", "not_run", "files", "test_id"}. A part with test_id holds
+that one test's batch and is counted for the collected test of the same ID.
+
 Input trace. FORMAL_READS is always left partial, which forbids result reuse, unless
 FORMAL_NATIVE_INPUTS names the running mode and one writer of the project's own
 command wrote {"files": [<every build and runtime input>], "complete": true} there
@@ -62,6 +66,7 @@ GO_FILES = ('GoFiles', 'CgoFiles', 'CFiles', 'CXXFiles', 'MFiles', 'HFiles', 'FF
             'SwigCXXFiles', 'SysoFiles', 'EmbedFiles', 'TestGoFiles', 'TestEmbedFiles', 'XTestGoFiles',
             'XTestEmbedFiles')
 RUNNING = re.compile(r'running (\d+) tests?')
+CASE = re.compile(r'test (.+) \.\.\. (?:ok|FAILED|ignored(?:, .*)?)')
 SUMMARY = re.compile(r'test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; '
                      r'(\d+) measured; (\d+) filtered out(?:;.*)?')
 # libtest prints the captured output of each failed test under its own header.
@@ -226,7 +231,7 @@ def rust(argv, env, folder, tally):
             pending = int(match[1])
             failures, section = False, None
             asserted.clear()
-        elif tally.ids is not None and pending is not None and (case := re.fullmatch(r'test (.+) \.\.\. ok', line)):
+        elif tally.ids is not None and pending is not None and (case := CASE.fullmatch(line)):
             tally.ids.append(case[1])
         elif match := SUMMARY.fullmatch(line):
             passed, failed, ignored, measured, filtered = map(int, match.groups())
@@ -495,6 +500,21 @@ def go_sources(argv, env, packages, tally):
 MODES = {'rust': rust, 'node': node, 'junit': junit, 'go': go}
 
 
+def attributed(part, tally, source):
+    """File a part that names its test under that collected ID; it holds one test's batch."""
+    from formal_contract import text
+
+    test, stats = text(part['test_id'], source), part.get('workload')
+    if not isinstance(stats, dict) or {'test_cases', 'test_class_hits'} & stats.keys():
+        raise ValueError(f'{source}: test_id에는 그 시험 하나의 workload가 필요합니다')
+    if tally.ids is None:
+        return stats  # The check registers no test_ids, so nothing is counted per test.
+    if test not in tally.ids:
+        raise ValueError(f'{source}: 수집한 시험이 아닌 test_id: {test}')
+    classes = stats.get('class_hits', {})
+    return dict(stats, class_hits=classes, test_cases={test: stats.get('cases')}, test_class_hits={test: classes})
+
+
 def collect_parts(folder, tally):
     """Merge disjoint generated batches, never test method counts or configured case budgets."""
     from formal_contract import add_generated_workload, fields, read, text
@@ -504,7 +524,7 @@ def collect_parts(folder, tally):
         if path.suffix != '.json' or path.is_symlink() or not path.is_file():
             raise ValueError(f'잘못된 계측 파일: {path.name}')
         part = read(path)
-        fields(part, set(), {'files', 'workload', 'replay', 'not_run'}, path.name)
+        fields(part, set(), {'files', 'workload', 'replay', 'not_run', 'test_id'}, path.name)
         if not part or not isinstance(part.get('files', []), list):
             raise ValueError(f'{path.name}: 계측 항목과 올바른 files 배열이 필요합니다')
         for raw in part.get('files', []):
@@ -516,10 +536,14 @@ def collect_parts(folder, tally):
             tally.problems.append(text(part['not_run'], path.name))
         if 'replay' in part:
             tally.replay.append(text(part['replay'], path.name))
-        if 'workload' not in part:
+        if 'test_id' in part:
+            stats = attributed(part, tally, path.name)
+        elif 'workload' in part:
+            stats = part['workload']
+        else:
             continue
-        add_generated_workload(total, part['workload'], path.name)
-        if not part['workload']['cases']:
+        add_generated_workload(total, stats, path.name)
+        if not stats['cases']:
             tally.problems.append(f'{path.name}: 실제 판정 0건')
     return total
 

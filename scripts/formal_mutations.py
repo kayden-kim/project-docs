@@ -1,6 +1,7 @@
 """Judge injected-defect (mutation) runs against the normal results of a coverage report."""
 
 import re
+from statistics import median
 
 if __package__:
     from .formal_contract import STATUSES, fields, text
@@ -9,15 +10,20 @@ else:
 
 AXES = ('design', 'properties')
 VERDICTS = ('detected', 'survived', 'inconclusive', 'not_run')
+SIDES = ('unit', 'generated')
+ORDERS = ('unit_first', 'generated_first')
 
 
-def _judge(key, record, result, expected, used_evidence, *, policy=None, allow_unit=False):
-    """Apply the same baseline, failure and evidence rules to either side of a comparison."""
+def _judge(key, record, check, result, expected, used_evidence, *, policy=None, allow_unit=False):
+    """Apply the same binding, baseline, failure and evidence rules to either side of a comparison.
+
+    One batch gives every check the same run ID, so a record also names its check and normal input.
+    """
     current = result is not None and (result['run']['origin'] != 'previous' or result['status'] == 'failed')
     normal = result['status'] if current else 'not_run'
     status = 'not_run'
     if record is not None:
-        required = {'status', 'evidence', 'baseline_run'}
+        required = {'status', 'evidence', 'check', 'baseline_run', 'baseline_input_hash'}
         if record.get('status') == 'failed':
             required.add('failure')
         if record.get('status') != 'not_run':
@@ -31,11 +37,16 @@ def _judge(key, record, result, expected, used_evidence, *, policy=None, allow_u
         status = record['status']
         if status not in STATUSES:
             raise ValueError(f'{key}.status: {STATUSES} 중 하나여야 합니다')
-        for name in ('log_hash', 'mutant_hash'):
+        for name in ('log_hash', 'mutant_hash', 'baseline_input_hash'):
             if name in record and not re.fullmatch('[0-9a-f]{64}', record[name]):
                 raise ValueError(f'{key}.{name}: 소문자 SHA-256 지문이 필요합니다')
-        if result is not None and record['baseline_run'] != result['run']['id']:
-            raise ValueError(f'{key}: baseline_run이 정상 검사의 실행 ID와 다릅니다')
+        if record['check'] != check:
+            raise ValueError(f'{key}.check: 변이 목록에 연결한 검사와 다릅니다: {check}')
+        if result is not None:
+            if record['baseline_run'] != result['run']['id']:
+                raise ValueError(f'{key}: baseline_run이 정상 검사의 실행 ID와 다릅니다')
+            if record['baseline_input_hash'] != result['run']['input_hash']:
+                raise ValueError(f'{key}: baseline_input_hash가 정상 검사의 입력 지문과 다릅니다')
         if status != 'not_run':
             if record['evidence'] in used_evidence:
                 raise ValueError(f'{key}.evidence: 정상 검사나 다른 변이의 기록은 증거로 쓸 수 없습니다')
@@ -61,47 +72,111 @@ def _judge(key, record, result, expected, used_evidence, *, policy=None, allow_u
         verdict, reason = 'detected', None
     item = {'verdict': verdict, 'normal_status': normal, 'mutant_status': status,
             'evidence': None if status == 'not_run' else record['evidence'], 'reason': reason,
-            'failure': record.get('failure'), 'baseline_run': record.get('baseline_run')}
+            'failure': record.get('failure'), 'check': check, 'baseline_run': record.get('baseline_run'),
+            'baseline_input_hash': record.get('baseline_input_hash')}
     if policy is not None:
         item.update(duration_ns=record.get('duration_ns'), mutant_hash=record.get('mutant_hash'))
     return item
 
 
-def _compare(pairs):
-    """Compare complete commands in the same mutation-ID order, never just the successful runs."""
+def _attempt(label, records, key, spec, results, policies, used_evidence):
+    """Judge one recorded run of a defect: its check and, for a comparison, the unit check beside it."""
+    record = records.get(key)
+    if key in records and not isinstance(record, dict):
+        raise ValueError(f'{label}: 변이 실행 결과 객체가 필요합니다')
+    timed = 'unit_check' in spec
+    unit = None
+    if timed and record is not None and 'unit' in record:
+        unit = record['unit']
+        if not isinstance(unit, dict):
+            raise ValueError(f'{label}.unit: 단위 검사 결과 객체가 필요합니다')
+
+    check = spec['check']
+    item = _judge(label, record, check, results.get(check), spec['expected'], used_evidence,
+                  policy=policies[check] if timed else None, allow_unit=timed)
+    if timed:
+        check = spec['unit_check']
+        item['unit'] = _judge(f'{label}.unit', unit, check, results.get(check), spec['expected'], used_evidence,
+                              policy=policies[check])
+    return item
+
+
+def _outcome(item):
+    unit, generated = item['unit']['verdict'], item['verdict']
+    if {unit, generated} - {'detected', 'survived'}:
+        return 'incomplete'
+    if unit == 'detected':
+        return 'both' if generated == 'detected' else 'unit_only'
+    return 'generated_only' if generated == 'detected' else 'neither'
+
+
+def _side(item, side):
+    return item['unit'] if side == 'unit' else item
+
+
+def _cost(run, side, budget):
+    # Stop counting when the next full command would exceed the budget. No skipping ahead.
+    elapsed = detected = within = 0
+    for item in run:
+        row = _side(item, side)
+        elapsed += row['duration_ns']
+        if row['verdict'] == 'detected':
+            detected += 1
+            within += elapsed <= budget
+    return {'duration_ns': elapsed, 'detected': detected, 'within_budget': within,
+            'ns_per_detection': elapsed / detected if detected else None}
+
+
+def _compare(pairs, order):
+    """Compare complete commands in the same mutation-ID order, never just the successful runs.
+
+    order is None for a single run. A repeated measurement aggregates each declared round by itself and takes
+    medians only when every round judged every defect and all rounds agree on who detected it.
+    """
+    runs = [list(pairs.values())]
+    if order is not None:
+        runs += [[item['repeats'][index] for item in pairs.values()] for index in range(len(order) - 1)]
+    outcomes = [[_outcome(item) for item in run] for run in runs]
     groups = {name: [] for name in ('both', 'unit_only', 'generated_only', 'neither', 'incomplete')}
-    for key, item in pairs.items():
-        unit, generated = item['unit']['verdict'], item['verdict']
-        if {unit, generated} - {'detected', 'survived'}:
+    mixed = []
+    for key, seen in zip(pairs, zip(*outcomes)):
+        group = seen[0]
+        if 'incomplete' in seen:
             group = 'incomplete'
-        elif unit == 'detected':
-            group = 'both' if generated == 'detected' else 'unit_only'
-        else:
-            group = 'generated_only' if generated == 'detected' else 'neither'
+        elif len(set(seen)) > 1:
+            group = 'incomplete'
+            mixed.append(key)
         groups[group].append(key)
 
     costs = {'total': len(pairs), **groups, 'budget_ns': None, 'unit': None, 'generated': None}
-    if groups['incomplete']:
-        return costs
-
-    # Stop counting when the next full command would exceed the shorter total. No skipping ahead.
-    costs['budget_ns'] = budget = min(sum(item['unit']['duration_ns'] for item in pairs.values()),
-                                      sum(item['duration_ns'] for item in pairs.values()))
-    for name in ('unit', 'generated'):
-        elapsed = detected = within = 0
-        for item in pairs.values():
-            row = item['unit'] if name == 'unit' else item
-            elapsed += row['duration_ns']
-            if row['verdict'] == 'detected':
-                detected += 1
-                within += elapsed <= budget
-        costs[name] = {'duration_ns': elapsed, 'detected': detected, 'within_budget': within,
-                       'ns_per_detection': elapsed / detected if detected else None}
+    samples = [dict.fromkeys(SIDES) for _ in runs]
+    if not groups['incomplete']:
+        # One budget for both sides and every round: the shorter median total.
+        costs['budget_ns'] = budget = min(median(sum(_side(item, side)['duration_ns'] for item in run) for run in runs)
+                                          for side in SIDES)
+        samples = [{side: _cost(run, side, budget) for side in SIDES} for run in runs]
+        for side in SIDES:
+            detected = samples[0][side]['detected']  # Equal in every round, checked above.
+            costs[side] = {
+                'duration_ns': median(sample[side]['duration_ns'] for sample in samples),
+                'detected': detected,
+                'within_budget': median(sample[side]['within_budget'] for sample in samples),
+                'ns_per_detection': (median(sample[side]['ns_per_detection'] for sample in samples)
+                                     if detected else None)}
+    if order is not None:
+        costs['mixed'] = mixed
+        costs['rounds'] = [
+            {'order': first, 'incomplete': [key for key, outcome in zip(pairs, seen) if outcome == 'incomplete'],
+             **sample}
+            for first, seen, sample in zip(order, outcomes, samples)]
     return costs
 
 
 def summarize(catalog, runs, report):
-    """Return per-axis detection counts and per-mutation verdicts without touching the report."""
+    """Return per-axis detection counts and per-mutation verdicts without touching the report.
+
+    Verdicts and counts come from `mutations` alone. `repeats` only adds measurements to the cost comparison.
+    """
     axes = {'design': report, 'properties': report['properties']}
     if not isinstance(catalog, dict):
         raise ValueError('변이 목록: 변이 ID별 객체가 필요합니다')
@@ -125,9 +200,9 @@ def summarize(catalog, runs, report):
                     or policy[spec['check']]['kind'] != 'generated' or policy[unit]['kind'] != 'test'):
                 raise ValueError(f'{key}: 같은 구현 대상에 연결한 generated 검사와 test 단위 검사가 필요합니다')
 
-    records = {}
+    records, order, repeats = {}, None, []
     if runs is not None:
-        fields(runs, {'revision', 'mutations'}, set(), '변이 실행 결과')
+        fields(runs, {'revision', 'mutations'}, {'rounds', 'repeats'}, '변이 실행 결과')
         if runs['revision'] != report['revision']:
             raise ValueError('규칙 목록과 변이 실행 결과의 revision이 다릅니다')
         records = runs['mutations']
@@ -135,6 +210,21 @@ def summarize(catalog, runs, report):
             raise ValueError('mutations: 변이 ID별 객체가 필요합니다')
         if unknown := records.keys() - catalog.keys():
             raise ValueError(f'변이 목록에 없는 실행 결과: {sorted(unknown)}')
+        if 'rounds' in runs or 'repeats' in runs:
+            order, repeats = runs.get('rounds'), runs.get('repeats', [])
+            if not isinstance(order, list) or len(order) < 2 or any(first not in ORDERS for first in order):
+                raise ValueError(f'rounds: 반복 측정은 회차마다 {ORDERS} 중 하나를 2개 이상 선언해야 합니다')
+            if not isinstance(repeats, list) or len(repeats) >= len(order) or not all(
+                    isinstance(repeat, dict) for repeat in repeats):
+                raise ValueError('repeats: 2회차부터의 변이 ID별 객체를 rounds의 회차 안에서 적어야 합니다')
+            paired = {key for key, spec in catalog.items() if 'unit_check' in spec}
+            if not paired:
+                raise ValueError('rounds: 반복 측정에는 unit_check를 연결한 변이가 필요합니다')
+            for repeat in repeats:
+                if unknown := repeat.keys() - paired:
+                    raise ValueError(f'repeats: 비교하지 않는 변이의 실행 결과: {sorted(unknown)}')
+            # A declared round without results stays in the comparison as unmeasured.
+            repeats = repeats + [{}] * (len(order) - 1 - len(repeats))
 
     used_evidence = {result['evidence'] for data in axes.values() for result in data['results'].values()}
     counts = {axis: dict.fromkeys(VERDICTS, 0) for axis in AXES}
@@ -142,33 +232,23 @@ def summarize(catalog, runs, report):
     for key in sorted(catalog):
         spec = catalog[key]
         results = axes[spec['axis']]['results']
-        timed = 'unit_check' in spec
-        record = records.get(key)
-        if key in records and not isinstance(record, dict):
-            raise ValueError(f'{key}: 변이 실행 결과 객체가 필요합니다')
-        unit = None
-        if timed and record is not None and 'unit' in record:
-            unit = record['unit']
-            if not isinstance(unit, dict):
-                raise ValueError(f'{key}.unit: 단위 검사 결과 객체가 필요합니다')
-
-        check = spec['check']
-        primary = _judge(key, record, results.get(check), spec['expected'], used_evidence,
-                         policy=report['check_policy'][check] if timed else None, allow_unit=timed)
-        counts[spec['axis']][primary['verdict']] += 1
-        items[key] = {**spec, **primary}
-        if timed:
-            check = spec['unit_check']
-            comparison = _judge(f'{key}.unit', unit, results.get(check), spec['expected'], used_evidence,
-                                policy=report['check_policy'][check])
-            hashes = {primary['mutant_hash'], comparison['mutant_hash']} - {None}
-            if len(hashes) > 1:
-                raise ValueError(f'{key}: 두 검사의 mutant_hash가 다릅니다')
-            if hashes & fingerprints:
-                raise ValueError(f'{key}: 같은 구현 변형을 다른 결함으로 중복 집계할 수 없습니다')
-            fingerprints.update(hashes)
-            items[key]['unit'] = comparison
-            pairs[key] = items[key]
+        policies = report['check_policy']
+        item = items[key] = {**spec, **_attempt(key, records, key, spec, results, policies, used_evidence)}
+        counts[spec['axis']][item['verdict']] += 1
+        if 'unit_check' not in spec:
+            continue
+        attempts = [item]
+        if order is not None:
+            item['repeats'] = [_attempt(f'repeats[{index}].{key}', repeat, key, spec, results, policies, used_evidence)
+                               for index, repeat in enumerate(repeats)]
+            attempts += item['repeats']
+        hashes = {row['mutant_hash'] for attempt in attempts for row in (attempt, attempt['unit'])} - {None}
+        if len(hashes) > 1:
+            raise ValueError(f'{key}: 두 검사와 모든 회차의 mutant_hash가 같아야 합니다')
+        if hashes & fingerprints:
+            raise ValueError(f'{key}: 같은 구현 변형을 다른 결함으로 중복 집계할 수 없습니다')
+        fingerprints.update(hashes)
+        pairs[key] = item
 
     summary = {}
     for axis, values in counts.items():
@@ -177,5 +257,5 @@ def summarize(catalog, runs, report):
                          'detected_percent': round(100 * values['detected'] / total, 2) if total else None}
     output = {'summary': summary, 'items': items}
     if pairs:
-        output['comparison'] = _compare(pairs)
+        output['comparison'] = _compare(pairs, order)
     return output

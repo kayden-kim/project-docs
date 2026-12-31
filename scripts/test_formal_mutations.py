@@ -3,6 +3,7 @@
 # ///
 """Check that only a specific failure on top of a passing normal check counts as detection."""
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -17,7 +18,7 @@ if __name__ == '__main__':
     sys.dont_write_bytecode = True
 
 from formal_contract import read
-from formal_coverage import report
+from formal_coverage import report, verify_evidence_files
 from formal_guard import regressions
 from formal_mutations import summarize
 from test_formal_workspace import ci_checkout
@@ -35,10 +36,14 @@ DATA = {'revision': 'v2', 'check_policy': {'model': {'kind': 'model'}, 'race': {
 }]}
 
 
+def input_hash(check):
+    return hashlib.sha256(check.encode()).hexdigest()
+
+
 def normal(check, status='passed', scope='formal', origin='executed'):
     result = dict(status=status, evidence=f'ci/{check}.log', collected=1, executed=int(status != 'not_run'),
                   skipped=0, run=dict(id=f'run-{check}', at='2026-01-01T00:00:00Z', revision='v2', scope=scope,
-                                      origin=origin, observed=True, input_hash='inputs', log_hash='log'))
+                                      origin=origin, observed=True, input_hash=input_hash(check), log_hash='log'))
     if scope == 'formal':
         result['run']['workload'] = {'states': 3}
     if status == 'not_run':
@@ -59,7 +64,8 @@ def mutant(axis='design', target='refund', check='model'):
 
 
 def record(status='failed', check='model', name='m', failure='Invariant NoDoubleRefund'):
-    row = {'status': status, 'evidence': f'ci/mutants/{name}.log', 'baseline_run': f'run-{check}'}
+    row = {'status': status, 'evidence': f'ci/mutants/{name}.log', 'check': check, 'baseline_run': f'run-{check}',
+           'baseline_input_hash': input_hash(check)}
     if status == 'failed':
         row['failure'] = failure
     return row
@@ -78,17 +84,162 @@ class DetectionCostTest(unittest.TestCase):
         self.base['properties']['results']['unit']['run']['duration_ms'] = 10
         self.spec = dict(mutant('properties', 'refund', 'prop'), unit_check='unit')
 
-    def pair(self, key, unit='failed', generated='failed'):
+    def pair(self, key, unit='failed', generated='failed', number=1, durations=(4, 8)):
         fingerprint = hashlib.sha256(key.encode()).hexdigest()
 
         def attempt(check, status, duration):
-            row = record(status, check, f'{key}-{check}')
+            row = record(status, check, f'{key}-{check}-{number}')
             return dict(row, duration_ns=duration, log_hash='a' * 64, mutant_hash=fingerprint)
 
-        return dict(attempt('prop', generated, 8), unit=attempt('unit', unit, 4))
+        return dict(attempt('prop', generated, durations[1]), unit=attempt('unit', unit, durations[0]))
 
     def compare(self, **rows):
         return summarize(dict.fromkeys(rows, self.spec), runs(**rows), self.base)['comparison']
+
+    def repeated(self, *rounds, declared=None, keys=('a',)):
+        order = ['unit_first', 'generated_first'] * 3
+        value = dict(runs(**rounds[0]), rounds=order[:declared or len(rounds)], repeats=list(rounds[1:]))
+        return summarize(dict.fromkeys(keys, self.spec), value, self.base)
+
+    def test_odd_rounds_take_the_median_of_round_totals_with_misses_under_one_budget(self):
+        # (unit, generated) nanoseconds of defects a and b. The unit test misses b and round 3 is an outlier.
+        measured = [((4, 8), (4, 8)), ((6, 5), (6, 5)), ((500, 7), (500, 7))]
+        rounds = [{'a': self.pair('a', number=number, durations=a),
+                   'b': self.pair('b', unit='passed', number=number, durations=b)}
+                  for number, (a, b) in enumerate(measured, 1)]
+        costs = self.repeated(*rounds, keys=('a', 'b'))['comparison']
+        self.assertEqual((costs['both'], costs['generated_only'], costs['incomplete'], costs['mixed']),
+                         (['a'], ['b'], [], []))
+        self.assertEqual(costs['budget_ns'], 12)
+        self.assertEqual(costs['unit'], {'duration_ns': 12, 'detected': 1, 'within_budget': 1,
+                                         'ns_per_detection': 12})
+        self.assertEqual(costs['generated'], {'duration_ns': 14, 'detected': 2, 'within_budget': 1,
+                                              'ns_per_detection': 7})
+        self.assertEqual([row['order'] for row in costs['rounds']], ['unit_first', 'generated_first', 'unit_first'])
+        self.assertEqual([(row['unit']['duration_ns'], row['unit']['within_budget'],
+                           row['generated']['duration_ns'], row['generated']['within_budget'])
+                          for row in costs['rounds']], [(8, 1, 16, 1), (12, 1, 10, 2), (1000, 0, 14, 1)])
+
+    def test_even_rounds_average_the_two_middle_values(self):
+        rounds = [{'a': self.pair('a', number=number, durations=(unit, 8))}
+                  for number, unit in enumerate((4, 100, 6, 10), 1)]
+        costs = self.repeated(*rounds)['comparison']
+        self.assertEqual(costs['budget_ns'], 8)
+        self.assertEqual(costs['unit'], {'duration_ns': 8, 'detected': 1, 'within_budget': 0.5,
+                                         'ns_per_detection': 8})
+        misses = [{'a': self.pair('a', 'passed', 'passed', number)} for number in (5, 6)]
+        costs = self.repeated(*misses)['comparison']
+        self.assertEqual(costs['neither'], ['a'])
+        self.assertIsNone(costs['unit']['ns_per_detection'])
+
+    def test_missing_unmatched_or_disagreeing_rounds_give_no_median(self):
+        def rows(number, *keys, **changes):
+            return {key: self.pair(key, number=number, **changes) for key in keys}
+
+        first, second, third = (rows(number, 'a', 'b') for number in (1, 2, 3))
+        one_sided = dict(third, a={k: v for k, v in third['a'].items() if k != 'unit'})
+        other_failure = dict(third, a=dict(third['a'], unit=dict(third['a']['unit'], failure='different')))
+        skipped = dict(third, a=dict(third['a'], unit=record('not_run', 'unit')))
+        cases = {
+            'declared round without results': ([first, second], ['a', 'b'], []),
+            'defect absent from a round': ([first, second, rows(3, 'b')], ['a'], []),
+            'one side absent': ([first, second, one_sided], ['a'], []),
+            'side not run': ([first, second, skipped], ['a'], []),
+            'unrelated failure': ([first, second, other_failure], ['a'], []),
+            'detection differs between rounds': (
+                [first, second, {**rows(3, 'b'), **rows(3, 'a', generated='passed')}], ['a'], ['a']),
+        }
+        for name, (rounds, incomplete, mixed) in cases.items():
+            with self.subTest(name):
+                costs = self.repeated(*rounds, declared=3, keys=('a', 'b'))['comparison']
+                self.assertEqual((costs['incomplete'], costs['mixed']), (incomplete, mixed))
+                self.assertEqual((costs['budget_ns'], costs['unit'], costs['generated']), (None, None, None))
+                self.assertEqual([(row['unit'], row['generated']) for row in costs['rounds']], [(None, None)] * 3)
+
+    def test_repeats_never_change_detection_counts_or_required_detection(self):
+        repeats = [{'m': self.pair('m', number=number)} for number in (2, 3)]
+        data = copy.deepcopy(DATA)
+        data['check_policy'].update(self.base['check_policy'])
+        data['rules'][0]['properties']['checks'].append('unit')
+        data.update(mutations={'m': self.spec}, protection={'rules': [], 'scenarios': [], 'mutations': ['m']})
+        checks = self.base['properties']['results']
+        checks['prop']['run']['workload'] = {'cases': 1}
+        results = {'revision': 'v2', 'results': {}, 'properties': checks}
+        for first, verdict in ((self.pair('m', generated='passed'), 'survived'), (None, 'not_run')):
+            with self.subTest(verdict=verdict):
+                value = dict(runs(**({'m': first} if first else {})), repeats=repeats,
+                             rounds=['unit_first', 'generated_first', 'unit_first'])
+                output = report(data, results, adopted={SCENARIO: {}}, mutations=value)['mutations']
+                self.assertEqual(output['items']['m']['verdict'], verdict)
+                self.assertEqual(output['summary']['properties']['detected'], 0)
+                self.assertEqual(output['summary']['properties']['total'], 1)
+                self.assertEqual(output['unmet'], ['m'])
+                self.assertEqual(output['comparison']['incomplete'], ['m'])
+
+    def test_forged_or_unfixed_repeats_are_rejected(self):
+        first, second = {'a': self.pair('a')}, self.pair('a', number=2)
+        other = 'b' * 64
+        changed = dict(second, mutant_hash=other, unit=dict(second['unit'], mutant_hash=other))
+        invalid = [changed]
+        for change in ({'check': 'race'}, {'baseline_run': 'run-old'}, {'baseline_input_hash': input_hash('other')},
+                       {'evidence': first['a']['evidence']}, {'evidence': second['evidence']},
+                       {'duration_ns': 1_000_000_001}, {'log_hash': 'bad'}):
+            invalid.append(dict(second, unit={**second['unit'], **change}))
+        invalid += [{k: v for k, v in second.items() if k != field}
+                    for field in ('log_hash', 'duration_ns', 'mutant_hash')]
+        invalid.append(None)
+        for row in invalid:
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                self.repeated(first, {'a': row})
+
+        catalog = {'a': self.spec, 'plain': mutant('properties', 'refund', 'prop')}
+        good = dict(runs(**first), rounds=['unit_first', 'generated_first'], repeats=[{'a': second}])
+        summarize(catalog, good, self.base)
+        for change in ({'rounds': ['unit_first']}, {'rounds': ['unit_first', 'random']}, {'rounds': 2},
+                       {'repeats': {}}, {'repeats': [None]}, {'repeats': [{'a': second}, {}]},
+                       {'repeats': [{'plain': record(check='prop')}]}, {'repeats': [{'unknown': second}]}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                summarize(catalog, {**good, **change}, self.base)
+        with self.assertRaisesRegex(ValueError, 'rounds'):
+            summarize(catalog, {key: value for key, value in good.items() if key != 'rounds'}, self.base)
+
+    def test_every_round_needs_its_own_unchanged_log(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            def log(row):
+                path = Path(row['evidence'])
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(row['evidence'].encode())
+                row['log_hash'] = hashlib.sha256(path.read_bytes()).hexdigest()
+
+            rounds = [{'a': self.pair('a', number=number)} for number in (1, 2)]
+            for row in (row for records in rounds for row in (records['a'], records['a']['unit'])):
+                log(row)
+            value = dict(runs(**rounds[0]), rounds=['unit_first', 'generated_first'], repeats=rounds[1:])
+
+            def verify():
+                output = summarize({'a': self.spec}, value, self.base)
+                result = dict(self.base, protection={'mutations': []}, mutations=output, test_results=None)
+                verify_evidence_files(result, value, Path('summary.json'))
+
+            verify()
+            repeat = rounds[1]['a']['unit']
+            path = Path(repeat['evidence'])
+            path.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, '지문 불일치'):
+                verify()
+            # The same file under another spelling or name cannot stand for a second round.
+            original = rounds[0]['a']['unit']
+            path.unlink()
+            os.link(original['evidence'], path)
+            repeat['log_hash'] = original['log_hash']
+            with self.assertRaisesRegex(ValueError, '같은 파일'):
+                verify()
+            repeat['evidence'] = './' + original['evidence']
+            with self.assertRaisesRegex(ValueError, '같은 파일'):
+                verify()
+            with self.assertRaisesRegex(ValueError, '덮어쓸 수 없습니다'):
+                verify_evidence_files(dict(self.base, protection={'mutations': []}, test_results=None),
+                                      value, Path(rounds[1]['a']['evidence']))
 
     def test_equal_budget_includes_misses_and_counts_only_completed_commands_in_id_order(self):
         costs = self.compare(d=self.pair('d'), c=self.pair('c', generated='passed'),
@@ -115,6 +266,34 @@ class DetectionCostTest(unittest.TestCase):
             self.assertIsNone(costs['generated'])
         self.base['properties']['results']['unit']['status'] = 'failed'
         self.assertEqual(self.compare(bad=row)['incomplete'], ['bad'])
+
+    def test_shared_batch_run_id_does_not_let_records_trade_checks_or_inputs(self):
+        results = self.base['properties']['results']
+        for check in ('prop', 'unit'):
+            results[check]['run']['id'] = 'batch'
+        for same_inputs in (False, True):
+            if same_inputs:
+                results['unit']['run']['input_hash'] = results['prop']['run']['input_hash']
+            row = self.pair('a')
+            row['baseline_run'] = row['unit']['baseline_run'] = 'batch'
+            row['unit']['baseline_input_hash'] = results['unit']['run']['input_hash']
+            unit = summarize({'a': self.spec}, runs(a=row), self.base)['items']['a']['unit']
+            self.assertEqual((unit['verdict'], unit['check'], unit['baseline_run'], unit['baseline_input_hash']),
+                             ('detected', 'unit', 'batch', results['unit']['run']['input_hash']))
+
+            primary = {key: value for key, value in row.items() if key != 'unit'}
+            with self.subTest(same_inputs=same_inputs, swapped=True), self.assertRaisesRegex(ValueError, 'check'):
+                self.compare(a=dict(row['unit'], unit=primary))
+            for side, record_ in (('primary', primary), ('unit', row['unit'])):
+                omitted = [{k: v for k, v in record_.items() if k != field}
+                           for field in ('check', 'baseline_input_hash')]
+                wrong = [dict(record_, check='race'), dict(record_, baseline_input_hash=input_hash('other')),
+                         dict(record_, baseline_input_hash=record_['baseline_input_hash'].upper())]
+                for changed in (*omitted, *wrong):
+                    item = dict(changed, unit=row['unit']) if side == 'primary' else dict(row, unit=changed)
+                    with self.subTest(same_inputs=same_inputs, side=side, record=changed), \
+                            self.assertRaises(ValueError):
+                        self.compare(a=item)
 
     def test_unit_detection_cannot_satisfy_a_protected_generated_check(self):
         data = copy.deepcopy(DATA)
@@ -165,11 +344,14 @@ class MutationTest(unittest.TestCase):
                 item = normal(check, scope=scope)
                 item['run'].update(id=run_id, revision=catalog['revision'])
                 if check == 'orders/refund-unit':
-                    item['run']['id'] = 'orders-unit-42'
                     item['test_ids'] = ['Refund.test_repeated_order']
                 elif scope == 'properties':
-                    item['run']['workload'] = {'cases': 120, 'class_hits': {'duplicate-request': 10}}
-                    item['test_ids'] = ['Refund.test_once']
+                    item.update(collected=2, executed=2, test_ids=['Refund.test_once', 'Refund.test_retry'])
+                    item['run']['workload'] = {
+                        'cases': 100, 'class_hits': {'duplicate-request': 10},
+                        'test_cases': {'Refund.test_once': 90, 'Refund.test_retry': 10},
+                        'test_class_hits': {'Refund.test_once': {'duplicate-request': 0},
+                                            'Refund.test_retry': {'duplicate-request': 10}}}
                 else:
                     item['run']['workload']['state_hits'] = {'reply-lost': 1}
                     item['run']['workload']['checked_predicates'] = ['RefundOnce']
@@ -240,6 +422,22 @@ class MutationTest(unittest.TestCase):
                 with self.subTest(design=design, status=status):
                     self.assertEqual(self.judge(record(status), make_report(design))['verdict'], 'inconclusive')
 
+    def test_record_binding_is_checked_without_a_normal_result(self):
+        absent = make_report({})
+        item = self.judge(record(), absent)
+        self.assertEqual((item['verdict'], item['check'], item['baseline_input_hash']),
+                         ('inconclusive', 'model', input_hash('model')))
+        self.assertIsNone(self.judge(None, absent)['baseline_input_hash'])
+        for status in ('failed', 'not_run'):
+            good = record(status)
+            for row in (dict(good, check='race'), dict(good, baseline_input_hash='inputs'),
+                        {k: v for k, v in good.items() if k != 'check'},
+                        {k: v for k, v in good.items() if k != 'baseline_input_hash'}):
+                with self.subTest(row=row), self.assertRaises(ValueError):
+                    self.judge(row, absent)
+        with self.assertRaisesRegex(ValueError, 'baseline_input_hash'):
+            self.judge(dict(record('not_run'), baseline_input_hash=input_hash('other')))
+
     def test_reused_design_pass_is_a_baseline(self):
         base = make_report({'model': normal('model', origin='reused')})
         self.assertEqual(self.judge(record(), base)['verdict'], 'detected')
@@ -299,7 +497,7 @@ class MutationTest(unittest.TestCase):
             log = write('logs/m.log', b'Invariant NoDoubleRefund')
             outside = Path(elsewhere) / 'm.log'
             outside.write_bytes(log.read_bytes())
-            identity = {'id': 'run-model', 'input_hash': '1' * 64, 'log_hash': digest(model)}
+            identity = {'id': 'run-model', 'input_hash': input_hash('model'), 'log_hash': digest(model)}
             passed = normal('model')
             passed.update(evidence='logs/model.log')
             passed['run'].update(identity)

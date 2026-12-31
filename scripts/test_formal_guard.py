@@ -136,6 +136,21 @@ class GuardTest(unittest.TestCase):
         del after['check_policy']['retry']['required_states']
         self.assert_messages(regressions(before, after), ('native', 'repeat', '10 → 9'), ('retry', 'stored', '삭제'))
 
+    def test_per_test_floors_cannot_shrink_or_move_to_another_test(self):
+        before = summary()
+        before['check_policy']['native'] = {'kind': 'generated', 'test_ids': ['once', 'retry'],
+                                            'required_test_classes': {'once': {'repeat': 3}, 'retry': {'lost': 2}}}
+        after = deepcopy(before)
+        floors = after['check_policy']['native']['required_test_classes']
+        floors['once'] = {'repeat': 4, 'extra': 1}
+        self.assertEqual(regressions(before, after), [])
+        floors['once'] = {'repeat': 2, 'lost': 2}
+        del floors['retry']
+        self.assert_messages(regressions(before, after), ('native', 'once.repeat', '3 → 2'),
+                             ('native', 'retry.lost', '2 → 삭제'))
+        del after['check_policy']['native']['required_test_classes']
+        self.assert_messages(regressions(before, after), ('once.repeat', '삭제'), ('retry.lost', '삭제'))
+
     def test_minimums_protect_bounds_not_the_observed_depth(self):
         old = summary()
         old['minimums'] = {'native': {'cases': 100, 'sequence_limit': 8},

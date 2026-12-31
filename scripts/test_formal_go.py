@@ -40,12 +40,13 @@ class GoTest(DeploymentCase):
         # GOENV is unreachable for the runner; pass the cache and keep this machine's flags out.
         self.env.update(GOCACHE=cache.stdout.strip(), GOFLAGS='', GOTOOLCHAIN='local')
         self.copy(SCRIPTS / 'formal_native.py', 'scripts/formal_native.py')
-        names = ('go.mod', 'ledger.go', 'ledger_test.go')
+        names = ('go.mod', 'ledger.go', 'ledger_test.go', 'metering_test.go')
         for name in names:
             self.copy(NATIVE / 'go' / name, name)
         self.register(
             'properties', COMMAND, ['scripts/formal_native.py', 'scripts/formal_contract.py', *names],
-            {'kind': 'generated', 'test_ids': [TEST], 'required_classes': {'duplicate': 10}},
+            {'kind': 'generated', 'test_ids': [TEST],
+             'required_test_classes': {TEST: {'duplicate': 10, 'retry': 5}}},
             env=['GOCACHE', 'GOFLAGS', 'GOTOOLCHAIN'], tools=['go'], minimums={'cases': 50})
 
     def not_run(self, reason):
@@ -54,8 +55,9 @@ class GoTest(DeploymentCase):
         return item, log
 
     def test_property_verdicts(self):
+        self.command([tool('go'), 'test', '-count=1', './...'])
         item, _ = self.verify('passed')
-        self.assertEqual(self.judged(item, limit=8)['cases'], 100)
+        self.assertEqual(self.judged(item, TEST, limit=8)['cases'], 100)
 
         # The key is never remembered, so a repeated request is accepted again.
         undo = self.mutate('ledger.go', 'l.keys[key] = true', 'l.keys[key] = false')
@@ -99,7 +101,7 @@ class GoTest(DeploymentCase):
 
         # go test passes, but no sequence is long enough to repeat a key.
         undo = self.mutate('ledger_test.go', 'limit = 8', 'limit = 1')
-        self.not_run('class_hits.duplicate')
+        self.not_run(f'test_class_hits.{TEST}.duplicate')
         undo()
 
         undo = self.mutate('ledger_test.go', 'random := ', 't.Skip("later")\n\trandom := ')

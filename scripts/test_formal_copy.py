@@ -254,7 +254,9 @@ else:
             run = subprocess.run([sys.executable, '-B', test], cwd=tmp, capture_output=True, timeout=10)
             duration = perf_counter_ns() - start
         log.write_bytes(run.stderr)
-        row = {'baseline_run': normal[check]['run']['id'], 'mutant_hash': fingerprint, 'duration_ns': duration,
+        row = {'check': check, 'baseline_run': normal[check]['run']['id'],
+               'baseline_input_hash': normal[check]['run']['input_hash'],
+               'mutant_hash': fingerprint, 'duration_ns': duration,
                'evidence': str(log), 'log_hash': hashlib.sha256(run.stderr).hexdigest()}
         if run.returncode == 0 and run.stderr.rstrip().endswith(b'\nOK'):
             return dict(row, status='passed')
@@ -264,18 +266,25 @@ else:
         raise RuntimeError(run.stderr)
 
     original = Path('orders.py').read_text()
-    results = {'mutations': {}}
-    for key, replacement in [('add', '+ amount'), ('round', '- (amount // 3 * 3)')]:
-        source = original.replace('- amount', replacement)
-        unit = measure(key, source, 'refund', 'amount.py')
-        generated = measure(key, source, 'conservation', 'generated.py')
-        results['mutations'][key] = dict(generated, unit=unit)
+    # Alternate which side runs first so that neither one always pays for a cold start.
+    rounds, measured = ['unit_first', 'generated_first', 'unit_first'], []
+    for number, first in enumerate(rounds, 1):
+        records = {}
+        for key, replacement in [('add', '+ amount'), ('round', '- (amount // 3 * 3)')]:
+            source = original.replace('- amount', replacement)
+            sides = [('unit', 'refund', 'amount.py'), ('generated', 'conservation', 'generated.py')]
+            if first == 'generated_first':
+                sides.reverse()
+            rows = {side: measure(f'{key}-{number}', source, check, test) for side, check, test in sides}
+            records[key] = dict(rows['generated'], unit=rows['unit'])
+        measured.append(records)
+    results = {'mutations': measured[0], 'rounds': rounds, 'repeats': measured[1:]}
 output.write_text(json.dumps(dict(results, revision='r1')))
 ''')
         self.just('formal-coverage')
         summary = self.root / '.work/reports/formal-coverage/summary.json'
         summary.rename(self.root / '.work/before.json')
-        self.just('verify')
+        console = self.just('verify')
         result = json.loads(summary.read_bytes())
         self.assertEqual(result['scenarios']['orders.md:SCN-1']['test_status'], 'passed')
         self.assertEqual(result['mutations']['items']['add']['verdict'], 'detected')
@@ -285,12 +294,27 @@ output.write_text(json.dumps(dict(results, revision='r1')))
         self.assertEqual(result['mutations']['summary']['properties']['total'], 2)
         self.assertEqual(costs['unit']['detected'], 1)
         self.assertEqual(costs['generated']['detected'], 2)
+        self.assertEqual(costs['mixed'], [])
+        self.assertEqual([row['order'] for row in costs['rounds']], ['unit_first', 'generated_first', 'unit_first'])
+        for side in ('unit', 'generated'):
+            totals = sorted(row[side]['duration_ns'] for row in costs['rounds'])
+            self.assertEqual(costs[side]['duration_ns'], totals[1])
+        self.assertEqual(costs['budget_ns'], min(costs['unit']['duration_ns'], costs['generated']['duration_ns']))
+        self.assertIn('3회 중앙값', console)
+        self.assertIn('3회차(단위 먼저) 속성', console)
+        logs = {row['evidence'] for item in result['mutations']['items'].values()
+                for attempt in (item, *item['repeats']) for row in (attempt, attempt['unit'])}
+        self.assertEqual(len(logs), 12)
         print(json.dumps(costs), flush=True)
-        # An optional comparison must also have two real, distinct logs.
-        unit_log = self.root / result['mutations']['items']['round']['unit']['evidence']
-        unit_log.write_bytes(b'changed')
-        path = (unit_log.parent / 'mutations.json').relative_to(self.root).as_posix()
-        self.assertIn('지문 불일치', self.just('formal-coverage', '--current', '--mutations', path, expected=2))
+        # An optional comparison must also have real, distinct logs in every round.
+        first_round = result['mutations']['items']['round']['unit']
+        path = (self.root / first_round['evidence']).parent.relative_to(self.root).as_posix() + '/mutations.json'
+        for row in (first_round, result['mutations']['items']['add']['repeats'][1]):
+            log = self.root / row['evidence']
+            original = log.read_bytes()
+            log.write_bytes(b'changed')
+            self.assertIn('지문 불일치', self.just('formal-coverage', '--current', '--mutations', path, expected=2))
+            log.write_bytes(original)
         # Start from an accepted baseline that also requires the actual ordinary test.
         self.write('.work/before.json', result)
         omitted = self.write('.work/omit', '')
@@ -367,7 +391,8 @@ output.write_text(json.dumps(dict(results, revision='r1')))
         self.assertEqual(json.loads(summary.read_bytes())['mutations']['unmet'], ['repeat'])
         self.assertIn('필수 결함 검출 누락', self.just(*args[:-2], expected=1))
         mutation = self.write('.work/mutant.json', {'ci': ci, 'revision': 'r1', 'mutations': {'repeat': {
-            'baseline_run': 'run1', 'status': 'failed', 'failure': 'RefundOnce', 'evidence': '.work/mutant.log',
+            'check': 'refund', 'baseline_run': 'run1', 'baseline_input_hash': identity['input_hash'],
+            'status': 'failed', 'failure': 'RefundOnce', 'evidence': '.work/mutant.log',
             'log_hash': hashlib.sha256(b'RefundOnce').hexdigest()}}})
         self.write('.work/mutant.log', 'RefundOnce')
         with_mutant = (*args, '--mutations', '.work/mutant.json')

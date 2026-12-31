@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 sys.dont_write_bytecode = True
-from formal_contract import pass_problem, validate_counts, validate_workload
+from formal_contract import catalog, pass_problem, validate_counts, validate_workload
 
 
 ADAPTER = Path(__file__).resolve().parent / 'formal_python.py'
@@ -190,6 +190,64 @@ class Two(unittest.TestCase):
         self.assertEqual((result['status'], workload), ('not_run', None))
         for path in modules:
             self.assertIn(path, result['reason'])
+
+    def test_per_test_classes_stay_with_their_module_and_test(self):
+        body = PASSING.replace('cases=1', "cases=3, class_hits={'retry': %d}, test_class_hits={'Good.test_once': %s}")
+        first = self.module('test_a', body % (2, "{'retry': 2}"))
+        second = self.module('test_b', body % (0, '{}'))
+        result, workload, _ = self.run_adapter('--suite', first, second)
+        ids = [f'{name}::Good.test_once' for name in (first, second)]
+        self.assertEqual(result['status'], 'passed', result)
+        self.assertEqual(workload['test_class_hits'], {ids[0]: {'retry': 2}, ids[1]: {}})
+        policy = {'kind': 'generated', 'test_ids': ids, 'required_classes': {'retry': 2},
+                  'required_test_classes': {ids[0]: {'retry': 2}}}
+        self.assertEqual(pass_problem(result, workload, {'policy': policy}), '')
+        # The aggregate floor is met, but another test's hits cannot satisfy this one.
+        for required in ({ids[1]: {'retry': 1}}, {ids[0]: {'retry': 3}}):
+            problem = pass_problem(result, workload, {'policy': dict(policy, required_test_classes=required)})
+            self.assertIn('test_class_hits', problem)
+        self.assertIn('test_class_hits', pass_problem(
+            result, {key: value for key, value in workload.items() if key != 'test_class_hits'}, {'policy': policy}))
+
+        for name, broken in {
+            'foreign': body.replace("{'Good.test_once': %s}", "{'Other.test_once': %s}") % (1, "{'retry': 1}"),
+            'not_a_map': body.replace("{'Good.test_once': %s}", '%s') % (1, 'None'),
+            'total': body % (2, "{'retry': 1}"),
+            'absent': PASSING.replace('cases=1', "cases=3, class_hits={'retry': 1}"),
+        }.items():
+            other = self.module(f'test_{name}', broken)
+            with self.subTest(name=name):
+                result, workload, _ = self.run_adapter('--suite', first, other)
+                self.assertEqual((result['status'], workload), ('not_run', None), result)
+
+    def test_per_test_classes_are_validated_in_statistics_and_policy(self):
+        stats = {'cases': 3, 'test_cases': {'a': 2, 'b': 1}, 'class_hits': {'retry': 2, 'lost': 1},
+                 'test_class_hits': {'a': {'retry': 2, 'lost': 1}, 'b': {}}}
+        validate_workload(stats, 'check')  # Classes may overlap within one test.
+        for broken in ({'a': {'retry': 2, 'lost': 1}}, {'a': {'retry': 2}, 'b': {}, 'c': {'lost': 1}},
+                       {'a': {'retry': 2}, 'b': {'lost': 2}}, {'a': {'retry': True, 'lost': 1}, 'b': {'retry': 1}},
+                       {'a': {'retry': 3, 'lost': 1}, 'b': {'retry': -1}}, {'a': {'retry': 2}, 'b': {}},
+                       {'a': {'retry': 2, 'lost': 1}, 'b': []}):
+            with self.subTest(broken=broken), self.assertRaisesRegex(ValueError, 'test_class_hits'):
+                validate_workload(dict(stats, test_class_hits=broken), 'check')
+        for missing in ('test_cases', 'class_hits'):
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, 'test_class_hits'):
+                validate_workload({key: value for key, value in stats.items() if key != missing}, 'check')
+
+        rule = {'id': 'limit', 'description': 'limit', 'source': 'spec', 'scenarios': [], 'basis': 'contract',
+                'coverage': 'not_applicable', 'note': 'implementation only',
+                'properties': {'coverage': 'direct', 'checks': ['native']}}
+
+        def load(**policy):
+            catalog({'revision': 'v1', 'rules': [rule], 'check_policy': {'native': policy}})
+
+        load(kind='generated', test_ids=['a', 'b'], required_test_classes={'a': {'retry': 1}})
+        for required in ({}, [], {'c': {'retry': 1}}, {'a': {}}, {'a': {'retry': 0}}, {'a': {'retry': True}}):
+            with self.subTest(required=required), self.assertRaisesRegex(ValueError, 'required_test_classes'):
+                load(kind='generated', test_ids=['a', 'b'], required_test_classes=required)
+        for policy in ({'kind': 'test', 'test_ids': ['a']}, {'kind': 'generated'}):
+            with self.subTest(policy=policy), self.assertRaisesRegex(ValueError, 'required_test_classes'):
+                load(**policy, required_test_classes={'a': {'retry': 1}})
 
     def test_rejects_suites_it_cannot_judge_separately(self):
         first = self.module('test_a', PASSING)

@@ -2,9 +2,11 @@
 # requires-python = ">=3.11"
 # dependencies = ["jsonschema==4.25.1"]
 # ///
-"""Compare receipts the actual runner saved for full, unchanged, private and shared change runs."""
+"""Compare receipts the actual runner saved for full, unchanged, private and shared change runs,
+and the paired serial and prefetch fingerprint measurement."""
 
 from contextlib import chdir, redirect_stderr, redirect_stdout
+import hashlib
 from io import StringIO
 import json
 import os
@@ -240,6 +242,87 @@ class SeriesTest(unittest.TestCase):
         self.assertEqual(result['private']['flags'], ['예상하지 않은 재선택'])
         self.assertIsNone(result['private']['vs_full'])
         self.assertIsNotNone(result['shared']['vs_full'])
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class PairedTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.enterContext(chdir(tmp.name))
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        self.enterContext(patch.dict(os.environ, env, clear=True))
+        self.git('init', '-q')
+        # Enough files for prefetch to leave its serial path.
+        self.contents = {f'f{n:02}.txt': b'x' * n for n in range(40)}
+        for name, content in self.contents.items():
+            Path(name).write_bytes(content)
+
+    def git(self, *args):
+        subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', *args],
+                       check=True, capture_output=True)
+
+    def compare(self, *args, **kwargs):
+        with redirect_stderr(StringIO()):
+            return formal_bench.compare_hashing(Path.cwd(), *args, **kwargs)
+
+    def test_both_methods_fingerprint_the_same_bytes_in_alternating_order(self):
+        result = self.compare(3)
+        self.assertEqual([(row['pair'], row['method']) for row in result['runs']],
+                         [(1, 'serial'), (1, 'current'), (2, 'current'), (2, 'serial'),
+                          (3, 'serial'), (3, 'current')])
+        fingerprints = {name: sha256(content) for name, content in self.contents.items()}
+        identity = result['identity']
+        self.assertEqual(identity['fingerprints_sha256'], formal.digest(fingerprints))
+        size = sum(map(len, self.contents.values()))
+        for row in (result['warmup'], *result['runs']):
+            self.assertEqual((row['files'], row['hashed_files'], row['hashed_bytes']), (40, 40, size))
+        for method, medians in result['median'].items():
+            values = sorted(row['hash_ms'] for row in result['runs'] if row['method'] == method)
+            self.assertEqual(medians['hash_ms'], values[1])
+
+        sampled = self.compare(1, sample=4)['identity']
+        self.assertEqual((sampled['files'], sampled['hashed_files']), (40, 4))
+        # A sample limits hashing, not the compared path list.
+        self.assertEqual(sampled['paths_sha256'], identity['paths_sha256'])
+
+    def test_work_tree_or_revision_changes_between_runs_are_rejected(self):
+        self.git('add', '.')
+        self.git('commit', '-qm', 'base')
+        original = formal.Workspace
+        changes = {'내용': lambda: Path('f01.txt').write_bytes(b'changed'),
+                   '경로': lambda: Path('added.txt').write_bytes(b''),
+                   'HEAD': lambda: self.git('commit', '-qm', 'next', '--allow-empty')}
+        for message, change in changes.items():
+            built = []
+
+            def workspace():
+                # The last of the warmup and one pair starts after the change.
+                built.append(None)
+                if len(built) == 3:
+                    change()
+                return original()
+
+            with self.subTest(message), patch.object(formal, 'Workspace', workspace), \
+                    self.assertRaisesRegex(ValueError, message):
+                self.compare(1)
+
+    def test_cli_keeps_paired_measurement_apart_from_other_analyses(self):
+        def cli(*args):
+            return subprocess.run([sys.executable, SOURCE / 'formal_bench.py', *args],
+                                  capture_output=True, encoding='utf-8')
+
+        done = cli('.', '--pairs', '1')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(set(json.loads(done.stdout)['median']), {'serial', 'current'})
+        for args in (('.', '--pairs', '0'), ('.', '--pairs', '1', '--top', '1'),
+                     ('.', '--pairs', '1', '--change', 'f01.txt'), ('.', '--pairs', '1', '--report', 'r.json'),
+                     ('--pairs', '1', '--series', 'a', 'b', 'c', 'd')):
+            with self.subTest(args):
+                self.assertEqual(cli(*args).returncode, 2)
 
 
 if __name__ == '__main__':
