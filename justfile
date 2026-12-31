@@ -30,7 +30,7 @@ properties-extended *args:
 
 # 채택 시나리오·검증 규칙·경계조건 집계. 검증기를 실행하지 않는다.
 formal-coverage *args:
-    @{{formal_python}} scripts/formal_coverage.py {{ if args =~ '^(--(current|strict|check|require-reviewed|(guard|results|mutations|scenario-baseline|scenario-results) [[:alnum:]_./-]+)( |$))*$' { args } else { error("집계 옵션과 보고서 경로를 확인하세요.") } }}
+    @{{formal_python}} scripts/formal_coverage.py {{ if args =~ '^(--(current|strict|check|require-reviewed|(guard|results|expected-runs|mutations|scenario-baseline|scenario-results) [[:alnum:]_./-]+)( |$))*$' { args } else { error("집계 옵션과 보고서 경로를 확인하세요.") } }}
 
 # 템플릿 자체 검사. 제품 저장소에서는 기존 verify에 필요한 검사만 병합한다.
 verify: docs-check properties

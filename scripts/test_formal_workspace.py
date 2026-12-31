@@ -5,7 +5,6 @@
 
 from contextlib import chdir
 import hashlib
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -137,7 +136,7 @@ class WorkspaceTest(unittest.TestCase):
             with patch.dict(os.environ, GIT_CEILING_DIRECTORIES=str(self.root.parent.parent)):
                 Workspace()
 
-    def test_internal_symlinks_hash_link_text_and_dangling_are_skipped(self):
+    def test_internal_symlinks_require_target_content_and_skip_dangling_links(self):
         self.put('dir/target', b'content')
         self.link('file-link', os.path.join('dir', 'target'))
         self.link('dir-link', 'dir', directory=True)
@@ -145,8 +144,18 @@ class WorkspaceTest(unittest.TestCase):
         ws = Workspace()
         self.assertEqual(set(ws.names), {'dir/target', 'file-link', 'dir-link'})
         for name in ('file-link', 'dir-link'):
-            self.assertEqual(ws[name], sha(json.dumps(os.readlink(name)).encode()))
-        self.assertEqual((ws.hashed, ws.bytes_hashed), (2, 0))
+            with self.assertRaisesRegex(ValueError, '링크 대상'):
+                ws.require_link_targets({name})
+            selected = {name, 'dir/target'}
+            ws.require_link_targets(selected)
+            before = {key: ws[key] for key in selected}
+            self.put('dir/target', b'changed')
+            after = Workspace()
+            self.assertNotEqual(before, {key: after[key] for key in selected})
+            self.put('dir/target', b'content')
+        self.put('dir/other')
+        with self.assertRaisesRegex(ValueError, '링크 대상'):
+            Workspace().require_link_targets({'dir-link', 'dir/target'})
 
     def test_tracked_file_under_replaced_parent_cannot_leave_workspace(self):
         self.put('.gitignore', b'/folder\n')

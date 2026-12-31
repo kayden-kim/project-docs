@@ -31,11 +31,16 @@ def properties():
     suite = unittest.TestLoader().loadTestsFromModule(module)
     collected = suite.countTestCases()
     result = unittest.TextTestRunner().run(suite)
-    skipped = len(result.skipped) + len(result.expectedFailures)
-    # Class-level skips and skipped subtests need not correspond one-to-one to test methods.
-    skipped = min(collected, skipped)
-    counts = dict(collected=collected, executed=max(0, result.testsRun - skipped), skipped=skipped)
-    if result.failures and counts['executed']:
+    # A skipped subtest must not cancel an assertion failure in the same method.
+    failed = {id(getattr(test, 'test_case', test)) for test, _ in result.failures}
+    skipped = {id(getattr(test, 'test_case', test)) for test, _ in result.skipped}
+    skipped.update(id(test) for test, _ in result.expectedFailures)
+    omitted = len(skipped - failed)
+    executed = max(len(failed), result.testsRun - omitted)
+    counts = dict(collected=collected, executed=executed, skipped=min(omitted, collected - executed))
+    if failed:
+        if skipped:
+            return dict(status='failed', reason='위반과 함께 건너뛴 시험 또는 하위 사례가 있습니다', **counts)
         return dict(status='failed', **counts)
     if result.errors or result.unexpectedSuccesses:
         return dict(status='not_run', reason='테스트 준비·실행 오류 또는 예상하지 않은 성공', **counts)

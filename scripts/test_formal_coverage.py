@@ -4,6 +4,7 @@
 # ///
 """Check rule accounting and the reporting/CI distinction."""
 
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -187,6 +188,22 @@ class CoverageTest(unittest.TestCase):
             with self.subTest(item=item), self.assertRaises(ValueError):
                 report(data, results(retry=item, race=PASSED), adopted=ADOPTED)
 
+    def test_invalid_minimums_and_empty_or_short_workloads_are_not_passes(self):
+        for limits in ({'retry': {}}, {'unmapped': {'cases': 1}}, {'retry': {'depth': 5}},
+                       {'retry': {'cases': 0}}, {'retry': {'cases': True}}, {'retry': []}, None):
+            with self.subTest(limits=limits), self.assertRaises(ValueError):
+                report(dict(inventory(RULE), minimums=limits), adopted=ADOPTED)
+        data = dict(inventory(RULE), minimums={'retry': {'concurrency': 2, 'depth_limit': 12}})
+        for workload in ({'states': 0}, {'cases': 0}, {'depth_limit': 12}, {'concurrency': 2, 'depth_limit': 11}):
+            target = inventory(RULE) if 0 in workload.values() else data
+            item = dict(PASSED, run=dict(PASSED['run'], workload=workload))
+            with self.subTest(workload=workload), self.assertRaises(ValueError):
+                report(target, results(retry=item), adopted=ADOPTED)
+        with self.assertRaisesRegex(ValueError, '필수 통계 누락'):
+            report(data, results(retry=PASSED), adopted=ADOPTED)
+        output = report(data, results(retry=FAILED), adopted=ADOPTED)
+        self.assertEqual(output['rules']['refund']['status'], 'failed')
+
     def test_same_id_change_and_removal_keep_previous_review_targets(self):
         previous = report(inventory(dict(RULE, boundaries=[EDGE],
                                          properties={'coverage': 'direct', 'checks': ['old-native']})),
@@ -285,11 +302,31 @@ class CoverageTest(unittest.TestCase):
             legacy = {'status': 'passed', 'evidence': 'ci/old'}
             run.write_text(json.dumps(results(retry=legacy, race=legacy)), encoding='utf-8')
             cli(2, '--strict', '--results', run)
-            run.write_text(json.dumps(results(retry=PASSED, race=FAILED)), encoding='utf-8')
-            cli(0, '--results', run)
-            cli(1, '--strict', '--results', run)
-            run.write_text(json.dumps(results(retry=PASSED, race=PASSED)), encoding='utf-8')
-            cli(0, '--strict', '--results', run)
+            expected = output.with_name('expected.json')
+            args = ('--results', run, '--expected-runs', expected)
+            log = output.with_name('run.log')
+            log.write_bytes(b'checked')
+            identity = dict(id='ci-1', input_hash=hashlib.sha256(b'inputs').hexdigest(),
+                            log_hash=hashlib.sha256(log.read_bytes()).hexdigest())
+            checks = {'retry': identity, 'race': identity}
+            expected.write_text(json.dumps(dict(revision='v2', checks=checks)), encoding='utf-8')
+            passed = dict(PASSED, evidence=log.relative_to(root).as_posix(), run=dict(PASSED['run'], **identity))
+            run.write_text(json.dumps(results(retry=passed, race=dict(passed, status='failed'))), encoding='utf-8')
+            cli(0, *args)
+            cli(1, '--strict', *args)
+            run.write_text(json.dumps(results(retry=passed, race=passed)), encoding='utf-8')
+            cli(0, '--strict', *args)
+            for change in ({'id': 'previous'}, {'input_hash': '1' * 64}, {'log_hash': '2' * 64}):
+                other = dict(checks, retry=dict(identity, **change))
+                expected.write_text(json.dumps(dict(revision='v2', checks=other)), encoding='utf-8')
+                cli(2, '--strict', *args)
+            expected.write_text(json.dumps(dict(revision='v2', checks={'race': identity})), encoding='utf-8')
+            cli(2, *args)
+            expected.write_text(json.dumps(dict(revision='v2', checks=checks)), encoding='utf-8')
+            log.write_bytes(b'different')
+            cli(2, *args)
+            log.unlink()
+            cli(2, *args)
             cli(0)
             self.assertEqual(json.loads(output.read_text(encoding='utf-8'))['rules']['refund']['status'], 'not_run')
             run.write_text('{"revision":"v2","results":{},"results":{}}', encoding='utf-8')

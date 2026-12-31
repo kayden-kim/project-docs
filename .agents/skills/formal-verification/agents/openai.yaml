@@ -1,4 +1,4 @@
 interface:
   display_name: "Formal Verification"
-  short_description: "설계 모델과 실제 구현의 속성 테스트를 만들고 변경 영향·반례·검증 범위를 대조"
-  default_prompt: "$formal-verification 이 변경이 기존 모델과 구현 속성 테스트에 미치는 영향을 검토하고, 누락된 규칙과 근거를 알려 줘."
+  short_description: "형식 모델과 증명을 작성하고 코드 변경에 따른 가정·전이·반례를 대조"
+  default_prompt: "$formal-verification 이 변경이 기존 모델과 증명에 미치는 영향을 검토하고, 누락된 규칙과 근거를 알려 줘."

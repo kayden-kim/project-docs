@@ -117,7 +117,7 @@ $simplify {{기능}}을 바꿀 때 같은 판단을 여러 곳에서 고치는 �
 
 ## 형식 검증 적용
 
-[formal-verification](.agents/skills/formal-verification/SKILL.md) 하나로 검증을 만들고, 변경된 코드에 맞게 갱신하고, 검증 범위와 실행 비용을 평가한다. 스킬을 설치하지 않아도 루트 지침과 `docs/`의 [도입과 유지 절차](docs/how-to/AGENTS.md#형식-검증-도입과-유지)를 적용할 수 있다. 특정 언어·검증기를 전제하지 않는다.
+모델 검사와 증명은 [formal-verification](.agents/skills/formal-verification/SKILL.md), 실제 구현의 속성 검사는 [property-testing](.agents/skills/property-testing/SKILL.md)을 쓴다. 각 스킬이 해당 검증의 생성·실행·갱신·평가를 맡는다. 독립적으로 사용할 수 있으며 스킬 없이도 같은 [도입과 유지 절차](docs/how-to/AGENTS.md#형식-검증-도입과-유지)를 적용한다.
 
 공통 스킬은 [사용자 디렉터리에 설치](#스킬-설치)한다. 프로젝트의 `verify-*`·모델·증명·구현 시험은 해당 저장소에 보존한다. TLA+ 결과를 읽는 `statechart`는 별도 도구 스킬이다. 템플릿을 갱신해도 기존 검증 범위와 필수 검사를 유지한다.
 
@@ -126,17 +126,17 @@ $simplify {{기능}}을 바꿀 때 같은 판단을 여러 곳에서 고치는 �
 [서브시스템별 스킬](docs/how-to/AGENTS.md#서브시스템별-검증-스킬)은 모델의 가정과 구현 시험 위치를 연결한다. 구현 테스트 본문은 복제하지 않는다. 기존 검사에서 모델이 제품 코드를 직접 읽는다면 그 의존성을 유지한다. 전환 전후에 필수 검사 ID와 실패 전파를 대조하고 새 검증으로 대체되지 않은 기존 검사를 제거하지 않는다.
 
 ```text
-$formal-verification 주문 취소의 설계 검증과 구현 속성 테스트 커버리지를 평가해 줘.
+$formal-verification $property-testing 주문 취소의 설계 검증과 구현 속성 테스트 커버리지를 평가해 줘.
 응답 유실과 동시 요청을 구분하고 이번에는 기존 자료로만 판단해 줘.
 ```
 
 ```text
-$formal-verification 보고서에서 부분 대응인 응답 유실 경로에 구현 속성 테스트를 추가해 줘.
+$property-testing 보고서에서 부분 대응인 응답 유실 경로에 구현 속성 테스트를 추가해 줘.
 취소를 재시도해도 환불이 중복되지 않는지 확인하고, 반례가 나오면 제품 수정 없이 재현 순서를 알려 줘.
 ```
 
 ```text
-$formal-verification 환불 처리의 잠금 범위가 바뀌었어. 기존 모델과 구현 시험을 대조하고
+$formal-verification $property-testing 환불 처리의 잠금 범위가 바뀌었어. 기존 모델과 구현 시험을 대조하고
 필요한 검증만 갱신해 줘. 기존 모델의 오류와 실제 제품 결함을 구분해 줘.
 ```
 
@@ -155,7 +155,7 @@ $formal-verification 환불 처리의 잠금 범위가 바뀌었어. 기존 모�
 
 확장 실행에는 기본 명세와 확장 명세가 모두 필요하다. `extended.json`은 기본 `inputs`·`tools`·`env`에 필요한 항목을 추가하고, `commands`는 확장 명세의 명령만 실행한다. 확장 명세가 없으면 기본 검사로 대신하지 않고 실패한다.
 
-`tests/properties/` 안의 시험 파일도 `inputs`에 명시한다. 명세만 자동으로 포함한다. 확장 전용 파일은 확장 명세에만 등록한다. 기본 입력으로 폴더 전체를 등록하지 않으면 확장 전용 파일을 바꿔도 기본 결과를 `--current`에 연결할 수 있다.
+`tests/properties/`에서는 명세만 자동으로 포함한다. 나머지 파일은 기본 또는 확장 명세의 `inputs`에 등록한다. 미등록 파일이 있으면 `--changed --plan`도 경로를 표시하고 오류로 끝난다. 확장 전용 파일은 `extended.json`에만 등록한다. 기본 입력으로 폴더 전체를 등록하지 않으면 확장 전용 파일을 바꿔도 기본 결과를 유지할 수 있다. 입력 등록은 시험 수집과 다르므로 실제 실행 목록도 대조한다.
 
 템플릿 자체에서 `just verify`는 문서 검사, 기본 속성 테스트와 명세 생성·지문 계산·선택·병렬 실행·집계·보호 범위·결함 주입 판정·어댑터 회귀 시험을 실행한다. 집계 함수는 설계 결과 1~2개(확장 1~5개)와 구현 결과 한 개의 조합을 `itertools.product`로 검사한다. Rust·Node 실행은 해당 도구가, 심볼릭 링크 시험은 생성 권한이 필요하다. 제품의 전체 검증이나 설계 검증을 대신하지 않는다.
 
@@ -204,7 +204,7 @@ just formal-manifest tests/properties/manifest.json --check --observe --add cove
 
 - `inputs`에는 근거 스펙·계약과 검증기가 읽는 제품 코드, 간접 의존성, 공통 검사 도구, 설정, 검증 자료, 버전 고정 파일을 루트 기준 경로로 적는다. 디렉터리는 하위 파일을 포함한다. 일부만 읽으면 파일별로 적는다. 스킬 폴더는 `SKILL.md`와 `coverage.json`을 제외하고 자동으로 포함한다. 다른 스킬의 파일을 읽으면 그 경로도 입력이다. `docs/templates/formal-manifest.v1.schema.json`은 공통 입력으로 자동 등록된다.
 - `env`는 추가로 전달할 환경 변수 이름, `tools`는 명령이 내부에서 사용하는 실행 파일 이름의 배열이다. 둘 다 생략할 수 있다. 실행기는 기본 경로·홈·임시 폴더·언어 등과 지정한 환경을 해시로 비교한다. 명령의 실행 파일과 추가 도구는 실제 경로와 내용을 비교한다. 명령이 내부에서 쓰는 프로그램이 `tools`에서 빠져도 실행기는 알리지 못하므로 검사 코드와 대조한다. 외부 패키지·런타임은 버전을 고정하고 설치 상태도 대조한다. 비밀 값은 명령이나 출력에 넣지 않는다.
-- 입력은 Git 추적 파일의 현재 내용과 무시하지 않은 새 파일에서 수집한다. `.work/`는 결과 전용이다. 어느 스킬에도 속하지 않은 경로가 바뀌면 그 경로를 이유로 표시하고 전체를 실행한다. 내용이 그대로인 파일을 `inputs`에 등록하면 등록한 스킬만 실행한다. 루트 `README.md`·`formal-coverage.json`과 위의 스킬 안내·대조 기록은 직접 입력으로 지정하지 않는 한 제외한다. 명세나 필수 입력이 빠지면 실행 가능한 스킬을 모두 검사하고 오류로 종료한다.
+- 입력은 Git 추적 파일의 현재 내용과 무시하지 않은 새 파일에서 수집한다. 심볼릭 링크를 입력으로 쓰면 저장소 안의 실제 대상 파일·디렉터리도 같은 명세의 입력에 포함한다. `.work/`는 결과 전용이다. 구현 시험 폴더 밖의 미분류 경로가 바뀌면 그 경로를 이유로 표시하고 전체를 실행한다. 내용이 그대로인 파일을 `inputs`에 등록하면 등록한 스킬만 실행한다. 루트 `README.md`·`formal-coverage.json`과 위의 스킬 안내·대조 기록은 직접 입력으로 지정하지 않는 한 파일 비교에서 제외한다. 규칙 목록의 버전과 검사별 최소 조건은 별도로 확인한다.
 
 **2. 실행 중 실제로 읽은 입력을 확인한다.** 각 명령은 [표준 결과와 종료 코드](docs/how-to/AGENTS.md#검사별-실행-근거)를 함께 반환한다. 출력은 `.work/reports/formal/<스킬>/`에 저장한다. 관련 결과와 근거를 지우면 다음에 다시 실행한다.
 
@@ -252,6 +252,7 @@ just properties --changed --jobs 3 --serial orders/refund-once
 - [대응 기준](docs/AGENTS.md#형식-검증-커버리지)에 따라 `direct`(직접), `partial`(부분), `none`(없음), `unclassified`(미분류)를 쓴다. 직접 이외에는 `note`로 이유를 적는다. 직접·부분에만 `checks`에 하나 이상의 검사 ID를 넣는다. 설정이 다르면 같은 속성도 다른 ID를 쓴다. 여러 검사에 연결된 규칙도 분모에서 한 번만 센다.
 
 - `coverage`·`checks`는 설계 쪽이다. 같은 행의 `properties`에는 구현 대응을 적는다. 생략하면 구현은 `unclassified`다. `not_applicable`은 `note`로 근거를 적고 해당 방식의 분모에서만 제외한다. `none`은 적용해야 하지만 검사가 없는 경우다. 보고서도 루트에 설계, `properties` 아래에 구현의 `summary`, `rules`, `boundaries`, `results`, `missing_results`와 선택적 `comparison`을 둔다.
+- 생성 사례가 필수라면 목록 최상위에 `"minimums":{"orders/refund-once":{"cases":1}}`처럼 검사 ID별 하한을 둔다. 시험은 **실제로 판정한 수**를 `FORMAL_WORKLOAD`에 기록한다. 보고한 사례·상태 수가 0이거나 [필수 통계](docs/how-to/AGENTS.md#검사별-실행-근거)가 누락·미달이면 통과할 수 없다. 메서드 수로 대신하지 않는다. 적용 범위와 기대값의 타당성은 별도로 검토한다.
 
 **2. 정상 검사 결과를 연결한다.** 기본 실행기를 쓰면 `just formal-coverage --current`로 현재 입력과 기록된 지문·로그를 대조해 검사 ID로 연결한다. 검증기를 실행하지 않는다. 현재 입력에 해당하는 반례는 실패이며, 입력 변경이나 근거 손상으로 연결할 수 없는 검사는 미실행이다. `just formal-coverage --current --check`는 같은 조건으로 만든 보고서가 이미 있는지 쓰기 없이 대조한다. 누락·불일치는 종료 코드 `1`이다.
 
@@ -265,14 +266,16 @@ just properties --changed --jobs 3 --serial orders/refund-once
 just formal-coverage --results .work/reports/formal/formal.json --results .work/reports/formal/properties.json --strict
 ```
 
-다른 실행기도 같은 `revision`과 `results`(설계), `properties`(기본 구현) 객체에 검사 ID별 [실행 근거](docs/how-to/AGENTS.md#검사별-실행-근거)를 넣는다. 지정한 파일 사이의 중복 검사 ID, 버전 불일치, 확장 결과의 기본 검사 대체는 오류다. 직접 지정한 결과의 실제 입력과 증거 원본은 프로젝트가 대조한다. 의도한 결함 변형은 포함하지 않는다.
+`--results`는 기본 실행기의 마지막 요청·검사별 원본·현재 입력·로그를 대조한다. 실행 때와 같은 환경에서 집계한다. 오래된 사본, 중복 검사 ID, 버전 불일치와 확장 결과의 기본 검사 대체는 오류다. 의도한 결함 변형은 포함하지 않는다.
+
+다른 실행기나 별도 CI에서 가져온 결과는 같은 `revision`과 `results`(설계), `properties`(기본 구현) 형식을 쓰고, `--expected-runs`에 **해당 작업의 신뢰할 수 있는 별도 기록**을 지정한다. [기대 실행 정보와 원본 로그](docs/how-to/AGENTS.md#검사별-실행-근거) 없이 과거 JSON만으로 통과를 판정하지 않는다.
 
 **3. 결과를 읽는다.** 연결한 검사 중 하나라도 `failed`면 실패, 그 외에는 모두 `passed`여야 통과다. `not_run`은 `reason`에 미실행 사유를 쓴다. 결과를 지정하지 않거나 개별 결과가 빠지면 해당 검사는 미실행이며 빠진 ID를 `missing_results`에 표시한다. 연결이 없는 행은 `unmapped`, 분모가 0인 비율은 `null`이다.
 
 - [시나리오별 검증 대조](docs/how-to/AGENTS.md#시나리오별-검증-대조): `just formal-coverage --current --scenario-results .work/reports/tests.json`. `scenarios`에서 태그별 일반 테스트와 설계·구현 결과를 비교한다. `scenario_summary`는 전체 채택 시나리오를 기준으로 검토율을 보여 준다. `--require-reviewed`는 규칙 연결도 제외 사유도 없는 시나리오가 있으면 보고서를 만들고 `1`을 반환한다. 없는 시나리오나 미채택 행을 참조하면 입력 오류다.
 - 시나리오 변경 영향: 변경 전 `uv run --script scripts/formal_coverage.py --output .work/reports/before.json`, 변경 후 `just formal-coverage --scenario-baseline .work/reports/before.json`. ID가 같아도 수용 테스트 행의 조건이나 기대 결과가 달라지면 `scenario_changes`에 전후의 관련 규칙과 검사 ID가 나온다. 이전 보고서와 출력 경로는 다르게 지정한다.
 - 이전 규칙 목록과 비교: `uv run --script scripts/formal_coverage.py --baseline previous.json`. `comparison`에서 규칙과 경계조건별 추가·삭제 ID, 공통 ID의 변경 전후 필드를 확인한다. 검사 범위가 줄었는지는 변경 내용과 실제 설정을 대조한다.
-- CI에서 실행 확인: `uv run --script scripts/formal_coverage.py --results .work/reports/formal-coverage/results.json --strict`. 기본은 보고서 생성 성공 시 `0`이다. `--strict`는 연결된 설계·구현 검사가 합쳐서 0건이거나 실패·미실행이 있으면 보고서 생성 후 `1`을 반환한다. `--scenario-results`를 함께 지정하면 일반 테스트도 0건·실패·미실행이면 `1`이다. 미연결 규칙이나 낮은 대응률 자체는 실패 조건이 아니다.
+- 외부 CI 결과 확인: `just formal-coverage --results .work/reports/results.json --expected-runs .work/reports/expected.json --strict`. 기본은 보고서 생성 성공 시 `0`이다. `--strict`는 연결된 설계·구현 검사가 합쳐서 0건이거나 실패·미실행이 있으면 보고서 생성 후 `1`을 반환한다. `--scenario-results`를 함께 지정하면 일반 테스트도 0건·실패·미실행이면 `1`이다. 미연결 규칙이나 낮은 대응률 자체는 실패 조건이 아니다.
 - 다른 목록은 위치 인수로, 다른 보고서 경로는 `--output`으로 지정한다. `--strict`에는 `--results` 또는 `--current` 중 하나가 필요하다. `--current`는 작업 트리의 기본 목록에만 쓴다. 지정한 입력 누락, 중복 ID, 알 수 없는 검사 결과, 버전 불일치, 입력 오류는 `2`다. 이때 이전 보고서를 이번 결과로 사용하지 않는다.
 
 **4. 보호 범위를 비교한다.** 선택한 규칙과 필수 시나리오가 있는 프로젝트는 기준 버전에서 `protection`과 일반 테스트 결과가 포함된 집계 보고서를 보존한다. 변경 후 아래 명령으로 [검증 범위 축소](docs/how-to/AGENTS.md#검증-범위-축소-검사)를 검사한다. `--guard`의 입력은 이전 **보고서**이며 `--baseline`의 이전 **규칙 목록**과 다르다.
@@ -413,7 +416,8 @@ PR·MR은 선택 사항이다. 대상 저장소 루트 `AGENTS.md`의 [프로젝
 | [explain](.agents/skills/explain/SKILL.md) | 독자의 질문에 맞춰 코드의 동작과 설계 이유를 근거와 함께 설명 |
 | [anti-ai-slop](.agents/skills/anti-ai-slop/SKILL.md) | 정보 구조·조작·표현의 품질 판단과 문구 개선. 여러 화면이나 공유 문구는 [사용처와 원본](.agents/skills/anti-ai-slop/references/review-ux-copy.md) 추적 |
 | [simplify](.agents/skills/simplify/SKILL.md) | 기존 코드·설계·문서의 복잡성 진단, 대안 설계 또는 동작을 유지하는 단순화 실행 |
-| [formal-verification](.agents/skills/formal-verification/SKILL.md) | 설계 모델·구현 속성 테스트의 생성과 유지보수, 반례 재현, 검증 커버리지와 실행 비용 평가 |
+| [formal-verification](.agents/skills/formal-verification/SKILL.md) | 모델·증명 작성과 유지보수, 반례와 실제 전이 대조, 설계 검증 범위·비용 평가 |
+| [property-testing](.agents/skills/property-testing/SKILL.md) | 구현 속성 검사 작성과 유지보수, 입력 생성·반례 축소와 재현, 검출 능력·비용 평가 |
 | [review-spec](.agents/skills/review-spec/SKILL.md) | 기능·문서, 현재 작업 트리 또는 PR·MR의 스펙에서 빠진 동작·충돌·구현 제약과 진행 가능한 범위를 읽기 전용으로 검토 |
 
 예를 들어 같은 버튼에서 ‘저장하기’를 ‘저장’으로 다듬기만 하면 `anti-ai-slop`과 [문구 변경 검사](docs/templates/frontend.template.md#문구-변경-검사)를 적용한다. 텍스트 대신 아이콘만 보이게 바꾸면 화면 작업이므로 `frontend-workflow`에서 해당 화면의 변형과 채택 범위를 확인한다.
@@ -425,6 +429,7 @@ PR·MR은 선택 사항이다. 대상 저장소 루트 `AGENTS.md`의 [프로젝
 - `$explain 예약 확인 메일이 발송되지 않았어. 예약을 다시 시도해도 되는지 코드에서 근거를 찾아 설명해 줘.`
 - `$simplify 채택된 설계 안에서 예약 처리의 중복을 없애고 실패 후 상태까지 비교해 줘.`
 - `$formal-verification 동시에 마지막 좌석을 예약해도 한 명만 확정되는지 모델로 검증해 줘.`
+- `$property-testing 좌석 예약 API에 취소와 재예약을 섞은 입력을 생성해 남은 좌석 수를 검사해 줘.`
 - `$review-spec 주문 취소 기능의 스펙을 구현 관점에서 검토해 줘.`
 - `$review-spec 현재 작업 트리에서 바꾼 기획 문서를 검토해 줘.`
 - `$review-spec PR #123에서 기획 결정이 더 필요한 부분과 바로 구현할 수 있는 범위를 알려 줘.`
@@ -457,10 +462,10 @@ Windows에서 `~`는 `%USERPROFILE%`이다.
 
 기존 설치를 갱신할 때는 [스킬 목록](#스킬과-에이전트-사용)에서 빠진 스킬을 추가하고 참고 문서까지 함께 갱신한다. 사용자 변경은 먼저 보존·병합한다.
 
-- 검증 생성용 `create-formal-verification-skill`과 유지보수용 `maintain-formal-verification-skill`을 쓰던 프로젝트에서는 두 호출을 `$formal-verification`으로 바꾸고 [요청에 작업 범위](#형식-검증-적용)를 명시한다. 새 세션에서 평가만 요청했을 때 파일을 바꾸지 않고, 속성 테스트만 요청했을 때 모델 스킬을 만들지 않는지 확인한다.
+- `create-formal-verification-skill`과 `maintain-formal-verification-skill`의 모델 작업은 `$formal-verification`으로 바꾼다. 기존 통합본을 쓰면 `formal-verification`을 갱신하고 `property-testing`을 별도로 설치한다. 이전 `references/property-testing.md` 대신 새 스킬의 [작성 절차](.agents/skills/property-testing/references/properties.md)를 쓴다. [요청 예시](#형식-검증-적용)처럼 실제 구현 시험만 필요한 호출은 `$property-testing`으로 바꾼다. 새 세션에서 두 이름을 확인하고, 속성 검사만 요청했을 때 모델 스킬을 만들지 않는지 확인한다.
 - 이전 `review-ux-copy` 호출은 `$anti-ai-slop 앱 전체의 문구를 점검해 줘`로 바꾼다. 소스 수정이 목적이면 `검토 후 반영해 줘`처럼 명시한다.
 
-통합본의 동작과 다른 프로젝트의 참조를 확인한 뒤 더 이상 쓰지 않는 이전 사본과 전용 링크만 정리한다. 공유 디렉터리나 프로젝트 전용 스킬은 삭제하지 않는다.
+새 스킬의 동작과 다른 프로젝트의 참조를 확인한 뒤 더 이상 쓰지 않는 이전 사본과 전용 링크만 정리한다. 공유 디렉터리나 프로젝트 전용 스킬은 삭제하지 않는다.
 
 | 조건 | Windows 명령 프롬프트 | macOS·Linux |
 | --- | --- | --- |

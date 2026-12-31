@@ -7,6 +7,7 @@
 import argparse
 import json
 import math
+import re
 import subprocess
 import sys
 from collections import Counter
@@ -16,6 +17,7 @@ from pathlib import Path
 
 LEVELS = ('direct', 'partial', 'none', 'unclassified')
 STATUSES = ('passed', 'failed', 'not_run')
+MINIMUM_FIELDS = {'cases', 'depth_limit', 'sequence_limit', 'concurrency'}
 DEFAULT_OUTPUT = Path('.work/reports/formal-coverage/summary.json')
 
 
@@ -83,7 +85,7 @@ def unique_ids(values, where):
 
 
 def inventory(data, implementation=False):
-    fields(data, {'revision', 'rules'}, {'scenario_exclusions', 'protection', 'mutations'}, '목록')
+    fields(data, {'revision', 'rules'}, {'scenario_exclusions', 'protection', 'mutations', 'minimums'}, '목록')
     text(data['revision'], 'revision')
     rows = {'rules': {}, 'boundaries': {}}
 
@@ -155,8 +157,32 @@ def validate_counts(item, key):
         text(item['replay'], f'{key}.replay')
 
 
+def validate_minimums(minimums):
+    if not isinstance(minimums, dict):
+        raise ValueError('minimums: 검사 ID별 최소 조건이 필요합니다')
+    for check, limits in minimums.items():
+        text(check, 'minimums')
+        fields(limits, set(), MINIMUM_FIELDS, f'minimums.{check}')
+        if not limits or any(type(value) is not int or value < 1 for value in limits.values()):
+            raise ValueError(f'minimums.{check}: 하나 이상의 양의 정수 하한이 필요합니다')
+    return minimums
+
+
+def workload_problem(workload, minimums):
+    # Optional telemetry is not a count of zero. Explicit zero never proves coverage.
+    for name in ('cases', 'states'):
+        if workload.get(name) == 0:
+            return f'{name}: 실제 검사 0건'
+    for name, minimum in minimums.items():
+        if name not in workload:
+            return f'{name}: 필수 통계 누락 (최소 {minimum})'
+        if workload[name] < minimum:
+            return f'{name}: 최소 조건 미달 ({workload[name]} < {minimum})'
+    return ''
+
+
 def validate_workload(data, key):
-    fields(data, set(), {'cases', 'states', 'depth', 'bounds'}, f'{key}.workload')
+    fields(data, set(), MINIMUM_FIELDS | {'states', 'depth', 'bounds'}, f'{key}.workload')
     if not data:
         raise ValueError(f'{key}: 빈 탐색 통계입니다')
     for name, value in data.items():
@@ -167,7 +193,7 @@ def validate_workload(data, key):
     return data
 
 
-def validate_evidence(result, key, revision, axis):
+def validate_evidence(result, key, revision, axis, minimums):
     fields(result, {'status', 'collected', 'executed', 'skipped', 'evidence', 'run'}, {'reason', 'replay'}, key)
     validate_counts(result, key)
     text(result['evidence'], f'{key}.evidence')
@@ -180,6 +206,9 @@ def validate_evidence(result, key, revision, axis):
             raise ValueError(f'{key}: 실행 시간이 올바르지 않습니다')
     if 'workload' in run:
         validate_workload(run['workload'], key)
+    if result['status'] == 'passed':
+        if problem := workload_problem(run.get('workload', {}), minimums):
+            raise ValueError(f'{key}: {problem}인 결과는 통과가 아닙니다')
     if run['scope'] != ('formal' if axis == 'results' else 'properties'):
         raise ValueError(f'{key}: 설계·기본 구현 결과를 다른 실행 범위로 대체할 수 없습니다')
     if run['origin'] == 'reused' and (axis != 'results' or result['status'] != 'passed'):
@@ -221,7 +250,42 @@ def merge_results(parts, revision):
     return merged
 
 
-def outcomes(data, revision, checks, axis):
+def verify_receipts(run, expected):
+    """Local receipts have a current original. Remote receipts need an independent CI record."""
+    checks = run['results'].keys() | run['properties'].keys()
+    if expected is None:
+        if not checks:
+            return
+        from formal import current_results
+        current = current_results(run['revision'], explicit=True)
+        for axis in ('results', 'properties'):
+            for check, item in run[axis].items():
+                if item != current[axis].get(check):
+                    raise ValueError(f'{check}: 현재 입력과 마지막 실행 원본에 일치하는 결과가 아닙니다')
+        return
+
+    from formal_workspace import file_hash
+    fields(expected, {'revision', 'checks'}, set(), '기대 실행')
+    if expected['revision'] != run['revision']:
+        raise ValueError('기대 실행과 규칙 목록의 revision이 다릅니다')
+    fields(expected['checks'], checks, set(), '기대 실행 검사')
+    root = Path.cwd().resolve()
+    for axis in ('results', 'properties'):
+        for check, item in run[axis].items():
+            record = expected['checks'][check]
+            fields(record, {'id', 'input_hash', 'log_hash'}, set(), check)
+            if item['run']['origin'] == 'previous' or any(item['run'][k] != v for k, v in record.items()):
+                raise ValueError(f'{check}: 기대한 실행 ID 또는 입력·로그 지문과 다릅니다')
+            if any(not re.fullmatch('[0-9a-f]{64}', record[k]) for k in ('input_hash', 'log_hash')):
+                raise ValueError(f'{check}: SHA-256 지문이 필요합니다')
+            path = Path(item['evidence'])
+            if path.anchor or not path.resolve().is_relative_to(root) or not path.is_file():
+                raise ValueError(f'{check}: 저장소 안의 실행 로그가 필요합니다')
+            if file_hash(path) != record['log_hash']:
+                raise ValueError(f'{check}: 실행 로그 지문 불일치')
+
+
+def outcomes(data, revision, checks, axis, minimums):
     if data is None:
         return {}
     fields(data, {'revision', 'results'}, {'properties'}, '실행 결과')
@@ -233,7 +297,7 @@ def outcomes(data, revision, checks, axis):
     for key, result in results.items():
         if key not in checks:
             raise ValueError(f'목록에 없는 검사: {key}')
-        validate_evidence(result, key, revision, axis)
+        validate_evidence(result, key, revision, axis, minimums.get(key, {}))
     return results
 
 
@@ -273,7 +337,8 @@ def verdict(states):
 def axis_report(data, results, baseline, implementation):
     groups = inventory(data, implementation)
     checks = {check for rows in groups.values() for row in rows.values() for check in row.get('checks', [])}
-    evidence = outcomes(results, data['revision'], checks, 'properties' if implementation else 'results')
+    evidence = outcomes(results, data['revision'], checks, 'properties' if implementation else 'results',
+                        data.get('minimums', {}))
     # Keep historical evidence visible without counting an unselected pass as a fresh verdict.
     current = {key: item['status'] for key, item in evidence.items()
                if item['run']['origin'] != 'previous' or item['status'] == 'failed'}
@@ -379,12 +444,16 @@ def scenario_changes(previous, current):
 
 
 def report(data, results=None, baseline=None, *, adopted, tests=None, previous_report=None, mutations=None):
+    minimums = validate_minimums(data.get('minimums', {})) if isinstance(data, dict) else {}
     design = axis_report(data, results, baseline, False)
     properties = axis_report(data, results, baseline, True)
     design_ids = set(design['results']) | set(design['missing_results'])
     property_ids = set(properties['results']) | set(properties['missing_results'])
     if overlap := design_ids & property_ids:
         raise ValueError(f'설계와 구현의 검사 ID 중복: {sorted(overlap)}')
+    if unknown := minimums.keys() - design_ids - property_ids:
+        raise ValueError(f'minimums: 규칙에 연결되지 않은 검사: {sorted(unknown)}')
+    design['minimums'] = minimums
     design.update(scenario_report(data, {'design': design, 'properties': properties}, adopted, tests))
     protection = data.get('protection', {'rules': [], 'scenarios': []})
     fields(protection, {'rules', 'scenarios'}, set(), 'protection')
@@ -423,6 +492,7 @@ def main(argv=None):
     sources = parser.add_mutually_exclusive_group()
     sources.add_argument('--results', type=Path, action='append', help='이번 실행 결과 JSON (여러 파일은 옵션 반복)')
     sources.add_argument('--current', action='store_true', help='현재 입력과 일치하는 스킬별 실행 근거만 반영')
+    parser.add_argument('--expected-runs', type=Path, help='외부 CI가 별도 제공한 검사별 실행 ID와 입력·로그 지문')
     parser.add_argument('--check', action='store_true', help='파일을 쓰지 않고 기존 보고서와 대조')
     parser.add_argument('--baseline', type=Path, help='비교할 이전 규칙 목록 JSON')
     parser.add_argument('--scenario-baseline', type=Path, help='시나리오 변경을 대조할 이전 집계 보고서')
@@ -438,15 +508,17 @@ def main(argv=None):
         parser.error('--strict와 --guard에는 --results 또는 --current가 필요합니다')
     if args.current and args.inventory:
         parser.error('--current는 작업 트리의 formal-coverage.json에만 쓸 수 있습니다')
+    if args.expected_runs and not results:
+        parser.error('--expected-runs에는 --results가 필요합니다')
     try:
         inputs = (args.inventory or Path('formal-coverage.json'), args.baseline, args.scenario_results,
-                  args.scenario_baseline, args.guard, args.mutations, *(results or []))
+                  args.scenario_baseline, args.guard, args.mutations, args.expected_runs, *(results or []))
         if any(path and path.resolve() == args.output.resolve() for path in inputs):
             raise ValueError('입력 파일을 보고서로 덮어쓸 수 없습니다')
         values = [read(path) if path else None for path in inputs]
         if any(path and value is None for path, value in zip(inputs, values)):
             raise ValueError('입력 파일은 null일 수 없습니다')
-        data, previous, tests, previous_report, guard, mutations, *parts = values
+        data, previous, tests, previous_report, guard, mutations, expected, *parts = values
         sys.dont_write_bytecode = True
         adopted = adopted_scenarios(Path.cwd())
         run = None
@@ -459,6 +531,8 @@ def main(argv=None):
                 run = merge_results(parts, data['revision'])
         result = report(data, run, previous, adopted=adopted, tests=tests,
                         previous_report=previous_report, mutations=mutations)
+        if parts:
+            verify_receipts(run, expected)
         if guard is not None:
             from formal_guard import regressions
             result['regressions'] = regressions(guard, result)

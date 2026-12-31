@@ -74,6 +74,8 @@ class MutationTest(unittest.TestCase):
             for check in row['checks']:
                 item = normal(check, scope=scope)
                 item['run'].update(id=run_id, revision=catalog['revision'])
+                if scope == 'properties':
+                    item['run']['workload'] = {'cases': 120}
                 results[axis][check] = item
         output = report(catalog, results, adopted=tags, mutations=runs)
         self.assertEqual(output['mutations']['summary']['design']['detected'], 1)

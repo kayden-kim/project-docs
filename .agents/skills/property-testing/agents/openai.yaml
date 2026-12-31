@@ -1,0 +1,4 @@
+interface:
+  display_name: "Property Testing"
+  short_description: "실제 구현의 속성 테스트를 작성하고 생성 범위와 실패 반례를 대조"
+  default_prompt: "$property-testing 실제 구현의 속성 테스트에서 빠진 경계조건과 반례 재현 방법을 검토해 줘."

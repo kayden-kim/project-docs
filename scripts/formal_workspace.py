@@ -37,7 +37,7 @@ class Workspace:
                                  stdout=subprocess.PIPE)
         if listing.returncode:
             raise ValueError('Git 작업 트리의 입력 목록을 확인하지 못했습니다')
-        links = {}  # name -> is a symlink
+        links = {}  # name -> resolved work-tree target, or False for regular files
         checked_dirs = {''}
         for raw in listing.stdout.split(b'\0'):
             if not raw:
@@ -66,8 +66,10 @@ class Workspace:
                 target = Path(path)
                 if not target.exists():
                     continue
-                if not target.resolve(strict=True).is_relative_to(self._root):
+                resolved = target.resolve(strict=True)
+                if not resolved.is_relative_to(self._root) or resolved == self._root:
                     raise ValueError(f'검증 입력 범위를 확인할 수 없습니다: {name}')
+                link = resolved.relative_to(self._root).as_posix()
             elif not stat.S_ISREG(mode):
                 raise ValueError(f'검증 입력 범위를 확인할 수 없습니다: {name}')
             links[name] = link
@@ -85,13 +87,23 @@ class Workspace:
             link = self._links[name]
             path = os.path.join(self._root, name)
             if link:
-                value = hashlib.sha256(json.dumps(os.readlink(path)).encode()).hexdigest()
+                value = hashlib.sha256(json.dumps([os.readlink(path), link]).encode()).hexdigest()
             else:
                 value, size = _hash(path)
                 self.bytes_hashed += size
             self._hashes[name] = value
             self.elapsed_ns += perf_counter_ns() - start
         return value
+
+    def require_link_targets(self, selected):
+        # The link identifies the path; the target's own input entry fingerprints its contents.
+        for name in selected:
+            target = self._links.get(name)
+            if not target:
+                continue
+            paths = [target] if target in self.names else self.under(target)
+            if not paths or not selected.issuperset(paths):
+                raise ValueError(f'심볼릭 링크 대상도 입력에 등록하세요: {name} → {target}')
 
     def executable_hash(self, path):
         # Tools must be compared by their bytes, not the name of a symlink.

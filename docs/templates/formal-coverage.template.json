@@ -1,5 +1,8 @@
 {
   "revision": "orders-v2",
+  "minimums": {
+    "orders/refund-once": {"cases": 100}
+  },
   "protection": {
     "rules": ["refund-once"],
     "scenarios": ["orders.md:SCN-1", "orders.md:SCN-2"]

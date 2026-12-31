@@ -34,7 +34,7 @@
 | 화면 시안 작성·검토 | [디자인과 장면 목록](design/README.md) → [기존 디자인 선택](design/AGENTS.md#기존-디자인-선택) → [시안 원본 선택](design/AGENTS.md#시안-원본-선택) → [시안 채택 범위](design/AGENTS.md#시안-채택-범위) |
 | 개발 전 검토 | [스펙 보강 기준](specs/AGENTS.md#개발-검토와-스펙-보강)과 관련 [계약](contracts/README.md). `review-spec`이 있으면 활용한다. |
 | 구현·테스트 | [프로젝트 작업 안내](#프로젝트-작업-안내)에서 코드 지도·컨벤션·검증 절차 확인 |
-| 형식 검증과 속성 테스트 | [도입과 유지](how-to/AGENTS.md#형식-검증-도입과-유지) · [변경별 검사 선택](how-to/AGENTS.md#설계-검증과-구현-속성-테스트) · [선택 실행](how-to/AGENTS.md#형식-검증-선택-실행) · [방식별 커버리지](AGENTS.md#형식-검증-커버리지). `formal-verification`이 있으면 활용한다. |
+| 형식 검증과 속성 테스트 | 모델·증명은 `formal-verification`, 실제 구현의 속성 검사는 `property-testing`. [도입과 유지](how-to/AGENTS.md#형식-검증-도입과-유지) · [변경별 검사 선택](how-to/AGENTS.md#설계-검증과-구현-속성-테스트) · [선택 실행](how-to/AGENTS.md#형식-검증-선택-실행) · [방식별 커버리지](AGENTS.md#형식-검증-커버리지) |
 | 구현 결과 수용 | [PRD](requirements/README.md)의 「배포와 수용」 → [확인할 버전과 실제 업무](../AGENTS.md#작업-보고) |
 
 기존 코드를 처음 인수할 때는 PRD와 용어집 → 도메인 모델 → 코드 지도 → 스펙 → 모듈 설계 순으로 따라간다. 이해하기 어려운 부분은 [해설](explainers/README.md)과 대조한다.

@@ -105,6 +105,21 @@ class GuardTest(unittest.TestCase):
         self.assert_messages(regressions(summary(protected=()), typo),
                              ('설계 규칙 refnud',), ('구현 규칙 refnud',))
 
+    def test_minimums_protect_bounds_not_the_observed_depth(self):
+        old = summary()
+        old['minimums'] = {'native': {'cases': 100, 'sequence_limit': 8},
+                           'retry': {'depth_limit': 12}, 'logged': {'cases': 10}}
+        new = summary()
+        new['minimums'] = {'native': {'cases': 100, 'sequence_limit': 10}, 'retry': {'depth_limit': 12}}
+        new['results']['retry']['run']['workload'] = {'depth': 2, 'depth_limit': 12}
+        self.assertEqual(regressions(old, new), [])
+        new['minimums'] = {'native': {'cases': 50}}
+        self.assert_messages(regressions(old, new), ('native', 'cases', '100 → 50'),
+                             ('native', 'sequence_limit', '삭제'), ('retry', 'depth_limit', '삭제'))
+        old['minimums']['native']['cases'] = False
+        with self.assertRaisesRegex(ValueError, 'minimums'):
+            regressions(old, new)
+
     def test_unselected_previous_pass_cannot_complete_a_protected_rule(self):
         current = summary()
         current['properties']['results']['native']['run']['origin'] = 'previous'

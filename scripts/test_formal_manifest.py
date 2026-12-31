@@ -169,6 +169,17 @@ class Cases(unittest.TestCase):
                 self.assertEqual(Path(MODEL).read_bytes(), before)
                 self.assertFalse(formal.OUTPUT.exists())
 
+    def test_observation_rejects_zero_generated_cases_without_publishing_manifest(self):
+        Path('test_limit.py').write_text('''import os, unittest
+from pathlib import Path
+class Limits(unittest.TestCase):
+    def test_limit(self):
+        Path(os.environ['FORMAL_WORKLOAD']).write_text('{"cases":0}')
+''')
+        message = self.generate(BASE, '--observe', '--add', 'limit', sys.executable, PYTHON, 'test_limit.py', expected=2)
+        self.assertIn('cases', message)
+        self.assertFalse(Path(BASE).exists())
+
     def test_just_generation_check_and_extended_execution(self):
         for file in ('justfile', 'scripts/formal.py', 'scripts/formal_workspace.py',
                      'scripts/formal_coverage.py', 'scripts/formal_manifest.py'):

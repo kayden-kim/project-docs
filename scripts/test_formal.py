@@ -501,6 +501,101 @@ class FormalTest(unittest.TestCase):
         self.formal('--scope', 'properties-extended', '--subsystem', 'orders', expected=2)
         self.runs()
 
+    def test_unregistered_property_file_blocks_selection_until_owned(self):
+        self.property_suite()
+        self.formal('--scope', 'properties')
+        self.runs('native')
+        orphan = 'tests/properties/orders/retry.py'
+        self.put(orphan, 'from implementation import limit')
+        for args in (('--changed', '--plan'), ('--changed',), ()):
+            self.assertIn(orphan, self.formal('--scope', 'properties', *args, expected=2))
+        self.assertIn(orphan, self.coverage('--strict', expected=2))
+        self.runs()
+        path = self.root / 'tests/properties/manifest.json'
+        data = formal.read(path)
+        data['inputs'].append('tests/properties/orders')
+        self.put(path, data)
+        self.formal('--scope', 'properties', '--changed')
+        self.runs('native')
+        self.assertIn('변경 없음', self.formal('--scope', 'properties', '--changed'))
+
+    def test_generated_cases_are_not_method_counts_and_under_budget_never_passes(self):
+        self.property_suite()
+        source = 'tests/properties/check.py'
+        key = 'orders/limit'
+        path = self.root / formal.OUTPUT / 'properties.json'
+        policy = formal.read(self.root / formal.INVENTORY)
+        write_cases = '\nimport os\nPath(os.environ["FORMAL_WORKLOAD"]).write_text(\'{"cases":%d}\')\n'
+        self.put(source, PROPERTY_CHECK + write_cases % 0)
+        self.formal('--scope', 'properties', expected=2)
+        result = formal.read(path)['properties'][key]
+        self.assertEqual((result['status'], result['executed'], result['run']['workload']['cases']), ('not_run', 1, 0))
+        self.assertIn('cases', result['reason'])
+        self.formal('--scope', 'properties', '--changed', expected=2)
+        self.put(source, PROPERTY_CHECK + write_cases % 3)
+        self.formal('--scope', 'properties')
+        policy['minimums'] = {key: {'cases': 4}}
+        self.put(formal.INVENTORY, policy)
+        self.assertIn('최소 조건 미달', self.formal('--scope', 'properties', '--changed', expected=2))
+        self.put(source, PROPERTY_CHECK)
+        self.assertIn('필수 통계 누락', self.formal('--scope', 'properties', expected=2))
+        self.put(source, PROPERTY_CHECK + write_cases % 4)
+        self.formal('--scope', 'properties')
+        self.formal()
+        self.coverage('--strict')
+        self.put(source, PROPERTY_CHECK + write_cases % 0)
+        self.formal('--scope', 'properties-extended', expected=1)
+        extended = formal.read(path.with_name('properties-extended.json'))
+        self.assertEqual(extended['properties'][key]['status'], 'failed')
+        self.put('config/extended.txt', '3')
+        self.formal('--scope', 'properties-extended', expected=2)
+        self.assertEqual(formal.read(path.with_name('properties-extended.json'))['properties'][key]['status'], 'not_run')
+
+    def test_model_limit_changes_invalidate_only_the_affected_group(self):
+        self.put(self.file(A, 'check.py'), CHECK + '''
+import os
+Path(os.environ['FORMAL_WORKLOAD']).write_text('{"states": 3, "depth": 2, "depth_limit": 12}')
+''')
+        data = formal.read(self.root / formal.INVENTORY)
+        data['minimums'] = {A: {'depth_limit': 12}}
+        data['protection'] = {'rules': ['limit'], 'scenarios': []}
+        data['rules'][0]['properties'] = {'coverage': 'not_applicable', 'note': '모델 한도 확인'}
+        self.put(formal.INVENTORY, data)
+        self.formal()
+        self.runs(A, B)
+        self.coverage('--strict')
+        summary = self.root / formal_coverage.DEFAULT_OUTPUT
+        summary.rename(self.root / '.work/before.json')
+        data['minimums'][A]['depth_limit'] = 6
+        self.put(formal.INVENTORY, data)
+        self.formal()
+        self.runs(A)
+        self.coverage('--strict', '--guard', '.work/before.json', expected=1)
+        self.assertIn('depth_limit', formal.read(summary)['regressions'][0])
+        data['minimums'][A]['depth_limit'] = 13
+        self.put(formal.INVENTORY, data)
+        self.coverage('--strict', expected=1)
+        self.assertIn('depth_limit', self.formal(expected=2))
+        self.runs(A)
+        self.coverage('--strict', expected=1)
+        data['minimums'] = {'unlinked': {'cases': 2}}
+        self.put(formal.INVENTORY, data)
+        self.formal('--plan', expected=2)
+        self.runs()
+
+    def test_skipped_subtest_cannot_hide_a_real_counterexample(self):
+        self.property_suite()
+        self.put('tests/properties/check.py', PROPERTY_CHECK + '''
+        with self.subTest(action="unavailable"):
+            self.skipTest("not supported")
+        with self.subTest(action="repeat"):
+            self.assertLess(limit, value)
+''')
+        self.formal('--scope', 'properties', expected=1)
+        result = formal.read(self.root / formal.OUTPUT / 'properties.json')['properties']['orders/limit']
+        self.assertEqual((result['status'], result['executed']), ('failed', 1))
+        self.assertIn('하위 사례', result['reason'])
+
     def test_unittest_zero_skip_and_tool_errors_do_not_count_as_counterexamples(self):
         self.property_suite()
         for body, counts in [('pass', (0, 0, 0)),
@@ -540,6 +635,32 @@ subprocess.run([sys.executable, '-V'], check=True)
         self.assertFalse(items['orders/child']['run']['observed'])
         self.assertTrue(items['orders/limit']['run']['observed'])
         self.invoke(formal_coverage.main, (*args, *args[-2:]), 2)
+
+    def test_explicit_results_must_match_latest_request_inputs_and_log(self):
+        self.property_suite()
+        self.formal('--scope', 'properties')
+        path = self.root / formal.OUTPUT / 'properties.json'
+        original = formal.read(path)
+        args = ('--results', '.work/copy.json')
+        self.put(args[1], original)
+        self.invoke(formal_coverage.main, args, 0)
+        self.put('implementation.py', 'limit = 5')
+        self.invoke(formal_coverage.main, args, 2)
+        self.put('implementation.py', 'limit = 4')
+        self.formal('--scope', 'properties', '--changed')
+        self.invoke(formal_coverage.main, args, 2)
+        self.formal('--scope', 'properties')
+        self.invoke(formal_coverage.main, args, 2)
+        current = formal.read(path)
+        self.put(args[1], current)
+        self.invoke(formal_coverage.main, args, 0)
+        item = current['properties']['orders/limit']
+        item['run']['input_hash'] = '0' * 64
+        self.put(args[1], current)
+        self.invoke(formal_coverage.main, args, 2)
+        self.put(args[1], formal.read(path))
+        self.put(item['evidence'], 'changed')
+        self.invoke(formal_coverage.main, args, 2)
 
     def test_guard_is_separate_from_strict_and_rejects_dropped_required_tests(self):
         shutil.copyfile(SOURCE.parent / 'justfile', self.root / 'justfile')
@@ -723,8 +844,8 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text('{"states": 8, "depth": 3, "bound
         check = PROPERTY_CHECK.replace('self.assertLessEqual(value, limit)',
                                        'self.assertLessEqual(value, limit, "amount-within-limit")')
         self.put('tests/properties/check.py', check)
-        self.formal()
-        self.formal('--scope', 'properties')
+        self.cmd('just', 'formal')
+        self.cmd('just', 'properties')
         normal = formal.read(self.root / formal.OUTPUT / 'properties.json')['properties']['orders/limit']
         self.put('.work/mutant/implementation.py', 'limit = 2')
         self.put('.work/mutant/check.py', check + 'unittest.main(argv=sys.argv[:1])')
@@ -741,7 +862,7 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text('{"states": 8, "depth": 3, "bound
         self.assertEqual(summary['mutations']['items']['lower-limit']['verdict'], 'detected')
         self.assertEqual(summary['properties']['results']['orders/limit'], normal)
         self.assertEqual(summary['properties']['rules']['limit']['status'], 'passed')
-        self.coverage('--strict')
+        self.cmd('just', 'formal-coverage', '--current', '--strict')
         summary = formal.read(self.root / formal_coverage.DEFAULT_OUTPUT)
         self.assertEqual(summary['mutations']['summary']['properties']['not_run'], 1)
 

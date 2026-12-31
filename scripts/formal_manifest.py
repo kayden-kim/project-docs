@@ -39,6 +39,7 @@ def check_commands(path, data, validator):
 
 
 def observe(commands, env, scope):
+    _, minimums = formal.execution_policy()
     parent = Path('.work/tmp')
     parent.mkdir(parents=True, exist_ok=True)
     for check, argv in commands.items():
@@ -46,9 +47,9 @@ def observe(commands, env, scope):
         with tempfile.TemporaryDirectory(dir=parent, prefix='formal-manifest-') as directory:
             tmp = Path(directory).resolve()
             code, _ = formal.invoke_command(argv, env, scope, check, tmp, None)
-            item = formal.adapter_result(tmp / 'result.json', check, code)
+            item, _ = formal.adapter_result(tmp, check, code, minimums)
             if item['status'] != 'passed':
-                raise ValueError(f'{check}: 관찰 실행이 통과하지 않았습니다 ({item["status"]})')
+                raise ValueError(f'{check}: 관찰 실행이 통과하지 않았습니다 ({item.get("reason", item["status"])})')
             paths, complete = formal.read_trace(tmp / 'reads.json')
             if not complete:
                 raise ValueError(f'{check}: 입력 관찰 불완전. 실제 의존성을 --input으로 등록하세요')
@@ -114,6 +115,8 @@ def generate(args, scope, old, validator):
         if missing:
             raise ValueError(f'Git 작업 트리에 없는 관찰 입력: {sorted(missing)}')
     data['inputs'].extend(sorted(candidates - included))
+    included.update(candidates)
+    files.require_link_targets(included)
     return formal.validate_manifest(data, path, validator)
 
 

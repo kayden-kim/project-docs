@@ -1,5 +1,11 @@
 """Reject shrinkage of explicitly protected rules and required scenario tests between two coverage reports."""
 
+if __package__:
+    from .formal_coverage import validate_minimums
+else:
+    from formal_coverage import validate_minimums
+
+
 # Gaps and not_applicable share the lowest rank: reviewing a gap as not applicable is not a loss.
 RANK = {'direct': 2, 'partial': 1, 'none': 0, 'unclassified': 0, 'not_applicable': 0}
 AXES = ('설계', '구현')
@@ -141,6 +147,18 @@ def regressions(previous, current):
     found += [f'시나리오 {tag}: 보호 목록(protection.scenarios)에서 제거되었습니다' for tag in sorted(old_tags - new_tags)]
     for name in sorted(old_rules | new_rules):
         found += rule_regressions(name, old_axes, new_axes)
+    old_minimums = validate_minimums(previous.get('minimums', {}))
+    new_minimums = validate_minimums(current.get('minimums', {}))
+    if old_minimums:
+        protected = old_rules | new_rules
+        checks = {check for axis in old_axes for table in ('rules', 'boundaries')
+                  for key, row in axis[table].items() if key.split('/')[0] in protected
+                  for check in row.get('checks', [])}
+        for check in sorted(checks & old_minimums.keys()):
+            for name, value in sorted(old_minimums[check].items()):
+                limit = new_minimums.get(check, {}).get(name)
+                if limit is None or limit < value:
+                    found.append(f'{check}: {name} 최소 조건 축소 ({value} → {limit or "삭제"})')
     for tag in sorted(old_tags | new_tags):
         found += scenario_regressions(tag, old_scenarios, new_scenarios)
     return found
