@@ -4,19 +4,28 @@
 """Check that only a specific failure on top of a passing normal check counts as detection."""
 
 import copy
+import hashlib
+import json
+import os
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import unittest
 
 if __name__ == '__main__':
     sys.dont_write_bytecode = True
 
-from formal_coverage import read, report
+from formal_contract import read
+from formal_coverage import report
+from formal_guard import regressions
 from formal_mutations import summarize
 
 
+SCRIPT = Path(__file__).with_name('formal_coverage.py').resolve()
 SCENARIO = 'orders.md:SCN-1'
-DATA = {'revision': 'v2', 'rules': [{
+DATA = {'revision': 'v2', 'check_policy': {'model': {'kind': 'model'}, 'race': {'kind': 'model'},
+                                          'prop': {'kind': 'test'}}, 'rules': [{
     'id': 'refund', 'description': '중복 환불 금지', 'source': 'orders:cancel', 'scenarios': [SCENARIO],
     'coverage': 'direct', 'checks': ['model', 'race'],
     'properties': {'coverage': 'direct', 'checks': ['prop']},
@@ -29,6 +38,8 @@ def normal(check, status='passed', scope='formal', origin='executed'):
     result = dict(status=status, evidence=f'ci/{check}.log', collected=1, executed=int(status != 'not_run'),
                   skipped=0, run=dict(id=f'run-{check}', at='2026-01-01T00:00:00Z', revision='v2', scope=scope,
                                       origin=origin, observed=True, input_hash='inputs', log_hash='log'))
+    if scope == 'formal':
+        result['run']['workload'] = {'states': 3}
     if status == 'not_run':
         result['reason'] = 'filtered'
     return result
@@ -75,13 +86,38 @@ class MutationTest(unittest.TestCase):
                 item = normal(check, scope=scope)
                 item['run'].update(id=run_id, revision=catalog['revision'])
                 if scope == 'properties':
-                    item['run']['workload'] = {'cases': 120}
+                    item['run']['workload'] = {'cases': 120, 'class_hits': {'duplicate-request': 10}}
+                    item['test_ids'] = ['Refund.test_once']
+                else:
+                    item['run']['workload']['state_hits'] = {'reply-lost': 1}
                 results[axis][check] = item
         output = report(catalog, results, adopted=tags, mutations=runs)
         self.assertEqual(output['mutations']['summary']['design']['detected'], 1)
         self.assertEqual(output['mutations']['summary']['properties']['survived'], 1)
+        self.assertEqual(output['mutations']['unmet'], [])
         for axis in (output, output['properties']):
             self.assertEqual(axis['rules'][rule['id']]['status'], 'passed')
+
+    def test_independent_mutation_protection_requires_the_original_detection(self):
+        catalog = dict(DATA, mutations={'m': mutant()}, protection={'rules': [], 'scenarios': [], 'mutations': ['m']})
+        results = {'revision': 'v2', 'results': {'model': normal('model')}}
+
+        def aggregate(data, row=None):
+            return report(data, results, adopted={SCENARIO: {}}, mutations=runs(m=row) if row else None)
+
+        original = aggregate(catalog, record())
+        self.assertEqual(regressions(original, original), [])
+        for row, verdict in [(None, 'not_run'), (record('passed'), 'survived'),
+                             (record(failure='wrong'), 'inconclusive')]:
+            current = aggregate(catalog, row)
+            self.assertEqual(current['mutations']['unmet'], ['m'])
+            self.assertIn(verdict, regressions(original, current)[0])
+        removed = aggregate(DATA)
+        self.assertIn('제거', regressions(original, removed)[0])
+        other = dict(catalog, mutations={'m': dict(mutant(), expected='other')})
+        self.assertIn('expected', regressions(original, aggregate(other, record(failure='other')))[0])
+        with self.assertRaisesRegex(ValueError, 'protection.mutations'):
+            aggregate(dict(catalog, mutations={}))
 
     def test_same_rule_is_judged_separately_per_axis(self):
         catalog = {'design-key': mutant(), 'code-key': mutant('properties', 'refund/timeout', 'prop')}
@@ -143,13 +179,79 @@ class MutationTest(unittest.TestCase):
                       runs(m={key: v for key, v in good.items() if key != 'failure'}),
                       runs(m={**record('passed'), 'failure': 'x'}),
                       runs(m={**good, 'evidence': 'ci/model.log'}),
-                      runs(m={**good, 'evidence': 'ci/prop.log'})):
+                      runs(m={**good, 'evidence': 'ci/prop.log'}),
+                      runs(m={**good, 'log_hash': 'abc'}), runs(m={**good, 'log_hash': 'A' * 64}),
+                      runs(m={**record('not_run'), 'log_hash': '0' * 64})):
             with self.subTest(runs=value), self.assertRaises(ValueError):
                 summarize({'m': mutant()}, value, make_report())
 
     def test_one_artifact_cannot_prove_two_mutants(self):
         with self.assertRaises(ValueError):
             summarize({'a': mutant(), 'b': mutant()}, runs(a=record(), b=record()), make_report())
+
+    def test_cli_accepts_a_protected_detection_only_with_its_own_unchanged_log(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as elsewhere:
+            root = Path(tmp)
+
+            def write(name, value):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(value if isinstance(value, bytes) else json.dumps(value).encode())
+                return path
+
+            def digest(path):
+                return hashlib.sha256(path.read_bytes()).hexdigest()
+
+            rule = {'id': 'refund', 'description': '중복 환불 금지', 'source': 'orders:cancel', 'scenarios': [],
+                    'basis': 'contract', 'coverage': 'direct', 'checks': ['model']}
+            write('formal-coverage.json', {
+                'revision': 'v2', 'check_policy': {'model': {'kind': 'model'}}, 'rules': [rule],
+                'mutations': {'m': mutant(), 'other': mutant()},
+                'protection': {'rules': [], 'scenarios': [], 'mutations': ['m']}})
+            model = write('logs/model.log', b'2 states')
+            log = write('logs/m.log', b'Invariant NoDoubleRefund')
+            outside = Path(elsewhere) / 'm.log'
+            outside.write_bytes(log.read_bytes())
+            identity = {'id': 'run-model', 'input_hash': '1' * 64, 'log_hash': digest(model)}
+            passed = normal('model')
+            passed.update(evidence='logs/model.log')
+            passed['run'].update(identity)
+            run = write('results.json', {'revision': 'v2', 'results': {'model': passed}})
+            good = dict(record(), evidence='logs/m.log', log_hash=digest(log))
+            other = dict(record(), evidence='ci/remote.log')
+
+            def cli(expected, *args):
+                proc = subprocess.run([sys.executable, SCRIPT, '--results', run, '--expected-runs',
+                                       'expected.json', '--strict', *args], cwd=root, capture_output=True)
+                self.assertEqual(proc.returncode, expected, proc.stderr)
+
+            def judge(expected, *args, **records):
+                mutations = write('mutations.json', runs(**records))
+                write('expected.json', {'revision': 'v2', 'checks': {'model': identity},
+                                        'result_hashes': [digest(run)], 'mutations_hash': digest(mutations)})
+                cli(expected, '--mutations', 'mutations.json', *args)
+
+            judge(0, m=good, other=other)
+            judge(2, m={k: v for k, v in good.items() if k != 'log_hash'})
+            judge(2, m=dict(good, log_hash='0' * 64))
+            for evidence in (str(log), os.path.relpath(outside, root), 'logs/missing.log'):
+                with self.subTest(evidence=evidence):
+                    judge(2, m=dict(good, evidence=evidence))
+            judge(2, m=dict(good, evidence='logs/../logs/model.log', log_hash=digest(model)))
+            judge(2, m=good, other=dict(other, evidence='./logs/m.log'))
+            os.link(log, root / 'logs/link.log')
+            judge(2, m=good, other=dict(other, evidence='logs/link.log'))
+            (root / 'logs/link.log').unlink()
+
+            judge(2, '--output', './logs/m.log', m=good)
+            judge(2, '--output', 'logs/model.log', m=good)
+            self.assertEqual((log.read_bytes(), model.read_bytes()), (b'Invariant NoDoubleRefund', b'2 states'))
+
+            judge(1, m=dict(record('not_run'), evidence='logs/missing.log'))
+            write('expected.json', {'revision': 'v2', 'checks': {'model': identity}, 'result_hashes': [digest(run)]})
+            cli(1)
+            log.write_bytes(b'changed')
+            judge(2, m=good)
 
 
 if __name__ == '__main__':

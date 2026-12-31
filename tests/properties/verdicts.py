@@ -14,6 +14,8 @@ def outcome(status, scope):
     item = dict(status=status, evidence='ci/test.log', collected=1, executed=int(status != 'not_run'), skipped=0,
                 run=dict(id='42', at='2026-01-01T00:00:00Z', revision='v1', scope=scope, origin='executed',
                          input_hash='inputs', log_hash='log', observed=True))
+    if scope == 'formal':
+        item['run']['workload'] = {'states': 1}
     if status == 'not_run':
         item['reason'] = 'filtered'
     return item
@@ -33,7 +35,9 @@ class Verdicts(unittest.TestCase):
             rule = {'id': 'r', 'scenarios': [], 'basis': 'contract', 'source': 'implementation', 'description': 'one rule',
                     'coverage': 'direct', 'checks': ids,
                     'properties': {'coverage': 'direct', 'checks': ['p']}}
-            inventory = {'revision': 'v1', 'rules': [rule]}
+            policy = {key: {'kind': 'model'} for key in ids}
+            policy['p'] = {'kind': 'test'}
+            inventory = {'revision': 'v1', 'rules': [rule], 'check_policy': policy}
             for values in product([*severity, None], repeat=length):
                 design = {key: outcomes[value] for key, value in zip(ids, values) if value}
                 worst = max((v or 'not_run' for v in values), key=severity.index)

@@ -1,9 +1,9 @@
 """Reject shrinkage of explicitly protected rules and required scenario tests between two coverage reports."""
 
 if __package__:
-    from .formal_coverage import validate_minimums
+    from .formal_contract import HIT_FIELDS, hit_counts, validate_minimums
 else:
-    from formal_coverage import validate_minimums
+    from formal_contract import HIT_FIELDS, hit_counts, validate_minimums
 
 
 # Gaps and not_applicable share the lowest rank: reviewing a gap as not applicable is not a loss.
@@ -25,11 +25,11 @@ def ids(value, where):
 
 
 def load(report, where):
-    """Return (protected rules, protected scenarios, (design, properties), scenarios)."""
+    """Read protection and the corresponding tables from a coverage report."""
     mapping(report, where)
     protection = mapping(report.get('protection', {'rules': [], 'scenarios': []}), f'{where}.protection')
-    if protection.keys() != {'rules', 'scenarios'}:
-        raise ValueError(f'{where}.protection: rules와 scenarios 배열만 필요합니다')
+    if protection.keys() - {'mutations'} != {'rules', 'scenarios'}:
+        raise ValueError(f'{where}.protection: rules, scenarios와 선택적 mutations 배열이 필요합니다')
     rules = ids(protection['rules'], f'{where}.protection.rules')
     if any('/' in name for name in rules):
         raise ValueError(f'{where}.protection.rules: 경계조건이 아닌 규칙 ID를 지정하세요')
@@ -37,7 +37,17 @@ def load(report, where):
     properties = mapping(report.get('properties'), f'{where}.properties')
     axes = tuple({key: mapping(axis.get(key), f'{where} {label}.{key}') for key in ('rules', 'boundaries', 'results')}
                  for label, axis in zip(AXES, (report, properties)))
-    return rules, tags, axes, mapping(report.get('scenarios'), f'{where}.scenarios')
+    required = ids(protection.get('mutations', []), f'{where}.protection.mutations')
+    mutations = mapping(report.get('mutations', {}), f'{where}.mutations')
+    items = mapping(mutations.get('items', {}), f'{where}.mutations.items')
+    protected = {}
+    for key in sorted(required):
+        item = mapping(items.get(key), f'{where}.mutations.{key}')
+        for field in ('axis', 'target', 'check', 'expected', 'description', 'verdict'):
+            if not isinstance(item.get(field), str) or not item[field].strip():
+                raise ValueError(f'{where}.mutations.{key}.{field}: 보호할 변형 정보가 없습니다')
+        protected[key] = item
+    return rules, tags, axes, mapping(report.get('scenarios'), f'{where}.scenarios'), protected
 
 
 def mapped_row(axis, key, where):
@@ -134,9 +144,9 @@ def regressions(previous, current):
     IDs protected by either report are checked, so removing protection cannot hide a loss.
     Raises ValueError when a report is malformed or the baseline protects nothing or unknown IDs.
     """
-    old_rules, old_tags, old_axes, old_scenarios = load(previous, 'previous')
-    new_rules, new_tags, new_axes, new_scenarios = load(current, 'current')
-    if not (old_rules or old_tags):
+    old_rules, old_tags, old_axes, old_scenarios, old_mutants = load(previous, 'previous')
+    new_rules, new_tags, new_axes, new_scenarios, new_mutants = load(current, 'current')
+    if not (old_rules or old_tags or old_mutants):
         raise ValueError('previous: 비어 있지 않은 보호 범위(protection)가 필요합니다')
     unknown = sorted(name for name in old_rules if any(name not in axis['rules'] for axis in old_axes))
     unknown += sorted(old_tags - old_scenarios.keys())
@@ -145,15 +155,42 @@ def regressions(previous, current):
 
     found = [f'규칙 {name}: 보호 목록(protection.rules)에서 제거되었습니다' for name in sorted(old_rules - new_rules)]
     found += [f'시나리오 {tag}: 보호 목록(protection.scenarios)에서 제거되었습니다' for tag in sorted(old_tags - new_tags)]
+    for key in sorted(old_mutants.keys() - new_mutants.keys()):
+        found.append(f'변형 {key}: 필수 검출 목록에서 제거되었습니다')
+    for key, item in new_mutants.items():
+        if key in old_mutants:
+            changed = [field for field in ('axis', 'target', 'check', 'expected', 'description')
+                       if old_mutants[key][field] != item[field]]
+            if changed:
+                found.append(f'변형 {key}: 필수 검출 조건 변경 ({", ".join(changed)})')
+        if item['verdict'] != 'detected':
+            found.append(f'변형 {key}: 필수 결함을 검출하지 못했습니다 ({item["verdict"]})')
     for name in sorted(old_rules | new_rules):
         found += rule_regressions(name, old_axes, new_axes)
     old_minimums = validate_minimums(previous.get('minimums', {}))
     new_minimums = validate_minimums(current.get('minimums', {}))
-    if old_minimums:
+    old_policy = mapping(previous.get('check_policy', {}), 'previous.check_policy')
+    new_policy = mapping(current.get('check_policy'), 'current.check_policy')
+    if old_minimums or old_policy:
         protected = old_rules | new_rules
         checks = {check for axis in old_axes for table in ('rules', 'boundaries')
                   for key, row in axis[table].items() if key.split('/')[0] in protected
                   for check in row.get('checks', [])}
+        for check in sorted(checks & old_policy.keys() & new_policy.keys()):
+            before = mapping(old_policy[check], check)
+            after = mapping(new_policy[check], check)
+            if before.get('kind') != after.get('kind'):
+                found.append(f'{check}: 검사 종류 변경 ({before.get("kind")} → {after.get("kind")})')
+            if lost := ids(before.get('test_ids', []), check) - ids(after.get('test_ids', []), check):
+                found.append(f'{check}: 필수 시험 삭제: {", ".join(sorted(lost))}')
+            for field, _ in HIT_FIELDS.values():
+                if field not in before:
+                    continue
+                original = hit_counts(before[field], f'{check}.{field}', minimum=1)
+                limits = after.get(field, {})
+                for key, minimum in sorted(original.items()):
+                    if limits.get(key, 0) < minimum:
+                        found.append(f'{check}: {field}.{key} 도달 하한 축소 ({minimum} → {limits.get(key, "삭제")})')
         for check in sorted(checks & old_minimums.keys()):
             for name, value in sorted(old_minimums[check].items()):
                 limit = new_minimums.get(check, {}).get(name)

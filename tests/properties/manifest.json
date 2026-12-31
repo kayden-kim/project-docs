@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "inputs": ["scripts/formal_coverage.py", "scripts/formal_python.py", "tests/properties/verdicts.py"],
+  "inputs": ["scripts/formal_contract.py", "scripts/formal_coverage.py", "scripts/formal_python.py", "tests/properties/verdicts.py"],
   "commands": {
     "coverage/independent-verdicts": ["python", "scripts/formal_python.py", "tests/properties/verdicts.py", "2"]
   }

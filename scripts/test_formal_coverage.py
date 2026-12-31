@@ -33,6 +33,8 @@ def evidence(status, scope='formal', revision='v2'):
     result = dict(status=status, evidence='ci/1', collected=1, executed=int(status != 'not_run'), skipped=0,
                   run=dict(id='ci-1', at='2026-01-01T00:00:00Z', revision=revision, scope=scope,
                            origin='executed', observed=True, input_hash='inputs', log_hash='log'))
+    if scope == 'formal':
+        result['run']['workload'] = {'states': 3}
     if status == 'not_run':
         result['reason'] = 'filtered'
     return result
@@ -43,7 +45,12 @@ FAILED = evidence('failed')
 
 
 def inventory(*rules):
-    return {'revision': 'v2', 'rules': list(rules)}
+    policy = {}
+    for rule in rules:
+        for row in (rule, *rule.get('boundaries', [])):
+            policy.update({key: {'kind': 'model'} for key in row.get('checks', [])})
+            policy.update({key: {'kind': 'test'} for key in row.get('properties', {}).get('checks', [])})
+    return {'revision': 'v2', 'rules': list(rules), 'check_policy': policy}
 
 
 def results(**checks):
@@ -188,13 +195,148 @@ class CoverageTest(unittest.TestCase):
             with self.subTest(item=item), self.assertRaises(ValueError):
                 report(data, results(retry=item, race=PASSED), adopted=ADOPTED)
 
+    def test_policy_must_exactly_cover_both_axes_and_use_known_kinds(self):
+        data = inventory(dict(RULE, properties={'coverage': 'direct', 'checks': ['native']}))
+        policy = data.pop('check_policy')
+        with self.assertRaisesRegex(ValueError, 'check_policy'):
+            report(data, adopted=ADOPTED)
+        for invalid in (dict(policy, extra={'kind': 'test'}), {'retry': policy['retry']},
+                        dict(policy, race={'kind': 'generated'}), dict(policy, native={'kind': 'model'}),
+                        dict(policy, retry={'kind': 'test'}), dict(policy, native={'kind': 'misspelled'}),
+                        dict(policy, native={'kind': 'test', 'test_ids': []}),
+                        dict(policy, native={'kind': 'test', 'test_ids': ['a', 'a']})):
+            with self.subTest(policy=invalid), self.assertRaisesRegex(ValueError, 'check_policy'):
+                report(dict(data, check_policy=invalid), adopted=ADOPTED)
+
+    def test_unmeasured_or_zero_kind_specific_work_cannot_pass_without_minimums(self):
+        data = inventory(dict(RULE, properties={'coverage': 'direct', 'checks': ['native']}))
+        data['check_policy']['native'] = {'kind': 'generated'}
+        data['check_policy']['race'] = {'kind': 'proof'}
+        for key, scope, field in [('retry', 'formal', 'states'), ('race', 'formal', 'proofs'),
+                                  ('native', 'properties', 'cases')]:
+            run = results()
+            item = evidence('passed', scope)
+            run['results' if scope == 'formal' else scope] = {key: item}
+            for workload in ({'depth_limit': 5}, {field: 0}, {field: True}):
+                item['run']['workload'] = workload
+                with self.subTest(key=key, workload=workload), self.assertRaisesRegex(ValueError, field):
+                    report(data, run, adopted=ADOPTED)
+            item['run']['workload'] = {field: 1}
+            self.assertEqual(report(data, run, adopted=ADOPTED)['check_policy'][key], data['check_policy'][key])
+            del item['run']['workload']
+            with self.assertRaisesRegex(ValueError, field):
+                report(data, run, adopted=ADOPTED)
+            item['status'] = 'failed'
+            output = report(data, run, adopted=ADOPTED)
+            axis = output if scope == 'formal' else output['properties']
+            self.assertEqual(axis['rules']['refund']['status'], 'failed')
+
+    def test_hit_counts_cannot_invent_classes_or_hide_missed_states(self):
+        data = inventory(dict(RULE, properties={'coverage': 'direct', 'checks': ['native']}))
+        for check, kind, spec, hits, total in [('retry', 'model', 'required_states', 'state_hits', 'states'),
+                                               ('native', 'generated', 'required_classes', 'class_hits', 'cases')]:
+            scope = 'formal' if kind == 'model' else 'properties'
+            run = results()
+            item = evidence('passed', scope)
+            run['results' if scope == 'formal' else scope] = {check: item}
+            for invalid in ({}, {'': 1}, {'risk': 0}, {'risk': True}, ['risk']):
+                data['check_policy'][check] = {'kind': kind, spec: invalid}
+                with self.subTest(spec=spec, invalid=invalid), self.assertRaisesRegex(ValueError, spec):
+                    report(data, adopted=ADOPTED)
+            data['check_policy'][check] = {'kind': kind, spec: {'risk': 2}}
+            for observed in (None, {}, {'other': 10}, {'risk': 1}, {'risk': 11}, {'risk': -1}, {'risk': True}):
+                item['run']['workload'] = {total: 10}
+                if observed is not None:
+                    item['run']['workload'][hits] = observed
+                with self.subTest(hits=hits, observed=observed), self.assertRaisesRegex(ValueError, hits):
+                    report(data, run, adopted=ADOPTED)
+            # One case may satisfy several classifications; each is bounded by the total.
+            item['run']['workload'][hits] = {'risk': 2, 'other': 10}
+            output = report(data, run, adopted=ADOPTED)
+            axis = output if scope == 'formal' else output['properties']
+            self.assertEqual(axis['results'][check]['status'], 'passed')
+        data['check_policy']['native'] = {'kind': 'generated', 'required_states': {'unsafe': 1}}
+        with self.assertRaisesRegex(ValueError, 'required_states'):
+            report(data, adopted=ADOPTED)
+
+    def test_warnings_compare_actual_state_count_and_depth_only_on_passes(self):
+        def sample(states, depth, previous=None, **extra):
+            item = evidence('passed')
+            item['run'].update(workload={'states': states, 'depth': depth, 'depth_limit': 20}, **extra)
+            return report(inventory(RULE), results(retry=item), adopted=ADOPTED, previous_report=previous)
+
+        before = sample(120000, 18)
+        self.assertEqual(sample(300, 9, before)['exploration_warnings'], [
+            {'check': 'retry', 'metric': 'states', 'before': 120000, 'after': 300},
+            {'check': 'retry', 'metric': 'depth', 'before': 18, 'after': 9}])
+        current = report(inventory(RULE), results(retry=PASSED), previous_report=before, adopted=ADOPTED)
+        self.assertEqual(current['exploration_warnings'],
+                         [{'check': 'retry', 'metric': 'states', 'before': 120000, 'after': 3}])
+        self.assertEqual(current['exploration_skipped'], [{'check': 'retry', 'metric': 'depth', 'missing': 'current'}])
+        self.assertEqual(sample(60001, 10, before)['exploration_warnings'], [])
+        self.assertEqual(sample(1, 0, before, origin='previous')['exploration_warnings'], [])
+        self.assertEqual(sample(1, 0, sample(1, 0))['exploration_warnings'], [])
+        failed = report(inventory(RULE), results(retry=FAILED), adopted=ADOPTED, previous_report=before)
+        self.assertEqual(failed['exploration_warnings'], [])
+        with self.assertRaisesRegex(ValueError, 'source_revision'):
+            sample(1, 1, source_revision='v1')
+
+    def test_only_missing_historical_measurements_are_skipped(self):
+        previous = report(inventory(RULE), results(retry=evidence('passed'), race=evidence('passed')), adopted=ADOPTED)
+        del previous['results']['retry']['run']['workload']
+        previous['results']['race']['run']['workload']['states'] = 10
+        current = results(retry=evidence('passed'), race=evidence('passed'))
+        output = report(inventory(RULE), current, adopted=ADOPTED, previous_report=previous)
+        self.assertEqual(output['exploration_skipped'], [{'check': 'retry', 'metric': 'states', 'missing': 'previous'}])
+        self.assertEqual(output['exploration_warnings'], [{'check': 'race', 'metric': 'states', 'before': 10, 'after': 3}])
+        previous['results']['race']['run']['workload']['states'] = -1
+        with self.assertRaisesRegex(ValueError, 'states'):
+            report(inventory(RULE), current, adopted=ADOPTED, previous_report=previous)
+        previous['results']['race']['run']['workload']['states'] = 10
+        del current['results']['retry']['run']['workload']
+        with self.assertRaisesRegex(ValueError, 'states'):
+            report(inventory(RULE), current, adopted=ADOPTED, previous_report=previous)
+
+    def test_declared_tests_need_the_complete_actual_list_not_only_totals(self):
+        data = inventory(dict(RULE, properties={'coverage': 'direct', 'checks': ['native']}))
+        data['check_policy']['native']['test_ids'] = ['a', 'b']
+        item = dict(evidence('passed', 'properties'), collected=2, executed=2)
+        run = dict(results(), properties={'native': item})
+        for ids in (None, ['a'], ['a', 'a'], ['a', 'c']):
+            if ids is not None:
+                item['test_ids'] = ids
+            with self.subTest(ids=ids), self.assertRaises(ValueError):
+                report(data, run, adopted=ADOPTED)
+        item['test_ids'] = ['b', 'a']
+        self.assertEqual(report(data, run, adopted=ADOPTED)['properties']['rules']['refund']['status'], 'passed')
+
+    def test_generated_case_counts_must_partition_the_measured_total_by_actual_test(self):
+        data = inventory(dict(RULE, properties={'coverage': 'direct', 'checks': ['native']}))
+        policy = {'kind': 'generated', 'test_ids': ['normal', 'retry']}
+        data['check_policy']['native'] = policy
+        item = dict(evidence('passed', 'properties'), collected=2, executed=2, test_ids=['retry', 'normal'])
+        run = dict(results(), properties={'native': item})
+        for counts in (None, {}, {'normal': 10}, {'normal': 10, 'retry': 0}, {'normal': 9, 'other': 1},
+                       {'normal': 9, 'retry': True}, {'normal': 9, 'retry': 2}, {'normal': 8, 'retry': 1}):
+            item['run']['workload'] = {'cases': 10}
+            if counts is not None:
+                item['run']['workload']['test_cases'] = counts
+            with self.subTest(counts=counts), self.assertRaisesRegex(ValueError, 'test_cases'):
+                report(data, run, adopted=ADOPTED)
+        item['run']['workload']['test_cases'] = {'normal': 9, 'retry': 1}
+        self.assertEqual(report(data, run, adopted=ADOPTED)['properties']['rules']['refund']['status'], 'passed')
+        del policy['test_ids']
+        with self.assertRaisesRegex(ValueError, 'test_ids'):
+            report(data, run, adopted=ADOPTED)
+
     def test_invalid_minimums_and_empty_or_short_workloads_are_not_passes(self):
         for limits in ({'retry': {}}, {'unmapped': {'cases': 1}}, {'retry': {'depth': 5}},
                        {'retry': {'cases': 0}}, {'retry': {'cases': True}}, {'retry': []}, None):
             with self.subTest(limits=limits), self.assertRaises(ValueError):
                 report(dict(inventory(RULE), minimums=limits), adopted=ADOPTED)
         data = dict(inventory(RULE), minimums={'retry': {'concurrency': 2, 'depth_limit': 12}})
-        for workload in ({'states': 0}, {'cases': 0}, {'depth_limit': 12}, {'concurrency': 2, 'depth_limit': 11}):
+        for workload in ({'states': 0}, {'cases': 0, 'states': 3}, {'states': 3, 'depth_limit': 12},
+                         {'states': 3, 'concurrency': 2, 'depth_limit': 11}):
             target = inventory(RULE) if 0 in workload.values() else data
             item = dict(PASSED, run=dict(PASSED['run'], workload=workload))
             with self.subTest(workload=workload), self.assertRaises(ValueError):
@@ -309,20 +451,43 @@ class CoverageTest(unittest.TestCase):
             identity = dict(id='ci-1', input_hash=hashlib.sha256(b'inputs').hexdigest(),
                             log_hash=hashlib.sha256(log.read_bytes()).hexdigest())
             checks = {'retry': identity, 'race': identity}
-            expected.write_text(json.dumps(dict(revision='v2', checks=checks)), encoding='utf-8')
             passed = dict(PASSED, evidence=log.relative_to(root).as_posix(), run=dict(PASSED['run'], **identity))
             run.write_text(json.dumps(results(retry=passed, race=dict(passed, status='failed'))), encoding='utf-8')
+
+            def trust(*paths, records=checks):
+                hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in paths]
+                expected.write_text(json.dumps(dict(revision='v2', checks=records, result_hashes=hashes)), encoding='utf-8')
+
+            expected.write_text(json.dumps(dict(revision='v2', checks=checks)), encoding='utf-8')
+            cli(2, *args)
+            trust(run)
             cli(0, *args)
             cli(1, '--strict', *args)
             run.write_text(json.dumps(results(retry=passed, race=passed)), encoding='utf-8')
+            cli(2, '--strict', *args)
+            trust(run)
             cli(0, '--strict', *args)
+            original = run.read_bytes()
+            for changed in (dict(passed, executed=2, collected=2),
+                            dict(passed, run=dict(passed['run'], workload={'states': 30}))):
+                run.write_text(json.dumps(results(retry=passed, race=changed)), encoding='utf-8')
+                cli(2, *args)
+            second = output.with_name('race.json')
+            run.write_text(json.dumps(results(retry=passed)), encoding='utf-8')
+            second.write_text(json.dumps(results(race=passed)), encoding='utf-8')
+            cli(2, *args, '--results', second)
+            trust(run, second)
+            cli(0, '--strict', *args, '--results', second)
+            cli(2, '--results', second, *args)
+            second.write_bytes(second.read_bytes() + b'\n')
+            cli(2, *args, '--results', second)
+            run.write_bytes(original)
             for change in ({'id': 'previous'}, {'input_hash': '1' * 64}, {'log_hash': '2' * 64}):
-                other = dict(checks, retry=dict(identity, **change))
-                expected.write_text(json.dumps(dict(revision='v2', checks=other)), encoding='utf-8')
+                trust(run, records=dict(checks, retry=dict(identity, **change)))
                 cli(2, '--strict', *args)
-            expected.write_text(json.dumps(dict(revision='v2', checks={'race': identity})), encoding='utf-8')
+            trust(run, records={'race': identity})
             cli(2, *args)
-            expected.write_text(json.dumps(dict(revision='v2', checks=checks)), encoding='utf-8')
+            trust(run)
             log.write_bytes(b'different')
             cli(2, *args)
             log.unlink()
@@ -331,6 +496,46 @@ class CoverageTest(unittest.TestCase):
             self.assertEqual(json.loads(output.read_text(encoding='utf-8'))['rules']['refund']['status'], 'not_run')
             run.write_text('{"revision":"v2","results":{},"results":{}}', encoding='utf-8')
             cli(2, '--results', run)
+
+    def test_remote_scenario_results_need_the_recorded_original_and_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'formal-coverage.json').write_text(json.dumps(inventory()), encoding='utf-8')
+            run, tests, expected = root / 'results.json', root / 'tests.json', root / 'expected.json'
+            run.write_text(json.dumps(results()), encoding='utf-8')
+            suite = {'revision': 'v2', 'run_id': 'suite-1', 'tests': {}}
+            remote = ('--results', run, '--expected-runs', expected)
+            with_tests = (*remote, '--scenario-results', tests)
+
+            def digest(path):
+                return hashlib.sha256(path.read_bytes()).hexdigest()
+
+            def trust(**pins):
+                record = dict(revision='v2', checks={}, result_hashes=[digest(run)], **pins)
+                expected.write_text(json.dumps(record), encoding='utf-8')
+
+            def cli(code, *args):
+                proc = subprocess.run([sys.executable, SCRIPT, *args], cwd=root, capture_output=True)
+                self.assertEqual(proc.returncode, code, proc.stderr)
+
+            tests.write_text(json.dumps(suite), encoding='utf-8')
+            pins = {'scenario_hash': digest(tests), 'scenario_run': 'suite-1'}
+            trust(**pins)
+            cli(0, *with_tests)
+            cli(2, *remote)
+            for invalid in ({}, {'scenario_hash': pins['scenario_hash']}, {'scenario_run': 'suite-1'},
+                            dict(pins, scenario_run='suite-0'), dict(pins, scenario_hash='0' * 64)):
+                with self.subTest(pins=invalid):
+                    trust(**invalid)
+                    cli(2, *with_tests)
+            trust()
+            cli(0, *remote)
+
+            tests.write_text(json.dumps({'revision': 'v2', 'tests': {}}), encoding='utf-8')
+            cli(0, '--scenario-results', tests)
+            trust(scenario_hash=digest(tests), scenario_run='suite-1')
+            cli(2, *with_tests)
+            cli(2, '--scenario-results', tests, '--output', tests)
 
 
 if __name__ == '__main__':

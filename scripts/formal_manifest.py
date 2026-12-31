@@ -38,21 +38,26 @@ def check_commands(path, data, validator):
     formal.register_commands(data, path, path.is_relative_to(formal.PROPERTIES), owners, commands)
 
 
-def observe(commands, env, scope):
-    _, minimums = formal.execution_policy()
+def observe(commands, env, scope, *, partial, require_inventory):
+    _, required, contracts = formal.execution_policy(require_inventory=require_inventory)
+    if required and scope != 'properties-extended' and (unknown := commands.keys() - required[scope]):
+        raise ValueError(f'{scope}: 규칙 목록에 없는 검사: {sorted(unknown)}')
     parent = Path('.work/tmp')
     parent.mkdir(parents=True, exist_ok=True)
     for check, argv in commands.items():
         print(f'입력 관찰: {check}', flush=True)
         with tempfile.TemporaryDirectory(dir=parent, prefix='formal-manifest-') as directory:
             tmp = Path(directory).resolve()
-            code, _ = formal.invoke_command(argv, env, scope, check, tmp, None)
-            item, _ = formal.adapter_result(tmp, check, code, minimums)
+            contract = contracts.get(check, {})
+            code, _ = formal.invoke_command(argv, env, scope, check, tmp, None, contract.get('policy', {}))
+            item, _ = formal.adapter_result(tmp, check, code, contract)
             if item['status'] != 'passed':
                 raise ValueError(f'{check}: 관찰 실행이 통과하지 않았습니다 ({item.get("reason", item["status"])})')
             paths, complete = formal.read_trace(tmp / 'reads.json')
             if not complete:
-                raise ValueError(f'{check}: 입력 관찰 불완전. 실제 의존성을 --input으로 등록하세요')
+                if not partial or not paths or argv[1:2] != ['scripts/formal_native.py']:
+                    raise ValueError(f'{check}: 입력 관찰 불완전. 실제 의존성을 --input으로 등록하세요')
+                print(f'{check}: 일부 입력만 관찰했습니다. 나머지는 --input으로 등록하세요', file=sys.stderr)
             yield from paths
 
 
@@ -65,7 +70,7 @@ def generate(args, scope, old, validator):
     elif args.add is not None:
         if len(args.add) < 2:
             raise ValueError('--add 뒤에 검사 ID와 실행 명령이 필요합니다')
-        if {'--check', '--observe', '--commands', '--add'} & set(args.add[1:]):
+        if {'--check', '--observe', '--observe-partial', '--commands', '--add'} & set(args.add[1:]):
             raise ValueError('--add는 마지막 옵션입니다. 명령의 인수와 겹치면 --commands를 사용하세요')
         commands = {**commands, args.add[0]: args.add[1:]}
     data = {'schema_version': 1, **old, 'commands': commands, 'inputs': [*old.get('inputs', [])]}
@@ -108,9 +113,10 @@ def generate(args, scope, old, validator):
     missing = candidates - files.names
     if missing:
         raise ValueError(f'Git 작업 트리에 없는 명령 입력: {sorted(missing)}')
-    if args.observe:
+    if args.observe or args.observe_partial:
         env = formal.environment({'env': [*base.get('env', []), *data.get('env', [])]})
-        candidates.update(observe(commands, env, scope))
+        candidates.update(observe(commands, env, scope, partial=args.observe_partial,
+                                  require_inventory=args.require_inventory))
         missing = candidates - files.names
         if missing:
             raise ValueError(f'Git 작업 트리에 없는 관찰 입력: {sorted(missing)}')
@@ -124,13 +130,23 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('path', type=Path, help='생성·갱신할 manifest.json 또는 extended.json')
     parser.add_argument('--check', action='store_true', help='명세를 쓰지 않고 차이가 있으면 1 반환')
-    parser.add_argument('--observe', action='store_true', help='실제로 검사 명령을 실행해 읽은 입력 수집')
+    parser.add_argument('--require-inventory', action='store_true', help='입력 관찰 시 formal-coverage.json 필수')
+    observation = parser.add_mutually_exclusive_group()
+    observation.add_argument('--observe', action='store_true', help='실제로 검사 명령을 실행해 읽은 입력 수집')
+    observation.add_argument('--observe-partial', action='store_true', help='네이티브 명령에서 관찰된 일부 입력도 추가')
     for key in ('input', 'tool', 'env'):
         parser.add_argument(f'--{key}', action='append', default=[], help='추가할 경로·도구·환경 변수 이름 (반복 가능)')
     source = parser.add_mutually_exclusive_group()
     source.add_argument('--commands', type=Path, help='빌드 도구가 내보낸 검사 ID별 인수 배열 JSON')
     source.add_argument('--add', nargs=argparse.REMAINDER, help='마지막에 지정: 검사 ID 실행 파일 [인수 ...]')
-    args = parser.parse_args(argv)
+    # argparse treats the adapter's literal "--" as its own delimiter even after REMAINDER.
+    argv = sys.argv[1:] if argv is None else argv
+    if '--add' in argv:
+        start = argv.index('--add') + 1
+        args = parser.parse_args(argv[:start])
+        args.add.extend(argv[start:])
+    else:
+        args = parser.parse_args(argv)
     path = args.path
     try:
         scope = scope_for(path)

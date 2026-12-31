@@ -11,22 +11,24 @@ docs-check:
 # 스크립트마다 별도 환경을 만들면 같은 검사도 실행과 집계 시 PATH가 달라진다.
 # `uv run --with`는 실행할 때마다 임의 이름의 환경을 PATH에 넣어 결과를 재사용할 수 없다.
 formal_python := 'uvx --python ">=3.11" --with jsonschema==4.25.1 --with markdown-it-py==4.0.0 --with mdurl==0.1.2 python'
+# 규칙 목록을 채택한 프로젝트는 '--require-inventory'로 고정한다.
+formal_inventory := ''
 
-# 실행 명세 생성·대조. --observe를 지정할 때만 검사 명령을 실행한다.
+# 실행 명세 생성·대조. --observe 또는 --observe-partial을 지정할 때만 검사 명령을 실행한다.
 formal-manifest *args:
-    @{{formal_python}} scripts/formal_manifest.py {{ if args =~ '^[A-Za-z0-9_./= -]*$' { args } else { error("경로와 옵션을 확인하세요. 복잡한 인수는 --commands 파일을 쓰세요.") } }}
+    @{{formal_python}} scripts/formal_manifest.py {{formal_inventory}} {{ if args =~ '^[A-Za-z0-9_./= -]*$' { args } else { error("경로와 옵션을 확인하세요. 복잡한 인수는 --commands 파일을 쓰세요.") } }}
 
 # 설계: 변경된 모델만 실행 (--plan, --fresh, --skill 이름)
 formal *args:
-    @{{formal_python}} scripts/formal.py {{ if args =~ '^[A-Za-z0-9_./ -]*$' { args } else { error("옵션과 스킬 이름을 확인하세요.") } }} --scope formal
+    @{{formal_python}} scripts/formal.py {{formal_inventory}} {{ if args =~ '^[A-Za-z0-9_./ -]*$' { args } else { error("옵션과 스킬 이름을 확인하세요.") } }} --scope formal
 
 # 구현: 실제 제품 코드의 속성 테스트를 언어별 도구로 실행
 properties *args:
-    @{{formal_python}} scripts/formal.py {{ if args =~ '^(--(plan|changed|jobs [0-9]+|serial [A-Za-z0-9_./-]+|subsystem [A-Za-z0-9][A-Za-z0-9_-]*)( |$))*$' { args } else { error("속성 테스트 옵션과 서브시스템 이름을 확인하세요.") } }} --scope properties
+    @{{formal_python}} scripts/formal.py {{formal_inventory}} {{ if args =~ '^(--(plan|changed|require-inventory|jobs [0-9]+|serial [A-Za-z0-9_./-]+|subsystem [A-Za-z0-9][A-Za-z0-9_-]*)( |$))*$' { args } else { error("속성 테스트 옵션과 서브시스템 이름을 확인하세요.") } }} --scope properties
 
 # 구현: 더 많은 입력이나 긴 동작 시퀀스를 별도 명세로 실행
 properties-extended *args:
-    @{{formal_python}} scripts/formal.py {{ if args =~ '^(--(plan|changed|jobs [0-9]+|serial [A-Za-z0-9_./-]+|subsystem [A-Za-z0-9][A-Za-z0-9_-]*)( |$))*$' { args } else { error("속성 테스트 옵션과 서브시스템 이름을 확인하세요.") } }} --scope properties-extended
+    @{{formal_python}} scripts/formal.py {{formal_inventory}} {{ if args =~ '^(--(plan|changed|require-inventory|jobs [0-9]+|serial [A-Za-z0-9_./-]+|subsystem [A-Za-z0-9][A-Za-z0-9_-]*)( |$))*$' { args } else { error("속성 테스트 옵션과 서브시스템 이름을 확인하세요.") } }} --scope properties-extended
 
 # 채택 시나리오·검증 규칙·경계조건 집계. 검증기를 실행하지 않는다.
 formal-coverage *args:
@@ -36,11 +38,17 @@ formal-coverage *args:
 verify: docs-check properties
     @uv run --script scripts/test_formal_workspace.py
     @uv run --script scripts/test_formal_manifest.py
+    @uv run --script scripts/test_formal_copy.py
     @uv run --script scripts/test_formal.py
     @uv run --script scripts/test_formal_coverage.py
     @uv run --script scripts/test_formal_guard.py
     @uv run --script scripts/test_formal_mutations.py
     @uv run --script scripts/test_formal_native.py
+
+# 템플릿 배포 전 실제 언어별 도구가 설치된 환경에서 실행
+verify-tools:
+    @uv run --script scripts/test_formal_tools.py
+    @uv run --script scripts/test_formal_native.py --require-tools
 
 # 이전 채택 커밋 또는 대상 브랜치와 현재 디자인 비교
 design-compare base:

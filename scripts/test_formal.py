@@ -26,6 +26,7 @@ SOURCE = Path(__file__).resolve().parent
 A = 'verify-orders'
 B = 'verify-balances'
 CHECK = '''from pathlib import Path
+import os
 import sys
 from product import limit
 
@@ -36,6 +37,7 @@ value = int(Path(f'config/{name}.txt').read_text())
 print(value)
 if value > limit:
     sys.exit(1)
+Path(os.environ['FORMAL_WORKLOAD']).write_text('{"states": 1}')
 '''
 
 
@@ -105,7 +107,7 @@ class FormalTest(unittest.TestCase):
         schema = self.root / formal.MANIFEST_SCHEMA
         schema.parent.mkdir(parents=True)
         shutil.copyfile(SOURCE.parent / formal.MANIFEST_SCHEMA, schema)
-        for file in ('formal.py', 'formal_workspace.py', 'formal_coverage.py', 'formal_python.py',
+        for file in ('formal.py', 'formal_workspace.py', 'formal_contract.py', 'formal_coverage.py', 'formal_python.py',
                      'formal_guard.py', 'formal_mutations.py', 'docs_check.py'):
             shutil.copyfile(SOURCE / file, self.root / 'scripts' / file)
         self.put('product.py', 'from rules import limit')
@@ -120,7 +122,7 @@ class FormalTest(unittest.TestCase):
 | --- | --- | --- |
 | SCN-1 | FR-1 | 한도 내 허용 |
 """)
-        self.put('formal-coverage.json', {'revision': 'v1', 'rules': [
+        self.put('formal-coverage.json', {'revision': 'v1', 'check_policy': {k: {'kind': 'model'} for k in (A, B)}, 'rules': [
             {'id': 'limit', 'source': 'rules', 'scenarios': ['limits.md:SCN-1'], 'description': 'limit',
              'coverage': 'direct', 'checks': [A, B]}]})
         for skill in (A, B):
@@ -351,6 +353,7 @@ class FormalTest(unittest.TestCase):
             })
         data = json.loads((self.root / 'formal-coverage.json').read_bytes())
         data['rules'][0]['properties'] = {'coverage': 'direct', 'checks': [key]}
+        data['check_policy'][key] = {'kind': 'test'}
         self.put('formal-coverage.json', data)
 
     def test_native_changes_do_not_recheck_models_or_borrow_their_verdicts(self):
@@ -443,9 +446,115 @@ class FormalTest(unittest.TestCase):
         self.put('formal-coverage.json', dict(inventory, revision='v2'))
         self.coverage('--strict', expected=1)
         self.assertCountEqual(formal.read(summary)['missing_results'], [A, B])
+        self.runs(A, B, B)
         self.formal()
+        self.runs()
         self.coverage('--strict')
-        self.assertEqual(formal.read(summary)['results'][A]['run']['revision'], 'v2')
+        adopted = formal.read(summary)['results'][A]['run']
+        self.assertEqual(adopted, dict(first['run'], origin='reused', revision='v2', source_revision='v1'))
+        self.invoke(formal_coverage.main, ('--results', '.work/reports/formal/formal.json', '--strict'), 0)
+        self.put('.work/stale.json', {'revision': 'v1', 'results': {A: first}})
+        self.invoke(formal_coverage.main, ('--results', '.work/stale.json'), 2)
+        self.formal('--fresh')
+        self.runs(A, B)
+        self.coverage('--strict')
+        self.assertNotIn('source_revision', formal.read(summary)['results'][A]['run'])
+
+    def test_catalog_change_only_rechecks_the_affected_command_within_a_model(self):
+        self.property_suite()
+        path = self.file(A, 'manifest.json')
+        manifest = formal.read(self.root / path)
+        manifest['commands']['retry'] = [*manifest['commands'][A], 'retry']
+        self.put(path, manifest)
+        data = formal.read(self.root / formal.INVENTORY)
+        data['rules'].append({'id': 'retry', 'source': 'orders', 'scenarios': ['limits.md:SCN-1'],
+                              'description': 'retry once', 'coverage': 'direct', 'checks': ['retry']})
+        data['check_policy']['retry'] = {'kind': 'model'}
+        self.put(formal.INVENTORY, data)
+        self.formal()
+        self.formal('--scope', 'properties')
+        self.runs(A, A, B, 'native')
+        receipt = self.root / formal.OUTPUT / 'formal.json'
+        original = formal.read(receipt)['results']
+        data['revision'] = 'v2'
+        data['rules'][1]['description'] = 'retry after commit'
+        self.put(formal.INVENTORY, data)
+        self.assertIn('retry', self.formal('--plan'))
+        self.formal('--jobs', '2')
+        self.runs(A)
+        batch = formal.read(receipt)
+        self.assertEqual((batch['metrics']['executed'], batch['metrics']['reused']), (1, 2))
+        for key in (A, B):
+            self.assertEqual(batch['results'][key]['run'],
+                             dict(original[key]['run'], origin='reused', revision='v2', source_revision='v1'))
+        retry = batch['results']['retry']
+        self.assertEqual((retry['run']['origin'], retry['evidence']), ('executed', original['retry']['evidence']))
+        self.assertNotEqual(retry['run']['input_hash'], original['retry']['run']['input_hash'])
+        self.assertIn('변경 없음', self.formal('--scope', 'properties', '--changed'))
+        self.coverage('--strict', expected=1)
+        self.formal('--scope', 'properties')
+        self.coverage('--strict')
+        self.formal()
+        self.runs('native')
+        data['rules'][1]['description'] = 'retry twice'
+        self.put(formal.INVENTORY, data)
+        self.coverage('--strict', expected=1)
+        self.assertEqual(formal.read(self.root / formal_coverage.DEFAULT_OUTPUT)['missing_results'], ['retry'])
+        self.formal()
+        self.runs(A)
+        self.coverage('--strict')
+        self.put(f'config/{A}.txt', '2')
+        self.formal()
+        self.runs(A, A)
+
+    def test_adopted_inventory_is_required_even_for_plans_and_extended_runs(self):
+        self.property_suite()
+        for scope in ('formal', 'properties', 'properties-extended'):
+            self.formal('--scope', scope, '--require-inventory', '--plan')
+        (self.root / formal.INVENTORY).unlink()
+        for scope in ('formal', 'properties', 'properties-extended'):
+            for options in (['--plan'], []):
+                with self.subTest(scope=scope, options=options):
+                    message = self.formal('--scope', scope, '--require-inventory', *options, expected=2)
+                    self.assertIn('formal-coverage.json', message)
+        self.runs()
+
+    def test_risk_state_and_class_hits_are_required_independently_of_totals(self):
+        self.property_suite()
+        data = formal.read(self.root / formal.INVENTORY)
+        key = 'orders/limit'
+        data['check_policy'][A]['required_states'] = {'at_limit': 1}
+        data['check_policy'][key] = {'kind': 'generated', 'required_classes': {'at_limit': 1}}
+        self.put(formal.INVENTORY, data)
+        self.assertIn('state_hits.at_limit', self.formal(expected=2))
+        self.put(self.file(A, 'check.py'), CHECK + '''
+import json
+Path(os.environ['FORMAL_WORKLOAD']).write_text(json.dumps(
+    {'states': 1, 'state_hits': {'at_limit': int(value == limit)}}))
+''')
+        self.put('tests/properties/check.py', PROPERTY_CHECK + '''
+        import os, json
+        hits = 0
+        for amount in range(1, value + 1):
+            self.assertLessEqual(amount, limit)
+            hits += amount == limit
+        Path(os.environ['FORMAL_WORKLOAD']).write_text(json.dumps(
+            {'cases': value, 'class_hits': {'at_limit': hits}}))
+''')
+        self.assertIn('state_hits.at_limit', self.formal(expected=2))
+        self.assertIn('class_hits.at_limit', self.formal('--scope', 'properties', expected=2))
+        self.coverage('--strict', expected=1)
+        self.put(f'config/{A}.txt', '4')
+        self.put('config/native.txt', '4')
+        self.formal()
+        self.formal('--scope', 'properties')
+        self.coverage('--strict')
+        data['check_policy'][key]['required_classes']['at_limit'] = 2
+        self.put(formal.INVENTORY, data)
+        self.assertIn('class_hits.at_limit', self.formal('--scope', 'properties', '--changed', expected=2))
+        self.put('config/native.txt', '5')
+        self.formal('--scope', 'properties', expected=1)
+        self.assertEqual(formal.read(self.root / formal.OUTPUT / 'properties.json')['properties'][key]['status'], 'failed')
 
     def test_group_selection_shared_changes_and_unknown_inputs(self):
         shutil.copyfile(SOURCE.parent / 'justfile', self.root / 'justfile')
@@ -459,6 +568,7 @@ class FormalTest(unittest.TestCase):
                 'commands': {key: [sys.executable, 'scripts/formal_python.py', 'tests/properties/check.py', key]}})
         data = formal.read(self.root / 'formal-coverage.json')
         data['rules'][0]['properties'] = {'coverage': 'direct', 'checks': ['orders', 'inventory']}
+        data['check_policy'].update({key: {'kind': 'test'} for key in ('orders', 'inventory')})
         data['protection'] = {'rules': ['limit'], 'scenarios': []}
         self.put('formal-coverage.json', data)
         self.cmd('just', 'properties', '--changed', '--plan', '--jobs', '2', '--serial', 'inventory')
@@ -519,12 +629,82 @@ class FormalTest(unittest.TestCase):
         self.runs('native')
         self.assertIn('변경 없음', self.formal('--scope', 'properties', '--changed'))
 
+    def test_catalog_catches_disappearing_groups_outside_the_property_folder(self):
+        self.property_suite()
+        path = 'tests/properties/refunds/manifest.json'
+        key = 'refunds/retry'
+        self.put('tests/refund.py', PROPERTY_CHECK)
+        self.put(path, {'schema_version': 1, 'inputs': ['tests/refund.py', 'implementation.py',
+                                                       'scripts/formal_python.py', 'config/native.txt'],
+                        'commands': {key: [sys.executable, 'scripts/formal_python.py', 'tests/refund.py', 'native']}})
+        args = ('--scope', 'properties')
+        self.assertIn(f"미등록 ['{key}']", self.formal(*args, '--plan', expected=2))
+        data = formal.read(self.root / formal.INVENTORY)
+        data['rules'][0]['boundaries'] = [
+            {'id': 'retry', 'description': 'retry', 'coverage': 'none', 'note': '구현만 검사',
+             'properties': {'coverage': 'direct', 'checks': [key]}}]
+        data['check_policy'][key] = {'kind': 'test'}
+        self.put(formal.INVENTORY, data)
+        self.formal(*args)
+        self.runs('native', 'native')
+        (self.root / path).unlink()
+        for options in (('--changed', '--plan'), ('--subsystem', 'refunds'), ()):
+            self.assertIn(f"누락 ['{key}']", self.formal(*args, *options, expected=2))
+        self.assertIn(key, self.coverage('--strict', expected=2))
+        self.runs()
+        self.formal()
+        self.runs(A, B)
+        shutil.rmtree(self.root / formal.SKILLS / B)
+        self.assertIn(f"누락 ['{B}']", self.formal('--plan', expected=2))
+        self.runs()
+
+    def test_expected_method_ids_cannot_be_replaced_by_equal_counts(self):
+        self.property_suite()
+        key = 'orders/limit'
+        policy = formal.read(self.root / formal.INVENTORY)
+        policy['check_policy'][key]['test_ids'] = ['Limit.test_limit']
+        self.put(formal.INVENTORY, policy)
+        self.formal()
+        self.formal('--scope', 'properties')
+        self.coverage('--strict')
+        self.put('tests/properties/check.py', PROPERTY_CHECK.replace('test_limit', 'test_other'))
+        self.formal('--scope', 'properties', '--changed', expected=2)
+        item = formal.read(self.root / formal.OUTPUT / 'properties.json')['properties'][key]
+        self.assertEqual((item['status'], item['executed'], item['test_ids']), ('not_run', 1, ['Limit.test_other']))
+        self.assertIn('Limit.test_limit', item['reason'])
+        self.coverage('--strict', expected=1)
+        self.put('config/native.txt', '9')
+        self.formal('--scope', 'properties', expected=1)
+        self.assertEqual(formal.read(self.root / formal.OUTPUT / 'properties.json')['properties'][key]['status'], 'failed')
+
+    def test_check_kind_change_invalidates_reuse_and_demands_its_own_evidence(self):
+        self.formal()
+        self.runs(A, B)
+        data = formal.read(self.root / formal.INVENTORY)
+        data['check_policy'][A] = {'kind': 'proof'}
+        self.put(formal.INVENTORY, data)
+        self.coverage('--strict', expected=1)
+        self.assertIn('proofs', self.formal(expected=2))
+        self.runs(A)
+        self.put(self.file(A, 'check.py'), CHECK.replace('"states"', '"proofs"'))
+        self.formal()
+        self.runs(A)
+        self.coverage('--strict')
+        self.put(self.file(A, 'check.py'), CHECK.split('Path(os.environ')[0])
+        self.assertIn('proofs', self.formal(expected=2))
+        data['check_policy'][A] = {'kind': 'model'}
+        self.put(formal.INVENTORY, data)
+        self.assertIn('states', self.formal(expected=2))
+
     def test_generated_cases_are_not_method_counts_and_under_budget_never_passes(self):
         self.property_suite()
         source = 'tests/properties/check.py'
         key = 'orders/limit'
         path = self.root / formal.OUTPUT / 'properties.json'
         policy = formal.read(self.root / formal.INVENTORY)
+        policy['check_policy'][key] = {'kind': 'generated'}
+        self.put(formal.INVENTORY, policy)
+        self.assertIn('cases', self.formal('--scope', 'properties', expected=2))
         write_cases = '\nimport os\nPath(os.environ["FORMAL_WORKLOAD"]).write_text(\'{"cases":%d}\')\n'
         self.put(source, PROPERTY_CHECK + write_cases % 0)
         self.formal('--scope', 'properties', expected=2)
@@ -550,6 +730,79 @@ class FormalTest(unittest.TestCase):
         self.put('config/extended.txt', '3')
         self.formal('--scope', 'properties-extended', expected=2)
         self.assertEqual(formal.read(path.with_name('properties-extended.json'))['properties'][key]['status'], 'not_run')
+
+    def test_generated_method_without_judgments_is_not_covered_by_sibling(self):
+        self.property_suite()
+        data = formal.read(self.root / formal.INVENTORY)
+        key = 'orders/limit'
+        data['minimums'] = {key: {'cases': 3}}
+        data['check_policy'][key] = {'kind': 'generated', 'test_ids': ['Limits.test_normal', 'Limits.test_edge']}
+        self.put(formal.INVENTORY, data)
+        self.put('tests/properties/check.py', '''import json, os, unittest
+from pathlib import Path
+from implementation import limit
+
+class Limits(unittest.TestCase):
+    counts = {}
+
+    def check_amounts(self, amounts):
+        for amount in amounts:
+            self.assertLessEqual(amount, limit)
+            key = "Limits." + self._testMethodName
+            self.counts[key] = self.counts.get(key, 0) + 1
+
+    def test_normal(self):
+        self.check_amounts(range(1, limit))
+
+    def test_edge(self):
+        self.check_amounts(range(limit, int(Path("config/native.txt").read_text()) + 1))
+
+    @classmethod
+    def tearDownClass(cls):
+        Path(os.environ["FORMAL_WORKLOAD"]).write_text(json.dumps({
+            "cases": sum(cls.counts.values()), "test_cases": cls.counts}))
+''')
+        self.assertIn('test_cases', self.formal('--scope', 'properties', expected=2))
+        receipt = self.root / formal.OUTPUT / 'properties.json'
+        failed = formal.read(receipt)['properties'][key]
+        self.assertEqual((failed['status'], failed['executed'], failed['run']['workload']['cases']), ('not_run', 2, 3))
+        self.put('config/native.txt', '4')
+        self.formal('--scope', 'properties')
+        passed = formal.read(receipt)['properties'][key]
+        self.assertEqual(passed['run']['workload']['test_cases'], {'Limits.test_normal': 3, 'Limits.test_edge': 1})
+        self.formal()
+        self.coverage('--strict')
+
+    def test_invalid_measurements_preserve_the_observed_counterexample(self):
+        self.put(self.file(A, 'check.py'), CHECK.replace('if value > limit:', '''
+Path(os.environ['FORMAL_WORKLOAD']).write_text('{"states":-1}')
+if value > limit:'''))
+        self.put(f'config/{A}.txt', '9')
+        self.formal(expected=1)
+        self.coverage('--strict', expected=1)
+        result = formal.read(self.root / formal_coverage.DEFAULT_OUTPUT)['results'][A]
+        self.assertEqual((result['status'], result['executed']), ('failed', 1))
+        self.assertIn('통계 수집 오류', result['reason'])
+        self.assertIn('states', result['reason'])
+        self.assertNotIn('workload', result['run'])
+        self.assertIn('9', (self.root / result['evidence']).read_text())
+        self.runs(A, B)
+        self.formal(expected=1)
+        self.runs(A)
+
+    def test_reporting_edits_only_rerun_checks_using_the_reporter(self):
+        path = self.root / self.file(A, 'manifest.json')
+        data = formal.read(path)
+        data['inputs'].append('scripts/formal_coverage.py')
+        self.put(path, data)
+        self.formal()
+        self.runs(A, B)
+        self.put('scripts/formal_coverage.py', 'print("new output")')
+        self.formal()
+        self.runs(A)
+        self.put('scripts/formal_guard.py', 'print("new guard")')
+        self.formal()
+        self.runs()
 
     def test_model_limit_changes_invalidate_only_the_affected_group(self):
         self.put(self.file(A, 'check.py'), CHECK + '''
@@ -622,6 +875,7 @@ subprocess.run([sys.executable, '-V'], check=True)
         self.put(path, data)
         data = formal.read(self.root / 'formal-coverage.json')
         data['rules'][0]['properties']['checks'].append('orders/child')
+        data['check_policy']['orders/child'] = {'kind': 'test'}
         self.put('formal-coverage.json', data)
         self.formal()
         self.formal('--scope', 'properties')
@@ -704,9 +958,11 @@ scratch.write_text(sys.argv[2])
 print(scratch.read_text())
 if int(Path(f'config/{sys.argv[1]}.txt').read_text()) > limit:
     sys.exit(1)
+Path(os.environ['FORMAL_WORKLOAD']).write_text('{"states": 1}')
 ''')
         inventory = formal.read(self.root / 'formal-coverage.json')
         inventory['rules'][0]['checks'] = [*checks, A]
+        inventory['check_policy'] = {key: {'kind': 'model'} for key in [*checks, A]}
         self.put('formal-coverage.json', inventory)
         args = ('--jobs', '2', '--serial', 'exclusive')
         self.formal(*args, '--plan')
@@ -715,7 +971,7 @@ if int(Path(f'config/{sys.argv[1]}.txt').read_text()) > limit:
         lock, active, finished, folders = Lock(), set(), set(), set()
         launch = formal.invoke_command
 
-        def coordinated(argv, env, scope, check, tmp, stream):
+        def coordinated(argv, env, scope, check, tmp, stream, policy):
             with lock:
                 if check == 'exclusive':
                     self.assertEqual(finished, set(checks[:-1]))
@@ -728,7 +984,7 @@ if int(Path(f'config/{sys.argv[1]}.txt').read_text()) > limit:
                 self.assertLessEqual(len(active), 2)
             if check in checks[:-1]:
                 rendezvous.wait()
-            result = launch(argv, env, scope, check, tmp, stream)
+            result = launch(argv, env, scope, check, tmp, stream, policy)
             with lock:
                 active.remove(check)
                 finished.add(check)

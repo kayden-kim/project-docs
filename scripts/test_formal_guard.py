@@ -42,7 +42,10 @@ def summary(*rules, checks=None, tests=TESTS, protected=('refund',), scenarios=(
                     run[axis][check] = evidence(states[check], scope, 'v1')
     scenario_tests = None if tests is None else {'revision': 'v1', 'tests': {
         name: {'status': status, 'scenarios': tags, 'evidence': 'ci'} for name, (status, tags) in tests.items()}}
-    result = report({'revision': 'v1', 'rules': list(rules)}, run, adopted=ADOPTED, tests=scenario_tests)
+    policy = {key: {'kind': 'model'} for key in run['results']}
+    policy.update({key: {'kind': 'test'} for key in run['properties']})
+    result = report({'revision': 'v1', 'rules': list(rules), 'check_policy': policy},
+                    run, adopted=ADOPTED, tests=scenario_tests)
     result['protection'] = {'rules': list(protected), 'scenarios': list(scenarios)}
     return result
 
@@ -104,6 +107,25 @@ class GuardTest(unittest.TestCase):
         typo = summary(protected=('refnud',))
         self.assert_messages(regressions(summary(protected=()), typo),
                              ('설계 규칙 refnud',), ('구현 규칙 refnud',))
+
+    def test_protected_check_cannot_silently_switch_kinds_or_drop_required_methods(self):
+        old = summary()
+        old['check_policy']['native'] = {'kind': 'generated', 'test_ids': ['once', 'retry']}
+        current = summary()
+        self.assert_messages(regressions(old, current), ('native', 'generated', 'test'), ('native', 'once', 'retry'))
+        current['check_policy']['native'] = {'kind': 'generated', 'test_ids': ['retry', 'once', 'lost_reply']}
+        self.assertEqual(regressions(old, current), [])
+
+    def test_reduced_hit_requirements_and_removed_names_are_protected(self):
+        before = summary()
+        before['check_policy']['retry']['required_states'] = {'stored': 1}
+        before['check_policy']['native'] = {'kind': 'generated', 'required_classes': {'repeat': 10}}
+        after = deepcopy(before)
+        after['check_policy']['native']['required_classes']['repeat'] = 11
+        self.assertEqual(regressions(before, after), [])
+        after['check_policy']['native']['required_classes']['repeat'] = 9
+        del after['check_policy']['retry']['required_states']
+        self.assert_messages(regressions(before, after), ('native', 'repeat', '10 → 9'), ('retry', 'stored', '삭제'))
 
     def test_minimums_protect_bounds_not_the_observed_depth(self):
         old = summary()

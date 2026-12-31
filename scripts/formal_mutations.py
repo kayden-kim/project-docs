@@ -1,22 +1,14 @@
 """Judge injected-defect (mutation) runs against the normal results of a coverage report."""
 
+import re
+
+if __package__:
+    from .formal_contract import STATUSES, fields, text
+else:
+    from formal_contract import STATUSES, fields, text
+
 AXES = ('design', 'properties')
-STATUSES = ('passed', 'failed', 'not_run')
 VERDICTS = ('detected', 'survived', 'inconclusive', 'not_run')
-
-
-def fields(item, required, where):
-    if not isinstance(item, dict):
-        raise ValueError(f'{where}: 객체가 필요합니다')
-    missing = required - item.keys()
-    unknown = item.keys() - required
-    if missing or unknown:
-        raise ValueError(f'{where}: 누락 {sorted(missing)}, 알 수 없는 필드 {sorted(unknown)}')
-
-
-def text(value, where):
-    if not isinstance(value, str) or not value or value.strip() != value:
-        raise ValueError(f'{where}: 앞뒤 공백 없는 문자열이 필요합니다')
 
 
 def summarize(catalog, runs, report):
@@ -26,7 +18,7 @@ def summarize(catalog, runs, report):
         raise ValueError('변이 목록: 변이 ID별 객체가 필요합니다')
     for key, spec in catalog.items():
         text(key, '변이 ID')
-        fields(spec, {'axis', 'target', 'check', 'description', 'expected'}, key)
+        fields(spec, {'axis', 'target', 'check', 'description', 'expected'}, set(), key)
         for name, value in spec.items():
             text(value, f'{key}.{name}')
         axis, target = spec['axis'], spec['target']
@@ -40,7 +32,7 @@ def summarize(catalog, runs, report):
 
     records = {}
     if runs is not None:
-        fields(runs, {'revision', 'mutations'}, '변이 실행 결과')
+        fields(runs, {'revision', 'mutations'}, set(), '변이 실행 결과')
         if runs['revision'] != report['revision']:
             raise ValueError('규칙 목록과 변이 실행 결과의 revision이 다릅니다')
         records = runs['mutations']
@@ -62,14 +54,19 @@ def summarize(catalog, runs, report):
         if key in records:
             record = records[key]
             required = {'status', 'evidence', 'baseline_run'}
-            if isinstance(record, dict) and record.get('status') == 'failed':
-                required.add('failure')
-            fields(record, required, key)
+            if isinstance(record, dict):
+                if record.get('status') == 'failed':
+                    required.add('failure')
+                if record.get('status') != 'not_run' and 'log_hash' in record:
+                    required.add('log_hash')
+            fields(record, required, set(), key)
             for name, value in record.items():
                 text(value, f'{key}.{name}')
             status = record['status']
             if status not in STATUSES:
                 raise ValueError(f'{key}.status: {STATUSES} 중 하나여야 합니다')
+            if 'log_hash' in record and not re.fullmatch('[0-9a-f]{64}', record['log_hash']):
+                raise ValueError(f'{key}.log_hash: 소문자 SHA-256 지문이 필요합니다')
             if result is not None and record['baseline_run'] != result['run']['id']:
                 raise ValueError(f'{key}: baseline_run이 정상 검사의 실행 ID와 다릅니다')
             if status != 'not_run':

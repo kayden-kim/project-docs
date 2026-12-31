@@ -23,13 +23,22 @@ def model():
     return dict(status='failed' if code else 'passed', collected=1, executed=1, skipped=0)
 
 
+def test_ids(suite):
+    for test in suite:
+        if isinstance(test, unittest.TestSuite):
+            yield from test_ids(test)
+        else:
+            yield test.id().removeprefix('_formal_tests.')
+
+
 def properties():
     spec = spec_from_file_location('_formal_tests', sys.argv[0])
     module = module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     suite = unittest.TestLoader().loadTestsFromModule(module)
-    collected = suite.countTestCases()
+    ids = list(test_ids(suite)) if os.environ.get('FORMAL_COLLECT_IDS') == '1' else None
+    collected = len(ids) if ids is not None else suite.countTestCases()
     result = unittest.TextTestRunner().run(suite)
     # A skipped subtest must not cancel an assertion failure in the same method.
     failed = {id(getattr(test, 'test_case', test)) for test, _ in result.failures}
@@ -46,6 +55,8 @@ def properties():
         return dict(status='not_run', reason='테스트 준비·실행 오류 또는 예상하지 않은 성공', **counts)
     if not collected or result.skipped or result.expectedFailures or result.testsRun != collected:
         return dict(status='not_run', reason='검사 0건, 건너뛰기 또는 실행 누락', **counts)
+    if ids is not None:
+        counts['test_ids'] = ids
     return dict(status='passed', **counts)
 
 

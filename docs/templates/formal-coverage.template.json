@@ -1,11 +1,21 @@
 {
   "revision": "orders-v2",
+  "check_policy": {
+    "cancel/concurrent/RefundOnce": {"kind": "model"},
+    "cancel/retry/RefundOnce": {"kind": "model", "required_states": {"reply-lost": 1}},
+    "orders/refund-once": {
+      "kind": "generated",
+      "test_ids": ["Refund.test_once"],
+      "required_classes": {"duplicate-request": 10}
+    }
+  },
   "minimums": {
     "orders/refund-once": {"cases": 100}
   },
   "protection": {
     "rules": ["refund-once"],
-    "scenarios": ["orders.md:SCN-1", "orders.md:SCN-2"]
+    "scenarios": ["orders.md:SCN-1", "orders.md:SCN-2"],
+    "mutations": ["retry-without-history"]
   },
   "mutations": {
     "retry-without-history": {

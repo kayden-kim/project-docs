@@ -6,50 +6,24 @@
 
 import argparse
 import json
-import math
 import re
 import subprocess
 import sys
 from collections import Counter
-from datetime import datetime
 from pathlib import Path
 
+if __name__ == '__main__':
+    sys.dont_write_bytecode = True
 
-LEVELS = ('direct', 'partial', 'none', 'unclassified')
-STATUSES = ('passed', 'failed', 'not_run')
-MINIMUM_FIELDS = {'cases', 'depth_limit', 'sequence_limit', 'concurrency'}
+if __package__:
+    from .formal_contract import (LEVELS, STATUSES, catalog, fields, inventory, read, text,
+                                  unique_ids, validate_evidence, validate_workload)
+else:
+    from formal_contract import (LEVELS, STATUSES, catalog, fields, inventory, read, text,
+                                 unique_ids, validate_evidence, validate_workload)
+
+
 DEFAULT_OUTPUT = Path('.work/reports/formal-coverage/summary.json')
-
-
-def unique_keys(pairs):
-    data = {}
-    for key, value in pairs:
-        if key in data:
-            raise ValueError(f'중복 키: {key}')
-        data[key] = value
-    return data
-
-
-def read(path):
-    try:
-        return json.loads(path.read_text(encoding='utf-8-sig'), object_pairs_hook=unique_keys)
-    except ValueError as error:
-        raise ValueError(f'{path}: {error}') from error
-
-
-def fields(item, required, optional, where):
-    if not isinstance(item, dict):
-        raise ValueError(f'{where}: 객체가 필요합니다')
-    missing = required - item.keys()
-    unknown = item.keys() - required - optional
-    if missing or unknown:
-        raise ValueError(f'{where}: 누락 {sorted(missing)}, 알 수 없는 필드 {sorted(unknown)}')
-
-
-def text(value, where):
-    if not isinstance(value, str) or not value.strip() or value.strip() != value:
-        raise ValueError(f'{where}: 앞뒤 공백 없는 문자열이 필요합니다')
-    return value
 
 
 def adopted_scenarios(root):
@@ -72,155 +46,6 @@ def adopted_scenarios(root):
             {name: cell.content.strip() for name, cell in entry.row.cells.items()}
         for (path, ident), entry in entries.items() if entry.adopted
     }
-
-
-def unique_ids(values, where):
-    if not isinstance(values, list):
-        raise ValueError(f'{where}: ID 배열이 필요합니다')
-    for value in values:
-        text(value, where)
-    if len(set(values)) != len(values):
-        raise ValueError(f'{where}: 중복 ID')
-    return sorted(values)
-
-
-def inventory(data, implementation=False):
-    fields(data, {'revision', 'rules'}, {'scenario_exclusions', 'protection', 'mutations', 'minimums'}, '목록')
-    text(data['revision'], 'revision')
-    rows = {'rules': {}, 'boundaries': {}}
-
-    def collect(items, parent=None):
-        group = 'rules' if parent is None else 'boundaries'
-        if not isinstance(items, list):
-            raise ValueError(f'{parent or group}: {group}는 배열이어야 합니다')
-        for index, item in enumerate(items):
-            where = f'{parent or group}[{index}]'
-            required = {'id', 'description', 'coverage'}
-            optional = {'checks', 'note', 'properties', 'scenarios'}
-            if parent is None:
-                required.add('source')
-                optional.update(('boundaries', 'basis'))
-            fields(item, required, optional, where)
-            for key in required:
-                text(item[key], f'{where}.{key}')
-            name = item['id']
-            if '/' in name:
-                raise ValueError(f'{where}: ID에는 /를 쓸 수 없습니다')
-            key = name if parent is None else f'{parent}/{name}'
-            if key in rows[group]:
-                raise ValueError(f'중복 ID: {key}')
-            original = item
-            if implementation:
-                item = original.get('properties', {'coverage': 'unclassified', 'note': '구현 대응 미분류'})
-                fields(item, {'coverage'}, {'checks', 'note'}, f'{key}.properties')
-            level = item['coverage']
-            if level not in (*LEVELS, 'not_applicable'):
-                raise ValueError(f'{key}: 알 수 없는 대응 수준')
-            if level != 'direct' or 'note' in item:
-                text(item.get('note'), f'{key}.note')
-            checks = unique_ids(item.get('checks', []), f'{key}.checks')
-            if bool(checks) != (level in ('direct', 'partial')):
-                raise ValueError(f'{key}: 직접·부분 대응에만 비어 있지 않은 checks 배열이 필요합니다')
-            row = {k: v for k, v in item.items() if k not in ('boundaries', 'checks', 'properties')}
-            if not implementation:
-                if parent is None:
-                    row['scenarios'] = unique_ids(item.get('scenarios'), f'{key}.scenarios')
-                    if not row['scenarios'] or 'basis' in item:
-                        text(item.get('basis'), f'{key}.basis')
-                elif 'scenarios' in item:
-                    refs = unique_ids(item['scenarios'], f'{key}.scenarios')
-                    if not refs or not set(refs).issubset(rows['rules'][parent]['scenarios']):
-                        raise ValueError(f'{key}: 상위 규칙에 연결한 시나리오 중 하나 이상을 지정하세요')
-                    row['scenarios'] = refs
-            if checks:
-                row['checks'] = checks
-            rows[group][key] = row
-            if parent is None:
-                collect(original.get('boundaries', []), key)
-
-    collect(data['rules'])
-    return rows
-
-
-def validate_counts(item, key):
-    status = item['status']
-    if status not in STATUSES:
-        raise ValueError(f'{key}: status는 {STATUSES} 중 하나여야 합니다')
-    collected, executed, skipped = (item[k] for k in ('collected', 'executed', 'skipped'))
-    if any(type(n) is not int or n < 0 for n in (collected, executed, skipped)) or executed + skipped > collected:
-        raise ValueError(f'{key}: 수집·실행·건너뛰기 건수가 올바르지 않습니다')
-    if (status == 'passed' and (not executed or executed != collected)) or (status == 'failed' and not executed):
-        raise ValueError(f'{key}: 검사 누락 또는 0건을 통과·반례로 보고할 수 없습니다')
-    if status == 'not_run' or 'reason' in item:
-        text(item.get('reason'), f'{key}.reason')
-    if 'replay' in item:
-        text(item['replay'], f'{key}.replay')
-
-
-def validate_minimums(minimums):
-    if not isinstance(minimums, dict):
-        raise ValueError('minimums: 검사 ID별 최소 조건이 필요합니다')
-    for check, limits in minimums.items():
-        text(check, 'minimums')
-        fields(limits, set(), MINIMUM_FIELDS, f'minimums.{check}')
-        if not limits or any(type(value) is not int or value < 1 for value in limits.values()):
-            raise ValueError(f'minimums.{check}: 하나 이상의 양의 정수 하한이 필요합니다')
-    return minimums
-
-
-def workload_problem(workload, minimums):
-    # Optional telemetry is not a count of zero. Explicit zero never proves coverage.
-    for name in ('cases', 'states'):
-        if workload.get(name) == 0:
-            return f'{name}: 실제 검사 0건'
-    for name, minimum in minimums.items():
-        if name not in workload:
-            return f'{name}: 필수 통계 누락 (최소 {minimum})'
-        if workload[name] < minimum:
-            return f'{name}: 최소 조건 미달 ({workload[name]} < {minimum})'
-    return ''
-
-
-def validate_workload(data, key):
-    fields(data, set(), MINIMUM_FIELDS | {'states', 'depth', 'bounds'}, f'{key}.workload')
-    if not data:
-        raise ValueError(f'{key}: 빈 탐색 통계입니다')
-    for name, value in data.items():
-        if name == 'bounds':
-            text(value, f'{key}.bounds')
-        elif type(value) is not int or value < 0:
-            raise ValueError(f'{key}.{name}: 음수가 아닌 정수가 필요합니다')
-    return data
-
-
-def validate_evidence(result, key, revision, axis, minimums):
-    fields(result, {'status', 'collected', 'executed', 'skipped', 'evidence', 'run'}, {'reason', 'replay'}, key)
-    validate_counts(result, key)
-    text(result['evidence'], f'{key}.evidence')
-    run = result['run']
-    fields(run, {'id', 'at', 'revision', 'scope', 'origin', 'observed', 'input_hash', 'log_hash'},
-           {'duration_ms', 'workload'}, f'{key}.run')
-    if 'duration_ms' in run:
-        duration = run['duration_ms']
-        if type(duration) not in (float, int) or duration < 0 or (type(duration) is float and not math.isfinite(duration)):
-            raise ValueError(f'{key}: 실행 시간이 올바르지 않습니다')
-    if 'workload' in run:
-        validate_workload(run['workload'], key)
-    if result['status'] == 'passed':
-        if problem := workload_problem(run.get('workload', {}), minimums):
-            raise ValueError(f'{key}: {problem}인 결과는 통과가 아닙니다')
-    if run['scope'] != ('formal' if axis == 'results' else 'properties'):
-        raise ValueError(f'{key}: 설계·기본 구현 결과를 다른 실행 범위로 대체할 수 없습니다')
-    if run['origin'] == 'reused' and (axis != 'results' or result['status'] != 'passed'):
-        raise ValueError(f'{key}: 통과한 설계 검사만 재사용할 수 있습니다')
-    if run['revision'] != revision or run['origin'] not in ('executed', 'reused', 'previous'):
-        raise ValueError(f'{key}: 실행 버전 또는 출처가 올바르지 않습니다')
-    if type(run['observed']) is not bool or (not run['observed'] and run['origin'] != 'executed'):
-        raise ValueError(f'{key}: 입력 관찰이 불완전한 결과는 재사용할 수 없습니다')
-    for field in ('id', 'input_hash', 'log_hash', 'at'):
-        text(run[field], f'{key}.run.{field}')
-    if datetime.fromisoformat(run['at']).tzinfo is None:
-        raise ValueError(f'{key}: 실행 시각에 시간대가 필요합니다')
 
 
 def merge_results(parts, revision):
@@ -250,6 +75,81 @@ def merge_results(parts, revision):
     return merged
 
 
+def read_receipts(paths, expected):
+    if expected is None:
+        return [read(path) for path in paths]
+    fields(expected, {'revision', 'checks', 'result_hashes'},
+           {'mutations_hash', 'scenario_hash', 'scenario_run'}, '기대 실행')
+    hashes = expected['result_hashes']
+    if not isinstance(hashes, list) or len(hashes) != len(paths) or not all(
+            isinstance(value, str) and re.fullmatch('[0-9a-f]{64}', value) for value in hashes):
+        raise ValueError('result_hashes: --results 순서대로 원본 파일별 SHA-256 지문이 필요합니다')
+    # Parse exactly the bytes checked against the independent CI record, before merging.
+    return [read(path, expected_hash=value) for path, value in zip(paths, hashes, strict=True)]
+
+
+def read_scenario_results(path, expected):
+    """Remote scenario results need their own original hash and run ID from the CI record."""
+    if path is None:
+        if expected is not None and expected.keys() & {'scenario_hash', 'scenario_run'}:
+            raise ValueError('기대 실행에 등록된 시나리오 결과가 누락되었습니다')
+        return None
+    checksum = None
+    if expected is not None:
+        checksum = text(expected.get('scenario_hash'), 'scenario_hash')
+        run_id = text(expected.get('scenario_run'), 'scenario_run')
+    tests = read(path, expected_hash=checksum)
+    if tests is None:
+        raise ValueError('입력 파일은 null일 수 없습니다')
+    if expected is not None and (not isinstance(tests, dict) or tests.get('run_id') != run_id):
+        raise ValueError('scenario_run: 기대한 실행 ID와 시나리오 결과의 run_id가 다릅니다')
+    return tests
+
+
+def file_identity(path):
+    """Spelling, links and letter case can name one file, so compare the file itself."""
+    try:
+        info = Path(path).stat()
+    except (OSError, ValueError):
+        return None
+    return info.st_dev, info.st_ino
+
+
+def verify_evidence_files(result, mutations, output):
+    """Keep the report off its evidence, and match each protected detection to its own unchanged log."""
+    normal = [item['evidence'] for axis in (result, result['properties']) for item in axis['results'].values()]
+    records = mutations['mutations'] if mutations is not None else {}
+    # A not_run record carries a reason instead of a log, and stays unmet without any file access.
+    observed = {key: record for key, record in records.items() if record['status'] != 'not_run'}
+    normal.extend(test['evidence'] for test in (result['test_results'] or {}).values() if test['status'] != 'not_run')
+    if (target := file_identity(output)) is not None:
+        mutant = [record['evidence'] for record in observed.values()]
+        if any(file_identity(path) == target for path in (*normal, *mutant)):
+            raise ValueError('실행 근거 파일을 보고서로 덮어쓸 수 없습니다')
+    protected = observed.keys() & set(result['protection']['mutations'])
+    if not protected:
+        return
+
+    import hashlib  # Not formal_workspace: report-only copies do not carry the runner.
+    root = Path.cwd().resolve()
+    others = normal + [record['evidence'] for key, record in observed.items() if key not in protected]
+    taken = {file_identity(path) for path in others}
+    for key in sorted(protected):
+        record = observed[key]
+        if 'log_hash' not in record:
+            raise ValueError(f'{key}: 필수 결함의 실행 기록에는 log_hash가 필요합니다')
+        path = Path(record['evidence'])
+        if path.anchor or not path.resolve().is_relative_to(root) or not path.is_file():
+            raise ValueError(f'{key}: 저장소 안의 실행 로그가 필요합니다')
+        with path.open('rb') as stream:
+            if hashlib.file_digest(stream, 'sha256').hexdigest() != record['log_hash']:
+                raise ValueError(f'{key}: 실행 로그 지문 불일치')
+        identity = file_identity(path)
+        if identity in taken:
+            raise ValueError(f'{key}.evidence: 정상 검사나 다른 변형의 기록과 같은 파일입니다')
+        taken.add(identity)
+
+
 def verify_receipts(run, expected):
     """Local receipts have a current original. Remote receipts need an independent CI record."""
     checks = run['results'].keys() | run['properties'].keys()
@@ -265,7 +165,6 @@ def verify_receipts(run, expected):
         return
 
     from formal_workspace import file_hash
-    fields(expected, {'revision', 'checks'}, set(), '기대 실행')
     if expected['revision'] != run['revision']:
         raise ValueError('기대 실행과 규칙 목록의 revision이 다릅니다')
     fields(expected['checks'], checks, set(), '기대 실행 검사')
@@ -285,7 +184,7 @@ def verify_receipts(run, expected):
                 raise ValueError(f'{check}: 실행 로그 지문 불일치')
 
 
-def outcomes(data, revision, checks, axis, minimums):
+def outcomes(data, revision, checks, axis, policy, minimums):
     if data is None:
         return {}
     fields(data, {'revision', 'results'}, {'properties'}, '실행 결과')
@@ -297,7 +196,7 @@ def outcomes(data, revision, checks, axis, minimums):
     for key, result in results.items():
         if key not in checks:
             raise ValueError(f'목록에 없는 검사: {key}')
-        validate_evidence(result, key, revision, axis, minimums.get(key, {}))
+        validate_evidence(result, key, revision, axis, policy[key], minimums.get(key, {}))
     return results
 
 
@@ -334,11 +233,10 @@ def verdict(states):
     return 'passed' if states else 'unmapped'
 
 
-def axis_report(data, results, baseline, implementation):
-    groups = inventory(data, implementation)
-    checks = {check for rows in groups.values() for row in rows.values() for check in row.get('checks', [])}
+def axis_report(data, results, baseline, scope, groups, checks):
+    implementation = scope == 'properties'
     evidence = outcomes(results, data['revision'], checks, 'properties' if implementation else 'results',
-                        data.get('minimums', {}))
+                        data['check_policy'], data.get('minimums', {}))
     # Keep historical evidence visible without counting an unselected pass as a fresh verdict.
     current = {key: item['status'] for key, item in evidence.items()
                if item['run']['origin'] != 'previous' or item['status'] == 'failed'}
@@ -390,7 +288,9 @@ def scenario_report(data, axes, adopted, tests):
                 }
 
     if tests is not None:
-        fields(tests, {'revision', 'tests'}, set(), '일반 테스트')
+        fields(tests, {'revision', 'tests'}, {'run_id'}, '일반 테스트')
+        if 'run_id' in tests:
+            text(tests['run_id'], 'run_id')
         if tests['revision'] != data['revision'] or not isinstance(tests['tests'], dict):
             raise ValueError('일반 테스트에는 목록과 같은 revision과 테스트 ID별 tests 객체가 필요합니다')
         for name, test in tests['tests'].items():
@@ -443,20 +343,49 @@ def scenario_changes(previous, current):
     return changes
 
 
+def compare_exploration(previous, current):
+    """A smaller search may be intentional. Compare successful measurements, not configured limits."""
+    warnings = []
+    skipped = []
+    policies = previous.get('check_policy', {})
+    results = previous.get('results', {})
+    if not isinstance(policies, dict) or not isinstance(results, dict):
+        raise ValueError('이전 보고서의 검사 정책 또는 결과가 올바르지 않습니다')
+    for check, item in current['results'].items():
+        if current['check_policy'][check]['kind'] != 'model' or check not in results:
+            continue
+        policy = policies.get(check, {})
+        if not isinstance(policy, dict):
+            raise ValueError(f'{check}: 이전 보고서의 검사 종류가 올바르지 않습니다')
+        if policy.get('kind') != 'model' or item['status'] != 'passed' or item['run']['origin'] == 'previous':
+            continue
+        old = results[check]
+        if not isinstance(old, dict) or not isinstance(old.get('run'), dict):
+            raise ValueError(f'{check}: 이전 보고서의 실행 근거가 없습니다')
+        if old.get('status') != 'passed' or old['run'].get('origin') not in ('executed', 'reused'):
+            continue
+        # Older reports could omit workload. Never relax validation of the current receipt.
+        measured = validate_workload(old['run']['workload'], check) if 'workload' in old['run'] else {}
+        for metric in ('states', 'depth'):
+            before, after = measured.get(metric), item['run']['workload'].get(metric)
+            if before is None or after is None:
+                if before != after:
+                    skipped.append({'check': check, 'metric': metric,
+                                    'missing': 'previous' if before is None else 'current'})
+            elif before and after * 2 <= before:
+                warnings.append({'check': check, 'metric': metric, 'before': before, 'after': after})
+    return {'exploration_warnings': warnings, 'exploration_skipped': skipped}
+
+
 def report(data, results=None, baseline=None, *, adopted, tests=None, previous_report=None, mutations=None):
-    minimums = validate_minimums(data.get('minimums', {})) if isinstance(data, dict) else {}
-    design = axis_report(data, results, baseline, False)
-    properties = axis_report(data, results, baseline, True)
-    design_ids = set(design['results']) | set(design['missing_results'])
-    property_ids = set(properties['results']) | set(properties['missing_results'])
-    if overlap := design_ids & property_ids:
-        raise ValueError(f'설계와 구현의 검사 ID 중복: {sorted(overlap)}')
-    if unknown := minimums.keys() - design_ids - property_ids:
-        raise ValueError(f'minimums: 규칙에 연결되지 않은 검사: {sorted(unknown)}')
-    design['minimums'] = minimums
+    groups, checks = catalog(data)
+    design = axis_report(data, results, baseline, 'formal', groups['formal'], checks['formal'])
+    properties = axis_report(data, results, baseline, 'properties', groups['properties'], checks['properties'])
+    design['check_policy'] = data['check_policy']
+    design['minimums'] = data.get('minimums', {})
     design.update(scenario_report(data, {'design': design, 'properties': properties}, adopted, tests))
     protection = data.get('protection', {'rules': [], 'scenarios': []})
-    fields(protection, {'rules', 'scenarios'}, set(), 'protection')
+    fields(protection, {'rules', 'scenarios'}, {'mutations'}, 'protection')
     design['protection'] = {}
     for group in ('rules', 'scenarios'):
         ids = unique_ids(protection[group], f'protection.{group}')
@@ -465,6 +394,7 @@ def report(data, results=None, baseline=None, *, adopted, tests=None, previous_r
         design['protection'][group] = ids
     if previous_report is not None:
         design['scenario_changes'] = scenario_changes(previous_report, design['scenarios'])
+        design.update(compare_exploration(previous_report, design))
     design['properties'] = properties
     if 'mutations' in data or mutations is not None:
         if __package__:
@@ -472,6 +402,13 @@ def report(data, results=None, baseline=None, *, adopted, tests=None, previous_r
         else:
             from formal_mutations import summarize as mutation_summary
         design['mutations'] = mutation_summary(data.get('mutations', {}), mutations, design)
+    protected = unique_ids(protection.get('mutations', []), 'protection.mutations')
+    items = design.get('mutations', {}).get('items', {})
+    if missing := set(protected) - items.keys():
+        raise ValueError(f'protection.mutations: 등록하지 않은 변형: {sorted(missing)}')
+    design['protection']['mutations'] = protected
+    if protected:
+        design['mutations']['unmet'] = [key for key in protected if items[key]['verdict'] != 'detected']
     return design
 
 
@@ -492,7 +429,8 @@ def main(argv=None):
     sources = parser.add_mutually_exclusive_group()
     sources.add_argument('--results', type=Path, action='append', help='이번 실행 결과 JSON (여러 파일은 옵션 반복)')
     sources.add_argument('--current', action='store_true', help='현재 입력과 일치하는 스킬별 실행 근거만 반영')
-    parser.add_argument('--expected-runs', type=Path, help='외부 CI가 별도 제공한 검사별 실행 ID와 입력·로그 지문')
+    parser.add_argument('--expected-runs', type=Path,
+                        help='외부 CI의 결과·시나리오·변형 원본 지문과 검사별 실행 ID·입력·로그 지문')
     parser.add_argument('--check', action='store_true', help='파일을 쓰지 않고 기존 보고서와 대조')
     parser.add_argument('--baseline', type=Path, help='비교할 이전 규칙 목록 JSON')
     parser.add_argument('--scenario-baseline', type=Path, help='시나리오 변경을 대조할 이전 집계 보고서')
@@ -501,7 +439,7 @@ def main(argv=None):
     parser.add_argument('--scenario-results', type=Path, help='시나리오 태그가 있는 일반 테스트 결과')
     parser.add_argument('--require-reviewed', action='store_true', help='미검토 시나리오가 있으면 종료 코드 1')
     parser.add_argument('--output', type=Path, default=DEFAULT_OUTPUT)
-    parser.add_argument('--strict', action='store_true', help='검사 0건, 실패 또는 미실행이면 종료 코드 1')
+    parser.add_argument('--strict', action='store_true', help='검사 0건, 실패·미실행 또는 필수 결함 미검출이면 종료 코드 1')
     args = parser.parse_args(argv)
     results = args.results
     if (args.strict or args.guard) and not (results or args.current):
@@ -511,15 +449,28 @@ def main(argv=None):
     if args.expected_runs and not results:
         parser.error('--expected-runs에는 --results가 필요합니다')
     try:
-        inputs = (args.inventory or Path('formal-coverage.json'), args.baseline, args.scenario_results,
-                  args.scenario_baseline, args.guard, args.mutations, args.expected_runs, *(results or []))
-        if any(path and path.resolve() == args.output.resolve() for path in inputs):
+        inputs = (args.inventory or Path('formal-coverage.json'), args.baseline,
+                  args.scenario_baseline, args.guard, args.expected_runs)
+        sources_to_keep = (*inputs, args.scenario_results, args.mutations, *(results or []))
+        output_id = file_identity(args.output)
+        if output_id and any(path and file_identity(path) == output_id for path in sources_to_keep):
             raise ValueError('입력 파일을 보고서로 덮어쓸 수 없습니다')
         values = [read(path) if path else None for path in inputs]
         if any(path and value is None for path, value in zip(inputs, values)):
             raise ValueError('입력 파일은 null일 수 없습니다')
-        data, previous, tests, previous_report, guard, mutations, expected, *parts = values
-        sys.dont_write_bytecode = True
+        data, previous, previous_report, guard, expected = values
+        parts = read_receipts(results or [], expected)
+        tests = read_scenario_results(args.scenario_results, expected)
+        mutations = None
+        if args.mutations:
+            checksum = None
+            if expected is not None:
+                checksum = text(expected.get('mutations_hash'), 'mutations_hash')
+            mutations = read(args.mutations, expected_hash=checksum)
+            if mutations is None:
+                raise ValueError('변형 실행 결과는 null일 수 없습니다')
+        elif expected is not None and 'mutations_hash' in expected:
+            raise ValueError('기대 실행에 등록된 변형 결과가 누락되었습니다')
         adopted = adopted_scenarios(Path.cwd())
         run = None
         if args.current or parts:
@@ -533,9 +484,12 @@ def main(argv=None):
                         previous_report=previous_report, mutations=mutations)
         if parts:
             verify_receipts(run, expected)
+        verify_evidence_files(result, mutations, args.output)
         if guard is not None:
             from formal_guard import regressions
             result['regressions'] = regressions(guard, result)
+            if previous_report is None:
+                result.update(compare_exploration(guard, result))
         if args.check:
             if not args.output.is_file() or read(args.output) != result:
                 print(f'formal-coverage: 보고서 누락 또는 불일치: {args.output}', file=sys.stderr)
@@ -566,6 +520,11 @@ def main(argv=None):
             percentage = '해당 없음' if rate is None else f'{rate:.2f}%'
             print(f"{label} 결함 주입 {stats['total']}개: 검출 {stats['detected']} ({percentage}), "
                   f"미검출 {stats['survived']}, 판정 불가 {stats['inconclusive']}, 미실행 {stats['not_run']}")
+    for skip in result.get('exploration_skipped', []):
+        period = '이전' if skip['missing'] == 'previous' else '현재'
+        print(f"탐색 비교 제외: {skip['check']} {skip['metric']} ({period} 보고서 미측정)")
+    for alert in result.get('exploration_warnings', []):
+        print(f"탐색 범위 급감: {alert['check']} {alert['metric']} {alert['before']} → {alert['after']}", file=sys.stderr)
     if result.get('regressions'):
         for violation in result['regressions']:
             print(f'보호 기준 위반: {violation}', file=sys.stderr)
@@ -573,6 +532,9 @@ def main(argv=None):
     if args.require_reviewed and counts['unreviewed']:
         return 1
     if args.strict:
+        if unmet := result.get('mutations', {}).get('unmet'):
+            print(f'필수 결함 검출 누락: {", ".join(unmet)}', file=sys.stderr)
+            return 1
         if tests is not None and (not tests['tests'] or any(item['status'] != 'passed' for item in tests['tests'].values())):
             return 1
         axes = (result, result['properties'])

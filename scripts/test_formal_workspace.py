@@ -158,19 +158,27 @@ class WorkspaceTest(unittest.TestCase):
             Workspace().require_link_targets({'dir-link', 'dir/target'})
 
     def test_tracked_file_under_replaced_parent_cannot_leave_workspace(self):
-        self.put('.gitignore', b'/folder\n')
-        self.put('folder/nested/tracked.txt')
-        self.git('add', '-f', 'folder/nested/tracked.txt')
-        folder = self.root / 'folder'
-        outside = self.root.parent / 'outside'
-        folder.rename(outside)
-        if os.name == 'nt':
-            subprocess.run(['cmd', '/d', '/c', 'mklink', '/J', folder, outside], check=True, capture_output=True)
-            self.addCleanup(folder.rmdir)
-        else:
-            folder.symlink_to(outside, target_is_directory=True)
-        with self.assertRaisesRegex(ValueError, '검증 입력 범위.*folder/nested/tracked.txt'):
-            Workspace()
+        self.put('.gitignore', b'/folder\n/deep\n')
+        for top, replaced in (('folder', 'folder'), ('deep', 'deep/er/nested')):
+            with self.subTest(replaced=replaced):
+                name = f'{top}/er/nested/tracked.txt'
+                self.put(name)
+                # A sibling listed first makes the ancestors already checked, plain directories.
+                self.put(f'{top}/er/first')
+                self.git('add', '-f', name, f'{top}/er/first')
+                self.assertIn(name, Workspace().names)
+                folder = self.root / replaced
+                outside = self.root.parent / f'outside-{top}'
+                folder.rename(outside)
+                if os.name == 'nt':
+                    subprocess.run(['cmd', '/d', '/c', 'mklink', '/J', folder, outside],
+                                   check=True, capture_output=True)
+                    self.addCleanup(folder.rmdir)
+                else:
+                    folder.symlink_to(outside, target_is_directory=True)
+                with self.assertRaisesRegex(ValueError, f'검증 입력 범위.*{top}/er/'):
+                    Workspace()
+                self.git('rm', '-q', '--cached', name, f'{top}/er/first')
 
     def test_rejects_symlink_leaving_the_work_tree(self):
         (self.root.parent / 'outside').write_bytes(b'x')

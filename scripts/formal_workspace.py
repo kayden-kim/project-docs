@@ -12,11 +12,15 @@ from time import perf_counter_ns
 
 def _hash(path):
     digest, size = hashlib.sha256(), 0
-    # Not hashlib.file_digest: it zero-fills a 256 KiB buffer per call, and most inputs are small.
-    with open(path, 'rb', buffering=0) as stream:
-        while chunk := stream.read(1 << 16):
+    # Most inputs are small: a raw descriptor skips the file object setup, and hashlib.file_digest
+    # would zero-fill a 256 KiB buffer per call.
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0))
+    try:
+        while chunk := os.read(descriptor, 1 << 16):
             digest.update(chunk)
             size += len(chunk)
+    finally:
+        os.close(descriptor)
     return digest.hexdigest(), size
 
 
@@ -38,7 +42,7 @@ class Workspace:
         if listing.returncode:
             raise ValueError('Git 작업 트리의 입력 목록을 확인하지 못했습니다')
         links = {}  # name -> resolved work-tree target, or False for regular files
-        checked_dirs = {''}
+        checked_dirs = {}  # directory inside the work tree -> no link or reparse point on its path
         for raw in listing.stdout.split(b'\0'):
             if not raw:
                 continue
@@ -57,10 +61,8 @@ class Workspace:
                 raise
             # lstat follows links and Windows junctions in all but the final component.
             parent = name.rpartition('/')[0]
-            if parent not in checked_dirs:
-                if not (self._root / parent).resolve(strict=True).is_relative_to(self._root):
-                    raise ValueError(f'검증 입력 범위를 확인할 수 없습니다: {name}')
-                checked_dirs.add(parent)
+            if parent and parent not in checked_dirs and not self._check_directory(parent, checked_dirs):
+                raise ValueError(f'검증 입력 범위를 확인할 수 없습니다: {name}')
             link = stat.S_ISLNK(mode)
             if link:
                 target = Path(path)
@@ -79,6 +81,21 @@ class Workspace:
         self.names = links.keys()
         self.bytes_hashed = 0
         self.elapsed_ns = perf_counter_ns() - start
+
+    def _check_directory(self, path, checked):
+        """Record a directory that stays inside the work tree; return False if it leaves."""
+        above = path.rpartition('/')[0]
+        # An ancestor may leave the work tree and come back, so only the full path below decides.
+        if above and above not in checked:
+            self._check_directory(above, checked)
+        info = os.lstat(os.path.join(self._root, path))
+        # Resolving costs far more than lstat and cannot move a chain of plain directories.
+        plain = (checked.get(above, not above) and stat.S_ISDIR(info.st_mode)
+                 and not getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        if not plain and not (self._root / path).resolve(strict=True).is_relative_to(self._root):
+            return False
+        checked[path] = plain
+        return True
 
     def __getitem__(self, name):
         value = self._hashes.get(name)

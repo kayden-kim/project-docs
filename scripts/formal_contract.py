@@ -1,0 +1,284 @@
+"""Shared verification contracts. No CLI, Git workspace or report generation dependencies."""
+
+import hashlib
+import json
+import math
+from datetime import datetime
+
+
+LEVELS = ('direct', 'partial', 'none', 'unclassified')
+STATUSES = ('passed', 'failed', 'not_run')
+MINIMUM_FIELDS = {'cases', 'depth_limit', 'sequence_limit', 'concurrency'}
+REQUIRED_STAT = {'generated': 'cases', 'model': 'states', 'proof': 'proofs'}
+HIT_FIELDS = {'generated': ('required_classes', 'class_hits'), 'model': ('required_states', 'state_hits')}
+
+
+def unique_keys(pairs):
+    data = {}
+    for key, value in pairs:
+        if key in data:
+            raise ValueError(f'중복 키: {key}')
+        data[key] = value
+    return data
+
+
+def read(path, *, expected_hash=None):
+    raw = path.read_bytes()
+    if expected_hash is not None and hashlib.sha256(raw).hexdigest() != expected_hash:
+        raise ValueError(f'{path}: 실행 결과 원본 지문 불일치')
+    try:
+        return json.loads(raw.decode('utf-8-sig'), object_pairs_hook=unique_keys)
+    except ValueError as error:
+        raise ValueError(f'{path}: {error}') from error
+
+
+def fields(item, required, optional, where):
+    if not isinstance(item, dict):
+        raise ValueError(f'{where}: 객체가 필요합니다')
+    missing = required - item.keys()
+    unknown = item.keys() - required - optional
+    if missing or unknown:
+        raise ValueError(f'{where}: 누락 {sorted(missing)}, 알 수 없는 필드 {sorted(unknown)}')
+
+
+def text(value, where):
+    if not isinstance(value, str) or not value.strip() or value.strip() != value:
+        raise ValueError(f'{where}: 앞뒤 공백 없는 문자열이 필요합니다')
+    return value
+
+
+def unique_ids(values, where):
+    if not isinstance(values, list):
+        raise ValueError(f'{where}: ID 배열이 필요합니다')
+    for value in values:
+        text(value, where)
+    if len(set(values)) != len(values):
+        raise ValueError(f'{where}: 중복 ID')
+    return sorted(values)
+
+
+def inventory(data, implementation=False):
+    fields(data, {'revision', 'rules', 'check_policy'}, {'scenario_exclusions', 'protection', 'mutations', 'minimums'}, '목록')
+    text(data['revision'], 'revision')
+    rows = {'rules': {}, 'boundaries': {}}
+
+    def collect(items, parent=None):
+        group = 'rules' if parent is None else 'boundaries'
+        if not isinstance(items, list):
+            raise ValueError(f'{parent or group}: {group}는 배열이어야 합니다')
+        for index, item in enumerate(items):
+            where = f'{parent or group}[{index}]'
+            required = {'id', 'description', 'coverage'}
+            optional = {'checks', 'note', 'properties', 'scenarios'}
+            if parent is None:
+                required.add('source')
+                optional.update(('boundaries', 'basis'))
+            fields(item, required, optional, where)
+            for key in required:
+                text(item[key], f'{where}.{key}')
+            name = item['id']
+            if '/' in name:
+                raise ValueError(f'{where}: ID에는 /를 쓸 수 없습니다')
+            key = name if parent is None else f'{parent}/{name}'
+            if key in rows[group]:
+                raise ValueError(f'중복 ID: {key}')
+            original = item
+            if implementation:
+                item = original.get('properties', {'coverage': 'unclassified', 'note': '구현 대응 미분류'})
+                fields(item, {'coverage'}, {'checks', 'note'}, f'{key}.properties')
+            level = item['coverage']
+            if level not in (*LEVELS, 'not_applicable'):
+                raise ValueError(f'{key}: 알 수 없는 대응 수준')
+            if level != 'direct' or 'note' in item:
+                text(item.get('note'), f'{key}.note')
+            checks = unique_ids(item.get('checks', []), f'{key}.checks')
+            if bool(checks) != (level in ('direct', 'partial')):
+                raise ValueError(f'{key}: 직접·부분 대응에만 비어 있지 않은 checks 배열이 필요합니다')
+            row = {k: v for k, v in item.items() if k not in ('boundaries', 'checks', 'properties')}
+            if not implementation:
+                if parent is None:
+                    row['scenarios'] = unique_ids(item.get('scenarios'), f'{key}.scenarios')
+                    if not row['scenarios'] or 'basis' in item:
+                        text(item.get('basis'), f'{key}.basis')
+                elif 'scenarios' in item:
+                    refs = unique_ids(item['scenarios'], f'{key}.scenarios')
+                    if not refs or not set(refs).issubset(rows['rules'][parent]['scenarios']):
+                        raise ValueError(f'{key}: 상위 규칙에 연결한 시나리오 중 하나 이상을 지정하세요')
+                    row['scenarios'] = refs
+            if checks:
+                row['checks'] = checks
+            rows[group][key] = row
+            if parent is None:
+                collect(original.get('boundaries', []), key)
+
+    collect(data['rules'])
+    return rows
+
+
+def validate_counts(item, key):
+    status = item['status']
+    if status not in STATUSES:
+        raise ValueError(f'{key}: status는 {STATUSES} 중 하나여야 합니다')
+    collected, executed, skipped = (item[k] for k in ('collected', 'executed', 'skipped'))
+    if any(type(n) is not int or n < 0 for n in (collected, executed, skipped)) or executed + skipped > collected:
+        raise ValueError(f'{key}: 수집·실행·건너뛰기 건수가 올바르지 않습니다')
+    if (status == 'passed' and (not executed or executed != collected)) or (status == 'failed' and not executed):
+        raise ValueError(f'{key}: 검사 누락 또는 0건을 통과·반례로 보고할 수 없습니다')
+    if status == 'not_run' or 'reason' in item:
+        text(item.get('reason'), f'{key}.reason')
+    if 'replay' in item:
+        text(item['replay'], f'{key}.replay')
+    if 'test_ids' in item:
+        unique_ids(item['test_ids'], f'{key}.test_ids')
+        if len(item['test_ids']) != collected:
+            raise ValueError(f'{key}: 시험 ID 수와 수집 건수가 다릅니다')
+
+
+def validate_minimums(minimums):
+    if not isinstance(minimums, dict):
+        raise ValueError('minimums: 검사 ID별 최소 조건이 필요합니다')
+    for check, limits in minimums.items():
+        text(check, 'minimums')
+        fields(limits, set(), MINIMUM_FIELDS, f'minimums.{check}')
+        if not limits or any(type(value) is not int or value < 1 for value in limits.values()):
+            raise ValueError(f'minimums.{check}: 하나 이상의 양의 정수 하한이 필요합니다')
+    return minimums
+
+
+def hit_counts(values, where, *, minimum, total=None):
+    if not isinstance(values, dict) or (minimum and not values):
+        raise ValueError(f'{where}: 이름별 도달 건수가 필요합니다')
+    for key, value in values.items():
+        text(key, where)
+        if type(value) is not int or value < minimum or (total is not None and value > total):
+            raise ValueError(f'{where}.{key}: 도달 건수가 올바르지 않습니다')
+    return values
+
+
+def catalog(data):
+    """Derive required IDs from the reviewed rows, never from discovered commands."""
+    groups = {scope: inventory(data, scope == 'properties') for scope in ('formal', 'properties')}
+    checks = {scope: {key for rows in tables.values() for row in rows.values() for key in row.get('checks', [])}
+              for scope, tables in groups.items()}
+    if overlap := checks['formal'] & checks['properties']:
+        raise ValueError(f'설계와 구현의 검사 ID 중복: {sorted(overlap)}')
+    policy = data['check_policy']
+    fields(policy, checks['formal'] | checks['properties'], set(), 'check_policy')
+    for check, entry in policy.items():
+        where = f'check_policy.{check}'
+        fields(entry, {'kind'}, {'test_ids', 'required_classes', 'required_states'}, where)
+        kinds = ('model', 'proof') if check in checks['formal'] else ('test', 'generated', 'proof')
+        if entry['kind'] not in kinds:
+            raise ValueError(f'{where}: 검사 종류는 {kinds} 중 하나여야 합니다')
+        for kind, (field, _) in HIT_FIELDS.items():
+            if field in entry:
+                if kind != entry['kind']:
+                    raise ValueError(f'{where}.{field}: {kind} 검사에만 지정할 수 있습니다')
+                hit_counts(entry[field], f'{where}.{field}', minimum=1)
+        if 'test_ids' in entry:
+            if check not in checks['properties'] or not unique_ids(entry['test_ids'], f'{where}.test_ids'):
+                raise ValueError(f'{where}: 구현 검사에만 비어 있지 않은 시험 ID 목록을 지정하세요')
+    minimums = validate_minimums(data.get('minimums', {}))
+    if unknown := minimums.keys() - policy.keys():
+        raise ValueError(f'minimums: 규칙에 연결되지 않은 검사: {sorted(unknown)}')
+    return groups, checks
+
+
+def pass_problem(item, workload, policy, minimums):
+    required = REQUIRED_STAT.get(policy.get('kind'))
+    if required and required not in workload:
+        return f'{required}: {policy["kind"]} 필수 통계 누락'
+    for name in REQUIRED_STAT.values():
+        if workload.get(name) == 0:
+            return f'{name}: 실제 검사 0건'
+    if 'test_ids' in policy:
+        actual = item.get('test_ids', [])
+        if not actual:
+            return '필수 시험 ID 목록 누락'
+        expected, found = set(policy['test_ids']), set(actual)
+        if expected != found:
+            return f'시험 ID 불일치: 누락 {sorted(expected - found)}, 미등록 {sorted(found - expected)}'
+    if policy.get('kind') == 'generated' and item['collected'] > 1 and not policy.get('test_ids'):
+        return '여러 생성 시험을 함께 실행하면 필수 test_ids를 등록해야 합니다'
+    counts = workload.get('test_cases')
+    if policy.get('kind') == 'generated' and item['collected'] > 1 and not counts:
+        return 'test_cases: 필수 생성 시험별 판정 건수 누락'
+    if counts is not None:
+        if counts.keys() != set(item.get('test_ids', [])):
+            return 'test_cases: 시험 ID와 판정 건수 목록 불일치'
+        if empty := sorted(key for key, count in counts.items() if not count):
+            return f'test_cases: 실제 판정 0건: {empty}'
+    for field, measured in HIT_FIELDS.values():
+        for key, minimum in policy.get(field, {}).items():
+            count = workload.get(measured, {}).get(key)
+            if count is None:
+                return f'{measured}.{key}: 필수 도달 건수 누락'
+            if count < minimum:
+                return f'{measured}.{key}: 필수 도달 건수 미달 ({count} < {minimum})'
+    for name, minimum in minimums.items():
+        if name not in workload:
+            return f'{name}: 필수 통계 누락 (최소 {minimum})'
+        if workload[name] < minimum:
+            return f'{name}: 최소 조건 미달 ({workload[name]} < {minimum})'
+    return ''
+
+
+def validate_workload(data, key):
+    fields(data, set(), MINIMUM_FIELDS | {'states', 'proofs', 'depth', 'bounds', 'class_hits', 'state_hits',
+                                          'rejected', 'max_sequence', 'test_cases'}, f'{key}.workload')
+    if not data:
+        raise ValueError(f'{key}: 빈 탐색 통계입니다')
+    for name, value in data.items():
+        if name == 'test_cases':
+            hit_counts(value, f'{key}.test_cases', minimum=0)
+            if not value or sum(value.values()) != data.get('cases'):
+                raise ValueError(f'{key}: test_cases의 합과 실제 cases가 다릅니다')
+        elif name in ('class_hits', 'state_hits'):
+            total = data.get('cases' if name == 'class_hits' else 'states')
+            if type(total) is not int:
+                raise ValueError(f'{key}.{name}: 전체 사례 또는 상태 수가 필요합니다')
+            hit_counts(value, f'{key}.{name}', minimum=0, total=total)
+        elif name == 'bounds':
+            text(value, f'{key}.bounds')
+        elif type(value) is not int or value < 0:
+            raise ValueError(f'{key}.{name}: 음수가 아닌 정수가 필요합니다')
+    if ('rejected' in data or 'max_sequence' in data) and 'cases' not in data:
+        raise ValueError(f'{key}: 거절 수와 최대 시퀀스 길이에는 판정한 cases가 필요합니다')
+    if 'max_sequence' in data and 'sequence_limit' in data and data['max_sequence'] > data['sequence_limit']:
+        raise ValueError(f'{key}: max_sequence가 sequence_limit보다 큽니다')
+    return data
+
+
+def validate_evidence(result, key, revision, axis, policy, minimums):
+    fields(result, {'status', 'collected', 'executed', 'skipped', 'evidence', 'run'},
+           {'reason', 'replay', 'test_ids'}, key)
+    validate_counts(result, key)
+    text(result['evidence'], f'{key}.evidence')
+    run = result['run']
+    fields(run, {'id', 'at', 'revision', 'scope', 'origin', 'observed', 'input_hash', 'log_hash'},
+           {'duration_ms', 'workload', 'source_revision'}, f'{key}.run')
+    if 'source_revision' in run:
+        source = text(run['source_revision'], f'{key}.run.source_revision')
+        if run['origin'] != 'reused' or source == revision:
+            raise ValueError(f'{key}.run.source_revision: 다른 버전의 설계 통과를 재사용할 때만 원본 버전을 지정합니다')
+    if 'duration_ms' in run:
+        duration = run['duration_ms']
+        if type(duration) not in (float, int) or duration < 0 or (type(duration) is float and not math.isfinite(duration)):
+            raise ValueError(f'{key}: 실행 시간이 올바르지 않습니다')
+    if 'workload' in run:
+        validate_workload(run['workload'], key)
+    if result['status'] == 'passed':
+        if problem := pass_problem(result, run.get('workload', {}), policy, minimums):
+            raise ValueError(f'{key}: {problem}인 결과는 통과가 아닙니다')
+    if run['scope'] != ('formal' if axis == 'results' else 'properties'):
+        raise ValueError(f'{key}: 설계·기본 구현 결과를 다른 실행 범위로 대체할 수 없습니다')
+    if run['origin'] == 'reused' and (axis != 'results' or result['status'] != 'passed'):
+        raise ValueError(f'{key}: 통과한 설계 검사만 재사용할 수 있습니다')
+    if run['revision'] != revision or run['origin'] not in ('executed', 'reused', 'previous'):
+        raise ValueError(f'{key}: 실행 버전 또는 출처가 올바르지 않습니다')
+    if type(run['observed']) is not bool or (not run['observed'] and run['origin'] != 'executed'):
+        raise ValueError(f'{key}: 입력 관찰이 불완전한 결과는 재사용할 수 없습니다')
+    for field in ('id', 'input_hash', 'log_hash', 'at'):
+        text(run[field], f'{key}.run.{field}')
+    if datetime.fromisoformat(run['at']).tzinfo is None:
+        raise ValueError(f'{key}: 실행 시각에 시간대가 필요합니다')

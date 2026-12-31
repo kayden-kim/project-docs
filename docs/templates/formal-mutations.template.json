@@ -5,7 +5,8 @@
       "baseline_run": "orders-model-42",
       "status": "failed",
       "failure": "RefundOnce",
-      "evidence": "ci/42/mutations/retry-without-history.log"
+      "evidence": "ci/42/mutations/retry-without-history.log",
+      "log_hash": "8f9c0e1e543b9d9819f602329f046e0dc6c4b2d524de6f5338b2780987a47ecc"
     },
     "remove-refund-check": {
       "baseline_run": "orders-tests-42",

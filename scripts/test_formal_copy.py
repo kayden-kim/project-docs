@@ -1,0 +1,178 @@
+# /// script
+# requires-python = ">=3.11"
+# ///
+"""Run the documented copy profiles without the template checkout on the import path."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNNER = ('formal', 'formal_workspace', 'formal_contract', 'formal_python')
+COVERAGE = ('docs_check', 'formal_contract', 'formal_coverage', 'formal_guard', 'formal_mutations')
+
+
+class CopyTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_') and k != 'PYTHONPATH'}
+        self.env['PYTHONUTF8'] = '1'
+        (self.root / 'scripts').mkdir()
+        self.write('.gitignore', '/.work/\n')
+        subprocess.run(['git', 'init', '-q'], cwd=self.root, env=self.env, check=True)
+
+    def write(self, name, value):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value if isinstance(value, str) else json.dumps(value), encoding='utf-8')
+        return path
+
+    def install(self, scripts, *recipes):
+        for name in scripts:
+            file = f'scripts/{name}.py'
+            shutil.copyfile(ROOT / file, self.root / file)
+        if 'formal' in scripts:
+            schema = 'docs/templates/formal-manifest.v1.schema.json'
+            (self.root / schema).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / schema, self.root / schema)
+        # Import only the requested real recipes, not the template's verify or its other tools.
+        blocks = (ROOT / 'justfile').read_text(encoding='utf-8').split('\n\n')
+        selected = [block for block in blocks if any(line.startswith(('set windows-shell ', 'formal_python := '))
+                    or line.split(' ', 1)[0] in recipes for line in block.splitlines())]
+        self.write('justfile', '\n\n'.join(selected) + '\n')
+
+    def just(self, *args, expected=0):
+        proc = subprocess.run(['just', *args], cwd=self.root, env=self.env, capture_output=True,
+                              encoding='utf-8', errors='replace')
+        self.assertEqual(proc.returncode, expected, proc.stdout + proc.stderr)
+        return proc.stdout + proc.stderr
+
+    def test_model_and_manifest_generator_without_aggregation_tools(self):
+        self.install((*RUNNER, 'formal_manifest'), 'formal', 'formal-manifest')
+        folder = '.agents/skills/verify-refund'
+        self.write(f'{folder}/check.py', '''import json, os
+from pathlib import Path
+states = {0}
+for _ in range(2):
+    states.update(min(1, n + 1) for n in tuple(states))
+assert states == {0, 1}
+Path(os.environ['FORMAL_WORKLOAD']).write_text(json.dumps({'states': len(states)}))
+''')
+        manifest = f'{folder}/manifest.json'
+        self.just('formal-manifest', manifest, '--observe', '--add', 'refund', 'python',
+                  'scripts/formal_python.py', f'{folder}/check.py')
+        self.just('formal')
+        receipt = json.loads((self.root / '.work/reports/formal/formal.json').read_bytes())
+        self.assertEqual(receipt['results']['refund']['run']['workload']['states'], 2)
+
+    def test_property_runner_then_local_coverage(self):
+        self.install(RUNNER, 'properties')
+        self.write('orders.py', 'def refund(balance, amount): return balance - amount')
+        self.write('tests/amount.py', '''import unittest
+from orders import refund
+class Amount(unittest.TestCase):
+    def test_refund(self):
+        self.assertEqual(refund(10, 3), 7)
+''')
+        self.write('tests/properties/manifest.json', {
+            'schema_version': 1, 'inputs': ['scripts/formal_python.py', 'tests/amount.py', 'orders.py'],
+            'commands': {'refund': ['python', 'scripts/formal_python.py', 'tests/amount.py']}})
+        self.write('formal-coverage.json', {'revision': 'r1', 'rules': [{
+            'id': 'once', 'source': 'orders', 'description': 'refund', 'scenarios': [], 'basis': 'contract',
+            'coverage': 'not_applicable', 'note': 'implementation only',
+            'properties': {'coverage': 'direct', 'checks': ['refund']}}],
+            'check_policy': {'refund': {'kind': 'test', 'test_ids': ['Amount.test_refund']}}})
+        self.just('properties')
+        receipt = '.work/reports/formal/properties.json'
+        item = json.loads((self.root / receipt).read_bytes())['properties']['refund']
+        self.assertEqual(item['test_ids'], ['Amount.test_refund'])
+        self.install(COVERAGE, 'properties', 'formal-coverage')
+        self.just('formal_inventory=--require-inventory', 'properties')
+        self.just('formal-coverage', '--current', '--strict')
+        self.just('formal-coverage', '--results', receipt, '--strict', '--check')
+        (self.root / 'formal-coverage.json').unlink()
+        self.assertIn('formal-coverage.json', self.just('formal_inventory=--require-inventory', 'properties', expected=2))
+        self.assertFalse((self.root / receipt).exists())
+        self.assertIn('formal-coverage.json', self.just('properties', '--require-inventory', '--plan', expected=2))
+        self.just('properties', '--plan')  # A project that never adopted the catalog still works.
+
+    def test_report_only_then_remote_receipts_without_local_runner(self):
+        self.install(COVERAGE, 'formal-coverage')
+        self.write('docs/specs/orders.md', '''| 항목 | 값 |
+| --- | --- |
+| 상태 | Accepted |
+
+| 시나리오 ID | 요구사항 ID | 기대 결과 |
+| --- | --- | --- |
+| SCN-1 | FR-1 | 한 번 환불 |
+''')
+        self.write('formal-coverage.json', {
+            'revision': 'r1', 'rules': [{'id': 'once', 'source': 'orders', 'description': 'refund',
+                'scenarios': ['orders.md:SCN-1'], 'coverage': 'direct', 'checks': ['refund'],
+                'properties': {'coverage': 'not_applicable', 'note': 'model only'}}],
+            'check_policy': {'refund': {'kind': 'model'}},
+            'protection': {'rules': ['once'], 'scenarios': []},
+            'mutations': {'repeat': {'target': 'once', 'axis': 'design', 'check': 'refund',
+                                     'description': 'allow repeated refund', 'expected': 'RefundOnce'}}})
+        self.just('formal-coverage', '--require-reviewed')
+        summary = self.root / '.work/reports/formal-coverage/summary.json'
+        self.assertEqual(json.loads(summary.read_bytes())['rules']['once']['status'], 'not_run')
+        summary.rename(self.root / '.work/before.json')
+        self.install(('formal_workspace',), 'formal-coverage')
+        log = self.write('.work/refund.log', 'RefundOnce: 2 states')
+        identity = {'id': 'run1', 'input_hash': hashlib.sha256(b'orders').hexdigest(),
+                    'log_hash': hashlib.sha256(log.read_bytes()).hexdigest()}
+        receipt = self.write('.work/run.json', {'revision': 'r1', 'results': {'refund': {
+            'status': 'passed', 'collected': 1, 'executed': 1, 'skipped': 0, 'evidence': '.work/refund.log',
+            'run': dict(identity, scope='formal', at='2026-01-02T00:00:00Z', origin='executed',
+                        observed=True, revision='r1', workload={'states': 2})}}})
+        self.write('.work/expected.json', {'revision': 'r1', 'checks': {'refund': identity},
+                                          'result_hashes': [hashlib.sha256(receipt.read_bytes()).hexdigest()]})
+        args = ('formal-coverage', '--results', '.work/run.json', '--expected-runs', '.work/expected.json',
+                '--strict', '--guard', '.work/before.json')
+        self.just(*args)
+        self.assertEqual(json.loads(summary.read_bytes())['rules']['once']['status'], 'passed')
+        baseline = json.loads(summary.read_bytes())
+        baseline['results']['refund']['run']['workload']['states'] = 10
+        self.write('.work/before.json', baseline)
+        self.assertIn('탐색 범위 급감', self.just(*args))
+        self.assertEqual(json.loads(summary.read_bytes())['exploration_warnings'][0]['after'], 2)
+        del baseline['results']['refund']['run']['workload']
+        self.write('.work/before.json', baseline)
+        self.assertIn('이전 보고서 미측정', self.just(*args))
+        self.assertEqual(json.loads(summary.read_bytes())['exploration_skipped'],
+                         [{'check': 'refund', 'metric': 'states', 'missing': 'previous'}])
+        log.write_bytes(b'changed')
+        self.assertIn('실행 로그 지문 불일치', self.just(*args, expected=2))
+        log.write_text('RefundOnce: 2 states', encoding='utf-8')
+        data = json.loads((self.root / 'formal-coverage.json').read_bytes())
+        data['protection']['mutations'] = ['repeat']
+        self.write('formal-coverage.json', data)
+        self.just(*args, expected=1)
+        self.assertEqual(json.loads(summary.read_bytes())['mutations']['unmet'], ['repeat'])
+        self.assertIn('필수 결함 검출 누락', self.just(*args[:-2], expected=1))
+        mutation = self.write('.work/mutant.json', {'revision': 'r1', 'mutations': {'repeat': {
+            'baseline_run': 'run1', 'status': 'failed', 'failure': 'RefundOnce', 'evidence': '.work/mutant.log',
+            'log_hash': hashlib.sha256(b'RefundOnce').hexdigest()}}})
+        self.write('.work/mutant.log', 'RefundOnce')
+        with_mutant = (*args, '--mutations', '.work/mutant.json')
+        self.assertIn('mutations_hash', self.just(*with_mutant, expected=2))
+        expectation = json.loads((self.root / '.work/expected.json').read_bytes())
+        expectation['mutations_hash'] = hashlib.sha256(mutation.read_bytes()).hexdigest()
+        self.write('.work/expected.json', expectation)
+        self.just(*with_mutant)
+        self.assertEqual(json.loads(summary.read_bytes())['mutations']['unmet'], [])
+        mutation.write_bytes(mutation.read_bytes() + b' ')
+        self.assertIn('지문 불일치', self.just(*with_mutant, expected=2))
+
+
+if __name__ == '__main__':
+    unittest.main()

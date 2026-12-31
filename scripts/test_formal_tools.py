@@ -1,0 +1,277 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["jsonschema==4.25.1", "hypothesis==6.179.0"]
+# ///
+"""Deploy the runner with each language example into a fresh project and run the real tools.
+
+Needs git, cargo, node, npm, Java 11+ and the pinned tla2tools.jar (TLA2TOOLS, or
+~/.cache/tlaplus/v1.7.4/tla2tools.jar). Crates and npm packages may need the network.
+A missing tool fails; nothing is skipped.
+"""
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+SCRIPTS = Path(__file__).resolve().parent
+NATIVE = SCRIPTS.parent / 'tests/native'
+SCHEMA = 'docs/templates/formal-manifest.v1.schema.json'
+RUNNER = ('formal', 'formal_workspace', 'formal_contract', 'formal_python')
+PROPTEST = '1.9.0'
+SERDE_JSON = '1.0.158'
+FAST_CHECK = '5.0.1'
+CODES = {'passed': 0, 'failed': 1, 'not_run': 2}
+
+
+def tool(name):
+    path = shutil.which(name)
+    if not path:
+        raise AssertionError(f'필수 도구 누락: {name}')
+    return path
+
+
+def java():
+    """A real java executable: version-manager shims need variables the runner does not forward."""
+    if path := os.environ.get('JAVA'):
+        return tool(path)
+    if mise := shutil.which('mise'):
+        found = subprocess.run([mise, 'which', 'java'], capture_output=True, text=True)
+        if not found.returncode:
+            return found.stdout.strip()
+    return tool('java')
+
+
+class Deployment(unittest.TestCase):
+    """One product repository holding only the files that its language needs."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        self.temp = Path(folder.name).resolve()
+        self.root = self.temp / 'project'
+        self.root.mkdir()
+        self.env = dict(os.environ, PYTHONUTF8='1', PYTHONDONTWRITEBYTECODE='1')
+        self.command([tool('git'), 'init', '-q'])
+        for name in RUNNER:
+            self.copy(SCRIPTS / f'{name}.py', f'scripts/{name}.py')
+        self.copy(SCRIPTS.parent / SCHEMA, SCHEMA)
+
+    def command(self, argv):
+        proc = subprocess.run(argv, cwd=self.root, env=self.env, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, timeout=600)
+        self.assertEqual(proc.returncode, 0, proc.stdout.decode('utf-8', 'replace'))
+
+    def write(self, name, content):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding='utf-8', newline='\n')
+
+    def copy(self, source, name):
+        self.write(name, source.read_text(encoding='utf-8'))
+
+    def mutate(self, name, old, new):
+        """Inject one change into the deployed copy and return how to undo it."""
+        original = (self.root / name).read_text(encoding='utf-8')
+        self.assertEqual(original.count(old), 1, f'{name}: 변형 대상 {old!r}')
+        self.write(name, original.replace(old, new))
+        return lambda: self.write(name, original)
+
+    def register(self, scope, argv, inputs, policy, *, env=(), tools=(), minimums=None):
+        """One rule with one required check, as the runner reads it from formal-coverage.json."""
+        self.scope, self.check = scope, 'example/AcceptOnce'
+        row = {'id': 'accept-once', 'source': 'example', 'scenarios': ['example.md:SCN-1'],
+               'description': '같은 요청은 한 번만 처리한다.'}
+        if scope == 'formal':
+            folder = '.agents/skills/verify-example'
+            row.update(coverage='direct', checks=[self.check])
+        else:
+            folder = 'tests/properties'
+            row.update(coverage='none', note='설계 모델 없음',
+                       properties={'coverage': 'direct', 'checks': [self.check]})
+        self.write('formal-coverage.json', json.dumps({
+            'revision': 'tools-v1', 'rules': [row], 'check_policy': {self.check: policy},
+            'minimums': {self.check: minimums} if minimums else {}}, ensure_ascii=False))
+        self.write(f'{folder}/manifest.json', json.dumps({
+            'schema_version': 1, 'inputs': inputs, 'env': list(env), 'tools': list(tools),
+            'commands': {self.check: argv}}))
+
+    def verify(self, status):
+        """Run the deployed runner and return the check's record and log."""
+        proc = subprocess.run(
+            [sys.executable, 'scripts/formal.py', '--scope', self.scope], cwd=self.root, env=self.env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+        output = proc.stdout.decode('utf-8', 'replace')
+        receipt = self.root / f'.work/reports/formal/{self.scope}.json'
+        self.assertTrue(receipt.is_file(), output)
+        axis = 'results' if self.scope == 'formal' else 'properties'
+        item = json.loads(receipt.read_text(encoding='utf-8'))[axis][self.check]
+        log = (self.root / item['evidence']).read_text(encoding='utf-8', errors='replace')
+        self.assertEqual((item['status'], proc.returncode), (status, CODES[status]), f'{item}\n{output}\n{log}')
+        return item, log
+
+    def judged(self, item, *, limit):
+        workload = item['run']['workload']
+        self.assertEqual(workload['sequence_limit'], limit)
+        self.assertGreaterEqual(workload['cases'], 50)
+        self.assertGreaterEqual(workload['class_hits']['duplicate'], 10)
+        self.assertGreater(workload['max_sequence'], 1)
+        return workload
+
+    def test_python_hypothesis(self):
+        for name in ('ledger.py', 'hypothesis_sequence.py'):
+            self.copy(NATIVE / name, f'tests/native/{name}')
+        # The tool selected on PATH holds the pinned Hypothesis, not necessarily the base interpreter.
+        self.env['PATH'] = os.pathsep.join((str(Path(sys.executable).parent), self.env['PATH']))
+        self.register(
+            'properties', ['python', 'scripts/formal_python.py', 'tests/native/hypothesis_sequence.py'],
+            ['scripts/formal_python.py', 'tests/native/ledger.py', 'tests/native/hypothesis_sequence.py'],
+            {'kind': 'generated', 'test_ids': ['SequenceTest.test_accepts_each_key_once'],
+             'required_classes': {'duplicate': 10}}, minimums={'cases': 50})
+        item, _ = self.verify('passed')
+        self.judged(item, limit=8)
+
+        undo = self.mutate('tests/native/ledger.py', 'self._keys.add(key)', 'pass')
+        item, log = self.verify('failed')
+        self.assertIn('keys=[0, 0]', log)  # Minimal counterexample: the same key twice.
+        self.assertGreaterEqual(item['run']['workload']['cases'], 1)
+        undo()
+
+        # unittest still reports one successful test when the property never judges a case.
+        undo = self.mutate('tests/native/hypothesis_sequence.py', 'ledger = Ledger()',
+                           'return\n            ledger = Ledger()')
+        item, _ = self.verify('not_run')
+        self.assertIn('cases: 실제 검사 0건', item['reason'])
+        undo()
+
+        self.mutate('tests/native/hypothesis_sequence.py', 'LIMIT = 8', 'LIMIT = 1')
+        item, _ = self.verify('not_run')
+        self.assertIn('class_hits.duplicate', item['reason'])
+
+    def test_rust_proptest(self):
+        cargo = tool('cargo')
+        self.env['CARGO_TARGET_DIR'] = str(self.temp / 'target')
+        self.copy(SCRIPTS / 'formal_native.py', 'scripts/formal_native.py')
+        self.copy(NATIVE / 'sequence.rs', 'tests/sequence.rs')
+        self.write('src/lib.rs', '')
+        self.write('Cargo.toml', f'''[package]
+name = "sequence-example"
+version = "0.0.0"
+edition = "2021"
+
+[dev-dependencies]
+proptest = {{ version = "={PROPTEST}", default-features = false, features = ["std"] }}
+serde_json = "={SERDE_JSON}"
+
+[workspace]
+''')
+        self.command([cargo, 'generate-lockfile'])
+        self.command([cargo, 'fetch', '--locked'])
+        self.register(
+            'properties',
+            ['python', 'scripts/formal_native.py', 'rust', '--', 'cargo', 'test', '--locked', '--test', 'sequence'],
+            ['scripts/formal_native.py', 'scripts/formal_contract.py', 'Cargo.toml', 'Cargo.lock',
+             'src/lib.rs', 'tests/sequence.rs'],
+            {'kind': 'generated', 'test_ids': ['repeated_insert'], 'required_classes': {'duplicate': 10}},
+            env=['CARGO_HOME', 'RUSTUP_HOME', 'RUSTUP_TOOLCHAIN', 'CARGO_TARGET_DIR', 'ProgramData',
+                 'ProgramFiles', 'ProgramFiles(x86)', 'SystemDrive', 'LOCALAPPDATA', 'APPDATA'],
+            tools=['cargo', 'rustc'], minimums={'cases': 50})
+        item, _ = self.verify('passed')
+        self.assertGreater(self.judged(item, limit=8)['rejected'], 0)
+
+        # The inserted value is reported as new every time.
+        undo = self.mutate('tests/sequence.rs', 'seen.insert(*key) == first', '(seen.insert(*key) || true) == first')
+        item, _ = self.verify('failed')
+        self.assertRegex(item['replay'], r'seed=41 minimal=\[(\d), \1\]')
+        undo()
+
+        self.mutate('tests/sequence.rs', '0..=limit', '0..=0')
+        item, _ = self.verify('not_run')
+        self.assertIn('실제 판정 0건', item['reason'])
+        self.assertEqual(item['run']['workload']['cases'], 0)
+
+    def test_node_fast_check(self):
+        tool('node')
+        self.copy(SCRIPTS / 'formal_native.py', 'scripts/formal_native.py')
+        for name in ('ledger.mjs', 'ledger.test.mjs'):
+            self.copy(NATIVE / name, f'tests/native/{name}')
+        self.write('.gitignore', 'node_modules/\n')
+        self.command([tool('npm'), 'install', '--prefix', str(self.root), '--save-exact', '--ignore-scripts',
+                      '--no-audit', '--no-fund', f'fast-check@{FAST_CHECK}'])
+        self.register(
+            'properties',
+            ['python', 'scripts/formal_native.py', 'node', '--', 'node', '--test', 'tests/native/ledger.test.mjs'],
+            ['scripts/formal_native.py', 'scripts/formal_contract.py', 'package.json', 'package-lock.json',
+             'tests/native/ledger.mjs', 'tests/native/ledger.test.mjs'],
+            {'kind': 'generated', 'test_ids': ['tests/native/ledger.test.mjs::accepts each key once'],
+             'required_classes': {'duplicate': 10}}, tools=['node'], minimums={'cases': 50})
+        item, _ = self.verify('passed')
+        self.assertGreater(self.judged(item, limit=8)['rejected'], 0)
+
+        undo = self.mutate('tests/native/ledger.mjs', 'this.#keys.add(key);', '')
+        item, _ = self.verify('failed')
+        self.assertRegex(item['replay'], r'seed=41 path=\S+ minimal=\[(\d),\1\]')
+        undo()
+
+        self.mutate('tests/native/ledger.test.mjs', 'const limit = 8;', 'const limit = 0;')
+        item, _ = self.verify('not_run')
+        self.assertIn('without a verdict', item['reason'])
+        self.assertEqual(item['run']['workload']['cases'], 0)
+
+    def test_tla_tlc(self):
+        binary = java()
+        self.env['JAVA'] = binary
+        self.env['PATH'] = os.pathsep.join((str(Path(binary).parent), self.env['PATH']))
+        self.env.setdefault('TLA2TOOLS', str(Path.home() / '.cache/tlaplus/v1.7.4/tla2tools.jar'))
+        for name in ('Refund.tla', 'Refund.cfg', 'tlc_check.py'):
+            self.copy(NATIVE / name, f'tests/native/{name}')
+        self.register(
+            'formal', ['python', 'tests/native/tlc_check.py', 'tests/native/Refund.tla', 'tests/native/Refund.cfg',
+                       '--reach', 'reply-lost=reply = "lost"'],
+            ['tests/native/Refund.tla', 'tests/native/Refund.cfg', 'tests/native/tlc_check.py'],
+            {'kind': 'model', 'required_states': {'reply-lost': 1}}, env=['TLA2TOOLS', 'JAVA'], tools=['java'])
+        item, _ = self.verify('passed')
+        workload = item['run']['workload']
+        # MaxSends = 3: the start, three states per attempt that ends in a lost reply, and one per delivery.
+        self.assertEqual((workload['states'], workload['state_hits']), (13, {'reply-lost': 3}))
+        self.assertIn('MaxSends = 3', workload['bounds'])
+
+        undo = self.mutate('tests/native/Refund.cfg', 'Dedupe = TRUE', 'Dedupe = FALSE')
+        item, _ = self.verify('failed')
+        self.assertIn('Invariant AtMostOnce is violated', item['replay'])
+        self.assertRegex(item['replay'], r'reply = "lost"(?s:.)*refunds = 2')
+        self.assertGreater(item['run']['workload']['states'], 1)
+        undo()
+
+        # TLC itself succeeds on a model in which no request is ever sent.
+        undo = self.mutate('tests/native/Refund.cfg', 'MaxSends = 3', 'MaxSends = 0')
+        item, log = self.verify('not_run')
+        self.assertIn('No error has been found', log)
+        self.assertIn('state_hits.reply-lost', item['reason'])
+        undo()
+
+        manifest = '.agents/skills/verify-example/manifest.json'
+        for extra, reason in (('reply-lost=reply = \\"sent\\"', '이름 중복'), ('reply-sent', 'NAME=variable = value')):
+            undo = self.mutate(manifest, '"--reach", ', f'"--reach", "{extra}", "--reach", ')
+            item, _ = self.verify('not_run')
+            self.assertIn(reason, item['reason'])
+            undo()
+
+        undo = self.mutate('tests/native/Refund.cfg', 'AtMostOnce DoneMeansRefunded', 'Missing')
+        item, _ = self.verify('not_run')
+        self.assertIn('TLC 판정 없음', item['reason'])
+        undo()
+
+        self.env['TLA2TOOLS'] = str(self.temp / 'absent.jar')
+        item, _ = self.verify('not_run')
+        self.assertIn('tla2tools.jar 누락', item['reason'])
+
+
+if __name__ == '__main__':
+    unittest.main()
