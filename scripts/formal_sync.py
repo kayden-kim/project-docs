@@ -5,6 +5,10 @@
    "covers": [{"path": "src/a.py", "symbols": ["Order.cancel"], "checks": ["RefundOnce"]}]}
 Other keys are ignored. Exit: 0 nothing changed, 1 review candidates, 2 could not determine.
 
+caller_candidates lists unchanged files that appear to use a definition changed in a mapped file,
+whether or not covers names them (declared). It compares text only: a candidate is not a proven
+call, an empty list is not proof of no caller, and it never changes the status or exit code.
+
 Template-only, optional: --evaluate FILE measures a review of known past changes. Run it inside
 the reviewed repository. It reads recorded files and Git trees, runs nothing else, and never
 infers that a finding means the same as a known mismatch: only the adjudicator's verdicts say so.
@@ -42,6 +46,29 @@ LAYERS = {'committed': '커밋', 'staged': '스테이징', 'unstaged': '미스�
 NOTE = '검토 후보만 추립니다. 모델과 코드의 의미 일치는 판정하지 않으며 sync_commit을 바꾸지 않습니다.'
 EVALUATION_NOTE = '의미 일치는 verdicts만 따릅니다. 블라인드 검토와 사람의 정답 확인은 선언이며 검사하지 않습니다.'
 RECORDS = re.compile(re.escape(SKILLS) + r'/verify-[^/]+/coverage\.json')
+# Languages whose definitions and calls the caller search can read.
+FAMILIES = {'python': ('.py', '.pyi'),
+            'script': ('.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts', '.vue', '.svelte'),
+            'go': ('.go',), 'rust': ('.rs',), 'jvm': ('.java', '.kt', '.kts')}
+SUFFIXES = {suffix: family for family, suffixes in FAMILIES.items() for suffix in suffixes}
+# A name used by more files than this identifies no particular caller.
+CALLER_LIMIT = 20
+SOURCE_LIMIT = 1 << 20
+MODIFIERS = (r'(?:(?:export|default|declare|abstract|async|public|private|protected|internal|final|sealed|open|data'
+             r'|static|override|suspend|inline|unsafe|extern|pub(?:\([^)]*\))?)\s+)*')
+CLASS = re.compile(MODIFIERS + r'(?:class|interface|struct|enum|trait|object|record)\s+([\w$]+)')
+IMPL = re.compile(r'(?:unsafe\s+)?impl\b(?:\s*<[^{]*?>)?\s+(?:[\w:<>\', ]+?\s+for\s+)?(?:\w+::)*(\w+)')
+GO_TYPE = re.compile(r'type\s+(\w+)\s+(?:struct|interface)\b')
+GO_METHOD = re.compile(r'func\s*\([^)]*\)\s*(\w+)')
+FUNCTION = re.compile(MODIFIERS + r'(?:const\s+)?(?:def|func|fun|fn|function)\b\s*\*?\s*(?:<[^>]*>\s*)?'
+                      r'(?:[\w<>?]+\.)?([\w$]+)')
+PYTHON_VALUE = re.compile(r'([A-Za-z_]\w*)\s*(?::[^=]+)?=(?!=)')
+VALUE = re.compile(MODIFIERS + r'(?:const|let|var|val|static|type)\s+(?:mut\s+)?([\w$]+)')
+METHOD = re.compile(r'(?:[\w$@<>\[\],.?]+\s+)*\*?([\w$]+)\s*(?:<[^()]*>)?\(.*[({,]$')
+FIELD_FUNCTION = re.compile(MODIFIERS + r'(?:readonly\s+)?([\w$]+)\s*=\s*(?:async\s*)?'
+                            r'(?:\([^)]*\)|[\w$]+)\s*(?::[^=]+)?=>')
+STATEMENTS = frozenset(('if', 'for', 'while', 'switch', 'catch', 'return', 'synchronized', 'super', 'this', 'new'))
+CONSTRUCTORS = frozenset(('__init__', '__post_init__', 'constructor', 'new'))
 
 
 def git(root, *args, data=None, ok=(0,)):
@@ -246,6 +273,185 @@ def symbol_states(repo, names, current, base_entry):
     return states
 
 
+def comment(family, line):
+    if family == 'python':
+        return line.startswith('#')
+    return line.startswith(('//', '/*', '* ', '*/')) or line == '*'
+
+
+def declaration(family, line, inside, top):
+    """Return (kind, name) if this line starts a definition another file could name."""
+    if family == 'go':
+        if match := GO_METHOD.match(line):
+            return 'method', match[1]
+        if match := GO_TYPE.match(line):
+            return 'class', match[1]
+    if match := family == 'rust' and IMPL.match(line) or CLASS.match(line):
+        return 'class', match[1]
+    if match := FUNCTION.match(line):
+        return 'method' if inside == 'class' else 'function', match[1]
+    if inside == 'class' and family in ('script', 'jvm'):
+        match = FIELD_FUNCTION.match(line) or METHOD.match(line)
+        if match and match[1] not in STATEMENTS:
+            return 'method', match[1]
+    if top and (match := (PYTHON_VALUE if family == 'python' else VALUE).match(line)):
+        return 'value', match[1]
+    return None
+
+
+def definitions(family, text):
+    """Return {(kind, name): own lines} by indentation, without comments, blanks or docstrings."""
+    found, stack, decorators = {}, [], []
+    quote, documentation = None, False
+    for line in text.splitlines():
+        code = line.strip()
+        if quote:
+            if stack and not documentation:
+                found[stack[-1][1]].append(code)
+            if code.count(quote) % 2:
+                quote = None
+            continue
+        if not code or comment(family, code):
+            continue
+        if family == 'python':
+            documentation = code.lstrip('rRbBuUfF').startswith(('"""', "'''"))
+            quote = next((mark for mark in ('"""', "'''") if code.count(mark) % 2), None)
+            if documentation:
+                continue
+        if code.startswith(('@', '#[')):
+            decorators.append(code)
+            continue
+        indent = len(line) - len(line.lstrip())
+        # A closing bracket or an opening brace at the same indentation still belongs to the definition.
+        if not (stack and indent == stack[-1][0] and code[0] in ')]}{'):
+            while stack and stack[-1][0] >= indent:
+                stack.pop()
+            inside = stack[-1][1][0] if stack else None
+            # What a function defines inside itself cannot be named elsewhere.
+            if inside in (None, 'class') and (match := declaration(family, code, inside, not stack and not indent)):
+                key = match
+                if inside == 'class' and key[1] in CONSTRUCTORS:
+                    key = stack[-1][1]
+                elif code.startswith('private ') or key[1].startswith(('_', '#')):
+                    key = 'private', key[1]
+                stack.append((indent, key))
+                found.setdefault(key, []).extend(decorators)
+        decorators = []
+        if stack:
+            found[stack[-1][1]].append(code)
+    return found
+
+
+def source_text(repo, path, entry, current):
+    """The text of one side of a change; None when it cannot be read safely."""
+    if entry is None:
+        return ''
+    if not entry[0].startswith('100'):
+        return None
+    if not current:
+        data = repo.blob(entry[1])
+    elif (repo.root / path).is_symlink():
+        return None
+    else:
+        with (repo.root / path).open('rb') as source:
+            data = source.read(SOURCE_LIMIT + 1)
+    return decode(data) if len(data) <= SOURCE_LIMIT else None
+
+
+def module_stem(family, path):
+    pure = PurePosixPath(path)
+    # Go imports the directory; an index file is imported by its directory too.
+    if (family == 'go' or pure.stem in ('index', '__init__', 'mod')) and pure.parent.name:
+        return pure.parent.name
+    return pure.stem
+
+
+def changed_names(repo, base, sources):
+    """Return ({family: {name: {(source, method, stems)}}}, omitted) for definitions that differ."""
+    wanted, omitted = {}, []
+    for item in sources:
+        path, old_path = item['path'], item.get('old_path', item['path'])
+        family = SUFFIXES.get(PurePosixPath(path).suffix)
+        if family is None:
+            continue
+        old = source_text(repo, old_path, base.get(old_path), False)
+        new = source_text(repo, path, repo.work.get(path), True)
+        if old is None or new is None:
+            omitted.append({'source': path, 'name': None, 'files': None})
+            continue
+        before, after = definitions(family, old), definitions(family, new)
+        stems = frozenset((module_stem(family, path), module_stem(family, old_path)))
+        for key in sorted(before.keys() | after.keys()):
+            kind, name = key
+            # Short names (get, set, run) match unrelated code.
+            if kind != 'private' and len(name) >= 4 and before.get(key) != after.get(key):
+                wanted.setdefault(family, {}).setdefault(name, set()).add((path, kind == 'method', stems))
+    return wanted, omitted
+
+
+def find_callers(repo, base, sources, skip, declared):
+    """Unchanged files that appear to use a definition changed in sources. Text evidence only.
+
+    A method needs a member call (.name, ::name, ->name followed by a parenthesis), which also
+    reaches callers that only know an interface. Other names need the module name in the same
+    file, or the same directory in Go and JVM packages. Runs one git grep per language.
+    """
+    wanted, omitted = changed_names(repo, base, sources)
+    found = {}
+    for family, names in sorted(wanted.items()):
+        stems = {stem for uses in names.values() for _, method, group in uses if not method for stem in group}
+        alternatives = '|'.join(map(re.escape, sorted(names, key=len, reverse=True)))
+        member = re.compile(rf'(?:\.|::|->)\s*({alternatives})(?![\w$])\s*(?:(?:::)?<[^()]*>)?\s*\(')
+        word = re.compile(rf'(?<![\w$])({alternatives})(?![\w$])')
+        modules = re.compile(rf'(?<![\w$])({"|".join(map(re.escape, sorted(stems, key=len, reverse=True)))})(?![\w$])'
+                             ) if stems else None
+        # git grep reads tracked and unignored files without following symlinks or running repository code.
+        output = git(repo.root, 'grep', '-z', '-I', '-w', '-F', '--untracked', '--no-recurse-submodules',
+                     '--no-line-number', '--no-column', '--no-color', '-f', '-', '--',
+                     *(f'*{suffix}' for suffix in FAMILIES[family]),
+                     data=''.join(f'{pattern}\n' for pattern in sorted({*names, *stems})).encode(),
+                     ok=(0, 1)).stdout
+        calls, mentioned, imported = {}, {}, {}
+        records = output.split(b'\0')
+        path = os.fsdecode(records[0])
+        for record in records[1:]:
+            line, _, following = record.partition(b'\n')
+            current, path = path, os.fsdecode(following)
+            if (current in skip or current.startswith(f'{SKILLS}/verify-')
+                    or not repo.work.get(current, ('',))[0].startswith('100')):
+                continue
+            code = line.decode('utf-8', 'replace').strip()
+            if comment(family, code):
+                continue
+            if modules:
+                imported.setdefault(current, set()).update(modules.findall(code))
+            for name in member.findall(code):
+                calls.setdefault(name, set()).add(current)
+            for name in word.findall(code):
+                mentioned.setdefault(name, set()).add(current)
+        for name, uses in sorted(names.items()):
+            for source, method, group in sorted(uses, key=lambda use: (use[0], use[1])):
+                folder = PurePosixPath(source).parent
+                local = family in ('go', 'jvm')
+                if method:
+                    files = calls.get(name, set())
+                else:
+                    files = {p for p in mentioned.get(name, set())
+                             if group & imported.get(p, set()) or local and PurePosixPath(p).parent == folder}
+                if family == 'go' and name[0].islower():
+                    files = {p for p in files if PurePosixPath(p).parent == folder}
+                if len(files) > CALLER_LIMIT:
+                    omitted.append({'source': source, 'name': name, 'files': len(files)})
+                    continue
+                for path_found in files:
+                    found.setdefault(path_found, set()).add((name, source))
+    candidates = [{'path': path, 'declared': path in declared,
+                   'references': [{'name': name, 'source': source} for name, source in sorted(found[path])]}
+                  for path in sorted(found)]
+    omitted.sort(key=lambda item: (item['source'], item['name'] or ''))
+    return candidates, omitted
+
+
 def strings(value, label):
     if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
         raise ValueError(f'{label}는 비어 있지 않은 문자열 배열이어야 합니다')
@@ -300,7 +506,8 @@ def review_entry(repo, entry, base, changes, renames):
 
 def review_skill(repo, name):
     result = {'skill': name, 'status': 'error', 'sync_commit': None, 'covers': 0,
-              'mapped': [], 'unmapped': [], 'unsupported': [], 'warnings': [], 'errors': []}
+              'mapped': [], 'unmapped': [], 'caller_candidates': [], 'omitted_references': [],
+              'unsupported': [], 'warnings': [], 'errors': []}
     try:
         source = repo.root / SKILLS / name / 'coverage.json'
         if not source.is_file():
@@ -345,6 +552,11 @@ def review_skill(repo, name):
         result['unsupported'].sort(key=lambda item: (item['path'] or '', item['reason']))
         result['unmapped'] = [changes[p] for p in sorted(changes)
                               if p not in covered and not RECORDS.fullmatch(p)]
+        edited = {item.get('new_path', item['path']) for item in result['mapped'] if item['change']}
+        listed = {item.get('new_path', item['path']) for item in result['mapped']}
+        result['caller_candidates'], result['omitted_references'] = find_callers(
+            repo, base, [changes[p] for p in sorted(edited) if p in changes],
+            changes.keys() | renames.keys() | listed, covered)
         result['status'] = ('error' if result['unsupported'] else
                             'review' if result['mapped'] or result['unmapped'] else 'clean')
     except (OSError, ValueError) as error:
@@ -429,8 +641,8 @@ def locations(value, known, where, *, required=True):
     return value
 
 
-def candidates(report, skill, before, after, changed):
-    """Return {path: (mapped or unmapped, changed while every checked name stayed)} from a stored report."""
+def candidates(report, skill, before, after, changed, current):
+    """Classify listed paths separately from inferred callers. Only mapped changes can keep checked names."""
     try:
         if report['version'] != 1 or report['head'] != after:
             raise ValueError(f'report의 head가 after({after})가 아닙니다')
@@ -453,6 +665,14 @@ def candidates(report, skill, before, after, changed):
                 kept = bool(kind == 'mapped' and item['change'] and not item['stale'] and item['symbols'])
                 for name in names:
                     listed.setdefault(name, (kind, kept))
+        # An inferred caller can never account for a missing change in an archived report.
+        for item in entry.get('caller_candidates', ()):
+            path = item['path']
+            references = item['references']
+            if (path not in current or path in changed or path in listed or not references
+                    or any(ref['source'] not in changed or not ref['name'] for ref in references)):
+                raise ValueError(f'report의 호출 후보가 변경 전후 경로와 다릅니다: {path}')
+            listed[path] = ('candidate', False)
     except (KeyError, TypeError) as error:
         raise ValueError(f'formal-sync --json 보고서 형식이 아닙니다: {error!r}') from error
     if missing := changed - listed.keys():
@@ -471,7 +691,7 @@ def evaluate_case(root, base, case):
     skill, = strings([case['skill']], 'skill')
 
     report, report_hash = read_json(recorded(base, case['report']))
-    listed = candidates(report, skill, before, after, changed)
+    listed = candidates(report, skill, before, after, changed, new)
     if git(root, 'merge-base', '--is-ancestor', before, after, ok=(0, 1)).returncode:
         raise ValueError('after는 before 이후의 커밋이어야 합니다')
     review, review_hash = read_json(recorded(base, case['review']))
@@ -513,6 +733,8 @@ def evaluate_case(root, base, case):
         # Every changed file is listed, so at least one location of each mismatch is a candidate.
         kinds = {listed[path][0] for path in code if path in listed}
         results[name] = {'candidate': 'mapped' if 'mapped' in kinds else 'unmapped',
+                         'discovered': sorted(path for path in set(code) & listed.keys()
+                                              if listed[path][0] == 'candidate'),
                          'unlisted': sorted(set(code) - listed.keys()),
                          'found_by': sorted(finding for finding, verdict in verdicts.items() if verdict == name),
                          'same_symbols': kept(code)}
@@ -522,6 +744,7 @@ def evaluate_case(root, base, case):
             'false_positives': false_positives,
             'same_symbol_false_positives': [name for name in false_positives if kept(findings[name]['code'])],
             'extra_files': sorted(listed.keys() - relevant),
+            'extra_discovered': sorted(path for path in listed.keys() - relevant if listed[path][0] == 'candidate'),
             'sha256': {'report': report_hash, 'review': review_hash, 'evidence': evidence}}
 
 
@@ -539,7 +762,10 @@ def summarize(cases):
                            'unmapped_only': [label for label, item in mismatches if item['candidate'] == 'unmapped'],
                            'missed_files': [f'{label}:{path}' for label, item in mismatches
                                             for path in item['unlisted']],
-                           'extra_files': sum(len(case['extra_files']) for case in cases)},
+                           'discovered_files': [f'{label}:{path}' for label, item in mismatches
+                                                for path in item['discovered']],
+                           'extra_files': sum(len(case['extra_files']) for case in cases),
+                           'extra_discovered': sum(len(case['extra_discovered']) for case in cases)},
             # What the review understood, according to the adjudicator.
             'meaning': {'found': sum(bool(item['found_by']) for _, item in mismatches),
                         'missed': [label for label, item in mismatches if not item['found_by']],
@@ -599,6 +825,17 @@ def describe(item):
     return f'{label} {path}{layers}{" (충돌 미해결)" if item.get("conflict") else ""}'
 
 
+def caller_lines(candidates, omitted):
+    lines = []
+    for item in candidates:
+        uses = ', '.join(f'{ref["name"]} ({ref["source"]})' for ref in item['references'])
+        lines.append(f'{item["path"]} [{"대응에 있음" if item["declared"] else "대응에 없음"}]: {uses}')
+    for item in omitted:
+        lines.append(f'탐색 생략 {item["source"]}: ' + (f'{item["name"]} 사용 파일 {item["files"]}개' if item['name']
+                                                       else '읽을 수 없거나 너무 큰 파일'))
+    return lines
+
+
 def render(report, detail):
     lines = [f'오류: {error}' for error in report['errors']]
     if not report['skills'] and not lines:
@@ -620,6 +857,9 @@ def render(report, detail):
                     lines.append(f'    {label}: {", ".join(names)}')
             if item['checks']:
                 lines.append(f'    관련 검사: {", ".join(item["checks"])}')
+        if callers := caller_lines(skill['caller_candidates'], skill['omitted_references']):
+            lines.append('  호출 후보 (이름 대조로 자동 발견, 선언한 대응·확인한 호출 아님)')
+            lines.extend(f'    {line}' for line in callers)
         if unmapped := skill['unmapped']:
             hint = '' if detail else f' (목록: --skill {skill["skill"]})'
             lines.append(f'  매핑 밖 변경 {len(unmapped)}개. 새 호출자·쓰기 경로·스펙인지 확인하세요{hint}')

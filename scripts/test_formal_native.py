@@ -214,6 +214,10 @@ class RustTest(AdapterCase):
         passed = self.cargo('#[test] fn a() {}\n#[test] fn b() {}\n')
         self.check(passed, 'passed', 2, 2, 0)
         self.assertCountEqual(passed['test_ids'], ['a', 'b'])
+        self.assertGreater(passed['tool_observations']['cargo_rebuilt'], 0)
+        warm = self.adapt('rust', 'cargo', 'test', '--offline', CARGO_TARGET_DIR=str(self.root / 'target'))
+        self.assertGreater(warm['tool_observations']['cargo_fresh'], 0)
+        self.assertEqual(warm['tool_observations']['cargo_rebuilt'], 0)
         result = self.cargo('#[test] fn a() {}\n#[test] fn b() { assert_eq!(41, 42, "counterexample 41"); }\n')
         self.check(result, 'failed', 2, 2, 0)
         self.assertIn('counterexample 41', self.log)
@@ -339,6 +343,8 @@ test('amount', () => {
                            "console.log('no tests here');\n")
         self.check(result, 'passed', 3, 3, 0)
         self.assertCountEqual(result['test_ids'], [f'case0.test.mjs::{name}' for name in ('a', 'p', 'c')])
+        self.assertEqual(result['tool_observations'], {'node_version': subprocess.check_output(
+            ['node', '--version'], text=True).strip()})
 
     def test_common_verdicts(self):
         assertion = "test('a', () => assert.strictEqual(41, 42));\n"
@@ -423,6 +429,7 @@ class GoTest(AdapterCase):
             result = self.adapt('go', 'go', 'test', '-tags', 'formal', './...', FORMAL_NATIVE_INPUTS='go',
                                 GOFLAGS='', GOWORK='off', GOTOOLCHAIN='local')
             self.check(result, 'passed', 1, 1, 0)
+            self.assertEqual(result['tool_observations'], {'go_test_cached': 0, 'go_test_ran': 1})
             return self.complete()
 
         self.assertTrue(run(files), self.log)
@@ -537,6 +544,17 @@ class JUnitTest(AdapterCase):
     def suite(self, *cases, attrs=''):
         body = ''.join(f'<testcase name="t{i}">{case}</testcase>' for i, case in enumerate(cases))
         return f'<testsuites><testsuite {attrs}>{body}</testsuite></testsuites>'
+
+    def test_junit_exports_only_an_unambiguous_java_version(self):
+        def observations(*versions):
+            properties = ''.join(f'<property name="java.version" value="{v}"/>' for v in versions)
+            report = f'<testsuite><properties>{properties}<property name="user.dir" value="/local"/>' \
+                     '</properties><testcase name="a"/></testsuite>'
+            return self.junit(report).get('tool_observations')
+
+        self.assertEqual(observations('21.0.7', '21.0.7'), {'java_version': '21.0.7'})
+        self.assertIsNone(observations('17', '21'))
+        self.assertIsNone(observations())
 
     def test_worker_classes_are_added_per_test(self):
         def run(*workloads):

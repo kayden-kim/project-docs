@@ -19,7 +19,8 @@ Record while working, with the current UTC clock:
 PLAN (JSON): {"product":"store","rule":"credit","adopted_at":"2026-01-01T00:00Z",
  "pairs":[{"basis":"same retry rule and review steps","before":SIDE,"after":SIDE}]}
 SIDE: {"change":"retry","scope":["R1"],"detected":["D1"],"evidence":"run ID or report path"}.
-Both sides need the same scope and known detections. Unrecorded categories stay null.
+Both sides need the same scope and known detections. Compare a kind only for the same set
+of recorded activities. Unrecorded categories stay null.
 The intervals of both changes must name the plan's product, otherwise the pair is blocked.
 One evidence value cannot support both a before and an after side, in any pair.
 An actor has at most one unfinished entry. To record a pause, stop, then start kind wait
@@ -143,11 +144,14 @@ def compare(records, rule, plan):
     adopted = instant(text(plan['adopted_at'], 'adopted_at'))
     parsed = parse(records)
     changes = _summary(parsed, rule)['changes']
-    periods, products = defaultdict(list), {}
+    periods, products, activities = defaultdict(list), {}, defaultdict(set)
     for row, start, end in parsed:
         if row['rule'] == rule:
-            periods[row['change']].append((start, end))
-            products[row['change']] = row.get('product')
+            change = row['change']
+            periods[change].append((start, end))
+            products[change] = row.get('product')
+            if end is not None:
+                activities[change, row['kind']].add(row['activity'])
 
     pairs, seen, evidence_sides = [], set(), {}
     for pair in plan['pairs']:
@@ -184,14 +188,17 @@ def compare(records, rule, plan):
             if set(pair['before'][name]) != set(pair['after'][name]):
                 blocked.append(f'도입 전후 {name} 불일치')
 
-        delta = {}
+        delta, activity_changes = {}, {}
         for kind in KINDS:
+            prior, latest = (activities[pair[key]['change'], kind] for key in ('before', 'after'))
+            if prior != latest:
+                activity_changes[kind] = {'before_only': sorted(prior - latest), 'after_only': sorted(latest - prior)}
             before, after = (costs[key].get(kind) for key in ('before', 'after'))
-            delta[kind] = None if blocked or not before or not after else {
+            delta[kind] = None if blocked or not before or not after or kind in activity_changes else {
                 metric: round(after[metric] - before[metric], 6) for metric in ('actor_seconds', 'elapsed_seconds')}
         if not blocked and not any(delta.values()):
-            blocked.append('양쪽 모두 측정한 작업 종류 없음')
-        pairs.append({**pair, 'costs': costs, 'blocked': blocked, 'delta': delta})
+            blocked.append('양쪽에서 같은 활동을 측정한 작업 종류 없음')
+        pairs.append({**pair, 'costs': costs, 'activity_changes': activity_changes, 'blocked': blocked, 'delta': delta})
     return {**plan, 'pairs': pairs}
 
 

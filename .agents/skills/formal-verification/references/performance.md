@@ -18,7 +18,9 @@
 
 `formal_bench.py --trend`는 같은 제품·환경·목록·작업량의 구간끼리 비교한다. `completion: true`로 보관한 필수 실행 원본과 집계를 대조한다. `coverage_ms`는 `verify_ms`에 포함된다. 전체 직접 실행, 일부 실행, 재사용만 한 실행을 섞지 않는다. 표본이 빠진 주와 환경이 바뀐 구간을 밝히고 제품 전체 비용은 상위 CI 기록에서 확인한다.
 
-`formal_effort.py --compare`는 같은 제품·규칙에서 검증 범위와 검출한 결함이 같은 변경을 짝짓는다. `formal_history.py --compare`의 공통 표본과 제외된 사례를 함께 보고, 미측정 구간을 절감 시간으로 보지 않는다.
+`changed_from_previous`에서 선택 방식, 탐색 한도·실제 도달량, 시험별 판정량의 차이를 확인한다. `builds`의 신고값(`declared`)과 도구 관측값(`observed`)을 구분한다. 실행 로그의 지문만으로 캐시 적중이나 실제 병렬도를 단정하지 않는다.
+
+`formal_effort.py --compare`는 같은 제품·규칙에서 검증 범위와 검출한 결함이 같은 변경을 짝짓는다. `activity_changes`에 조사·수정·검토 활동 차이가 있는 종류의 `delta`는 `null`이다. `formal_history.py --compare`의 공통 표본과 제외된 사례를 함께 보고, 미측정 구간을 절감 시간으로 보지 않는다.
 
 | 오래 걸리는 곳 | 먼저 확인할 것 | 바꿔 볼 것 |
 | --- | --- | --- |

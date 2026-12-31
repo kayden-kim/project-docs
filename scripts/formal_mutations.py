@@ -14,6 +14,12 @@ SIDES = ('unit', 'generated')
 ORDERS = ('unit_first', 'generated_first')
 
 
+def execution_header(run_id, execution_id, mutation, number, check, mutant_hash):
+    """The producer writes this JSON line before the original command output."""
+    return {'run_id': run_id, 'execution_id': execution_id, 'mutation': mutation,
+            'round': number, 'check': check, 'mutant_hash': mutant_hash}
+
+
 def minimum_rounds(key, spec):
     minimum = spec.get('min_rounds', 1)
     if type(minimum) is not int or minimum < 1:
@@ -45,6 +51,8 @@ def _judge(key, record, check, result, expected, used_evidence, *, policy=None, 
         if record.get('status') == 'failed':
             required.add('failure')
         if record.get('status') != 'not_run':
+            if 'execution_id' in record:
+                required.update(('execution_id', 'mutant_hash', 'log_hash'))
             if policy is not None:
                 required.update(('log_hash', 'mutant_hash', 'duration_ns'))
             else:
@@ -92,6 +100,8 @@ def _judge(key, record, check, result, expected, used_evidence, *, policy=None, 
             'evidence': None if status == 'not_run' else record['evidence'], 'reason': reason,
             'failure': record.get('failure'), 'check': check, 'baseline_run': record.get('baseline_run'),
             'baseline_input_hash': record.get('baseline_input_hash')}
+    if 'execution_id' in record:
+        item.update(execution_id=record['execution_id'], log_hash=record['log_hash'])
     if policy is not None or 'mutant_hash' in record:
         item['mutant_hash'] = record.get('mutant_hash')
     if policy is not None:
@@ -230,7 +240,9 @@ def summarize(catalog, runs, report):
 
     records, order, repeats = {}, None, []
     if runs is not None:
-        fields(runs, {'revision', 'mutations'}, {'rounds', 'repeats'}, '변이 실행 결과')
+        fields(runs, {'revision', 'mutations'}, {'run_id', 'rounds', 'repeats'}, '변이 실행 결과')
+        if 'run_id' in runs:
+            text(runs['run_id'], '변이 실행 결과.run_id')
         if runs['revision'] != report['revision']:
             raise ValueError('규칙 목록과 변이 실행 결과의 revision이 다릅니다')
         records = runs['mutations']
@@ -256,6 +268,7 @@ def summarize(catalog, runs, report):
     used_evidence = {result['evidence'] for data in axes.values() for result in data['results'].values()}
     counts = {axis: dict.fromkeys(VERDICTS, 0) for axis in AXES}
     items, pairs, fingerprints = {}, {}, set()
+    executions = set()
     for key in sorted(catalog):
         spec = catalog[key]
         results = axes[spec['axis']]['results']
@@ -272,6 +285,19 @@ def summarize(catalog, runs, report):
         hashes = {attempt.get('mutant_hash') for attempt in attempts if attempt['mutant_status'] != 'not_run'}
         if key in protected and None in hashes:
             raise ValueError(f'{key}: 실행한 보호 변형에는 mutant_hash가 필요합니다')
+        for number, attempt in enumerate(attempts, 1):
+            for row in (attempt, attempt.get('unit')):
+                if not row or row['mutant_status'] == 'not_run':
+                    continue
+                if key not in protected and 'execution_id' not in row:
+                    continue
+                label = f"{key} {number}회차 {row['check']}"
+                if 'run_id' not in runs:
+                    raise ValueError(f'{label}: 결함 주입 결과에 run_id가 필요합니다')
+                execution = text(row.get('execution_id'), f'{label}.execution_id')
+                if execution in executions:
+                    raise ValueError(f'{label}: 다른 실행과 중복된 execution_id입니다')
+                executions.add(execution)
         if 'unit_check' in spec:
             hashes.update(attempt['unit']['mutant_hash'] for attempt in attempts
                           if attempt['unit']['mutant_status'] != 'not_run')

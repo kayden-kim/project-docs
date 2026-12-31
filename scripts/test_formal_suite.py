@@ -112,7 +112,7 @@ class Rule(unittest.TestCase):
         ids = ['tests/test_a.py::Rule.test_once', 'tests/test_b.py::Rule.test_once',
                'tests/test_b.py::Rule.test_twice']
         self.assertEqual(result, dict(check='suite', status='passed', collected=3, executed=3, skipped=0,
-                                      test_ids=ids))
+                                      test_ids=ids, tool_observations={'python_version': sys.version.split()[0]}))
         self.assertEqual(workload, dict(cases=9, rejected=1, setup_ns=13, judge_ns=10,
                                         class_hits={'retry': 3, 'lost': 0}, max_sequence=5,
                                         test_cases=dict(zip(ids, (3, 2, 4)))))

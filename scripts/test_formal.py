@@ -107,7 +107,7 @@ class FormalTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')
-                    and k not in ('FORMAL_CI_JOB_ID', 'FORMAL_GUARD_SHA256', 'FORMAL_SCENARIO_RUN')}
+                    and k not in ('FORMAL_CI_JOB_ID', 'FORMAL_GUARD_SHA256', 'FORMAL_SCENARIO_RUN', 'FORMAL_MUTATION_RUN')}
         self.env.update(PYTHONUTF8='1', FORMAL_REGION='us')
         self.cmd('git', 'init', '-q')
         (self.root / 'scripts').mkdir()
@@ -1276,6 +1276,82 @@ subprocess.run([sys.executable, '-V'], check=True)
         self.runs('native')
         self.assertEqual(formal.read(self.root / formal.OUTPUT / 'properties.json')
                          ['properties']['orders/limit']['status'], 'failed')
+
+    def test_completion_and_archived_trend_accept_unprotected_tests_without_run_id(self):
+        shutil.copyfile(SOURCE.parent / 'justfile', self.root / 'justfile')
+        with (self.root / 'justfile').open('a', encoding='utf-8') as recipes:
+            recipes.write('\nacceptance output:\n    @{{formal_python}} -B acceptance.py {{output}}\n')
+        self.put('acceptance.py', '''import json, sys
+from pathlib import Path
+from product import limit
+case = dict(scenarios=['limits.md:SCN-1'], status='passed' if limit == 4 else 'failed', evidence='limit check')
+Path(sys.argv[1]).write_text(json.dumps(dict(revision='v1', tests={'limit': case})))
+''')
+        rows = []
+        for number in (1, 2):
+            self.put(f'config/{A}.txt', str(number))
+            self.cmd('just', 'formal_evidence=--scenario-target acceptance', 'formal-verify')
+            saved = self.root / '.work' / str(number)
+            shutil.copytree(self.root / '.work/reports', saved)
+            rows.append(dict(report=f'{number}/formal/formal.json', product='shop', environment='local', completion=True))
+        self.put('.work/runs.json', rows)
+        trend = (sys.executable, str(SOURCE / 'formal_bench.py'), '--trend', '.work/runs.json')
+        self.assertEqual(len(json.loads(self.cmd(*trend))['runs']), 2)
+        summary = saved / 'formal-coverage/summary.json'
+        original = formal.read(summary)
+        self.assertIsNone(original['scenario_run'])
+        self.put('.work/tests.json', dict(revision='v1', run_id='stale', tests=original['test_results']))
+        self.env['FORMAL_SCENARIO_RUN'] = 'new'
+        self.assertIn('FORMAL_SCENARIO_RUN', self.invoke(
+            formal_coverage.main, ('--complete', '--scenario-results', '.work/tests.json'), 2))
+        receipt = saved / 'formal/completion.json'
+        for update in (dict(scenario_run='stale'), dict(protection=dict(original['protection'], scenarios=['limits.md:SCN-1']))):
+            self.put(summary, dict(original, **update))
+            self.put(receipt, dict(formal.read(receipt), summary_hash=formal.file_hash(summary)))
+            self.assertIn('run_id', self.cmd(*trend, expected=2))
+
+    def test_completion_reuses_design_but_requires_fresh_mutation_results_and_logs(self):
+        data = formal.read(self.root / formal.INVENTORY)
+        data['mutations'] = {'lower': {'axis': 'design', 'target': 'limit', 'check': A,
+                                       'description': 'lower limit', 'expected': 'limit-exceeded'}}
+        data['protection'] = {'rules': [], 'scenarios': [], 'mutations': ['lower']}
+        self.put(formal.INVENTORY, data)
+        self.formal('--scope', 'required')
+        self.coverage()
+        summary = self.root / formal_coverage.DEFAULT_OUTPUT
+        baseline = formal.read(summary)['results'][A]['run']
+        before = summary.rename(self.root / '.work/before.json')
+        self.env['FORMAL_GUARD_SHA256'] = formal.file_hash(before)
+        args = ('--complete', '--guard', '.work/before.json', '--mutations', '.work/defects.json')
+
+        def produce(run_id):
+            header = dict(run_id=run_id, execution_id=run_id + '-trial', mutation='lower', round=1, check=A,
+                          mutant_hash=hashlib.sha256(b'limit = 2').hexdigest())
+            log = f'.work/{run_id}.log'
+            self.put(log, json.dumps(header) + '\nlimit-exceeded')
+            row = dict(check=A, execution_id=header['execution_id'], mutant_hash=header['mutant_hash'],
+                       baseline_run=baseline['id'], baseline_input_hash=baseline['input_hash'],
+                       status='failed', failure='limit-exceeded', evidence=log, log_hash=formal.file_hash(self.root / log))
+            self.put('.work/defects.json', dict(revision='v1', run_id=run_id, mutations={'lower': row}))
+
+        produce('first')
+        self.assertIn('FORMAL_MUTATION_RUN', self.invoke(formal_coverage.main, args, 2))
+        self.env['FORMAL_MUTATION_RUN'] = 'first'
+        self.invoke(formal_coverage.main, args, 0)
+        self.formal('--scope', 'required')
+        self.runs(A, B)
+        self.env['FORMAL_MUTATION_RUN'] = 'second'
+        self.assertIn('FORMAL_MUTATION_RUN', self.invoke(formal_coverage.main, args, 2))
+        # Relabelling only the JSON must not make the old trace current.
+        old = formal.read(self.root / '.work/defects.json')
+        self.put('.work/defects.json', dict(old, run_id='second'))
+        self.assertIn('로그의 실행 정보', self.invoke(formal_coverage.main, args, 2))
+        produce('second')
+        self.invoke(formal_coverage.main, args, 0)
+        current = formal.read(summary)
+        self.assertEqual(current['results'][A]['run'], dict(baseline, origin='reused'))
+        self.assertEqual(current['mutation_run'], 'second')
+        self.assertEqual(current['mutations']['items']['lower']['verdict'], 'detected')
 
     def test_completion_requires_review_and_cannot_skip_missing_axes(self):
         shutil.copyfile(SOURCE.parent / 'justfile', self.root / 'justfile')

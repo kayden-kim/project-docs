@@ -26,10 +26,12 @@ import sqlite3
 import sys
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 sys.dont_write_bytecode = True
 
 from formal_coverage import merge_results, report, verify_evidence_files
+from formal_mutations import execution_header
 from test_formal_tools import DeploymentCase, NATIVE, java
 
 
@@ -159,11 +161,12 @@ class RecoveryTest(DeploymentCase):
         clone = shutil.copytree(self.root, self.temp / 'isolated', ignore=shutil.ignore_patterns('.work', '.git'))
         with patch.object(self, 'root', clone):
             self.command(['git', 'init', '-q'])
-            observed, counterexamples = self.check_mutations()
+            run_id = uuid4().hex
+            observed, counterexamples = self.check_mutations(run_id)
             restored, _ = self.verify('passed')
             self.assertEqual(restored['run']['input_hash'], baseline['run']['input_hash'])
         shutil.copytree(clone / '.work/mutants', self.root / '.work/mutants')
-        runs = {'revision': data['revision'], 'mutations': {
+        runs = {'revision': data['revision'], 'run_id': run_id, 'mutations': {
             key: dict(record, check=self.check, baseline_run=baseline['run']['id'],
                       baseline_input_hash=baseline['run']['input_hash']) for key, record in observed.items()}}
         result = report(data, normal, adopted={'example.md:SCN-1': {}}, mutations=runs)
@@ -252,7 +255,7 @@ class RecoveryTest(DeploymentCase):
             self.assertIn('No error has been found', log)
             self.assertIn(reason, item['reason'])
 
-    def check_mutations(self):
+    def check_mutations(self, run_id):
         # TLC itself succeeds when no requests can overlap or no crash happens.
         for name, old, new, missing in ((CONFIG, '{"r1", "r2"}', '{"r1"}', 'both-read'),
                                         (MODEL, 'Crash ==\n    /\\ atCrash = <<>>', 'Crash ==\n    /\\ FALSE',
@@ -276,11 +279,17 @@ class RecoveryTest(DeploymentCase):
                 self.assertRegex(item['replay'], line)
             # The next run overwrites the numbered log, so keep the one that shows this defect.
             evidence = f'.work/mutants/{key}.log'
-            shutil.copyfile(self.root / item['evidence'], self.root / evidence)
+            execution_id = item['run']['id']
+            header = execution_header(run_id, execution_id, key, 1, self.check, mutant_hash)
+            with (self.root / evidence).open('xb') as dest, (self.root / item['evidence']).open('rb') as src:
+                dest.write(json.dumps(header).encode() + b'\n')
+                shutil.copyfileobj(src, dest)
+            with (self.root / evidence).open('rb') as saved:
+                digest = hashlib.file_digest(saved, 'sha256').hexdigest()
             observed[key] = {
                 'status': item['status'], 'evidence': evidence, 'mutant_hash': mutant_hash,
                 'failure': re.search(r'Invariant \w+ is violated', log)[0],
-                'log_hash': item['run']['log_hash']}
+                'execution_id': execution_id, 'log_hash': digest}
 
         return observed, counterexamples
 

@@ -94,7 +94,7 @@ export default async function* (source) {
       skipped: [data.skip, data.todo, data.expectFailure].some(mark => (mark ?? false) !== false),
     }) + '\\n';
   }
-  yield '{"done":true}\\n';
+  yield JSON.stringify({done: true, version: process.version}) + '\\n';
 }
 """
 # This hook sees module loads, not arbitrary file reads. Each worker owns its output.
@@ -127,6 +127,7 @@ class Tally:
         self.ids = [] if os.environ.get('FORMAL_COLLECT_IDS') == '1' else None
         self.inputs = set()
         self.replay = []
+        self.observations = {}
         # Completeness evidence: build configuration a trace must also name, and why it cannot be trusted.
         self.locks, self.gaps = set(), []
         self.classes, self.started = [], 0
@@ -196,6 +197,7 @@ def cargo_inputs(event, tally):
 def rust(argv, env, folder, tally):
     pending = section = None
     failures = panicked = compiled = built = False
+    fresh = rebuilt = 0
     asserted = set()  # Failed tests of the current binary that violated an assertion.
     cargo = ('FORMAL_READS' in env and Path(argv[0]).stem.lower() == 'cargo' and argv[1:2] == ['test']
              and not any(arg.startswith('--message-format') for arg in argv))
@@ -208,7 +210,7 @@ def rust(argv, env, folder, tally):
             tally.problems.append('테스트 바이너리가 요약 없이 종료했습니다')
 
     def parse(line):
-        nonlocal pending, cargo, section, failures, panicked, compiled, built
+        nonlocal pending, cargo, section, failures, panicked, compiled, built, fresh, rebuilt
         if cargo and line.startswith('{'):
             try:
                 event = json.loads(line)
@@ -216,6 +218,10 @@ def rust(argv, env, folder, tally):
                 return  # Arbitrary build script output is not a Cargo message.
             if isinstance(event, dict):
                 if event.get('reason') == 'compiler-artifact':
+                    if event.get('fresh') is True:
+                        fresh += 1
+                    elif event.get('fresh') is False:
+                        rebuilt += 1
                     if cargo_inputs(event, tally) and event.get('profile', {}).get('test'):
                         compiled = True
                 elif event.get('reason') == 'build-finished':
@@ -250,6 +256,8 @@ def rust(argv, env, folder, tally):
 
     code = execute(argv, env, parse)
     unfinished()
+    if built and fresh + rebuilt:
+        tally.observations = {'cargo_fresh': fresh, 'cargo_rebuilt': rebuilt}
     if code and not (tally.failed or tally.unproven):
         tally.problems.append(f'컴파일 또는 실행 도구 오류 (종료 코드 {code})')
     if not (compiled and built):
@@ -287,6 +295,7 @@ def node(argv, env, folder, tally):
     for event in map(json.loads, lines):
         if event.get('done'):
             done = True
+            tally.observations = {'node_version': event['version']}
             continue
         name, file = event['name'], event.get('file')
         if file:
@@ -342,6 +351,10 @@ def junit(argv, env, folder, tally):
         raise ValueError(f'JUnit 보고서 해석 실패 (종료 코드 {code}): {error}') from error
     if root.tag not in ('testsuites', 'testsuite'):
         raise ValueError(f'JUnit 보고서가 아닙니다: <{root.tag}>')
+    # A suite may be produced by another runner or by several JVMs. Never export the property bag.
+    versions = {prop.get('value', '') for prop in root.iterfind(".//properties/property[@name='java.version']")}
+    if len(versions) == 1 and re.fullmatch(r'[0-9][a-zA-Z0-9._+-]{0,79}', version := versions.pop()):
+        tally.observations = {'java_version': version}
     errors = 0
     for case in root.iter('testcase'):
         tally.collected += 1
@@ -384,9 +397,11 @@ def go(argv, env, folder, tally):
     flags = {arg.lstrip('-').removeprefix('test.').split('=', 1)[0] for arg in argv[2:] if arg.startswith('-')}
     if flags & GO_REJECTED:
         raise ValueError(f'go 모드에서 쓸 수 없는 옵션: {", ".join(sorted(flags & GO_REJECTED))}')
+    cached = ran = 0
     tests, violations, packages = {}, {}, {}  # Tests are keyed by (package, name).
 
     def parse(line):
+        nonlocal cached, ran
         try:
             event = json.loads(line)
             action = event['Action']
@@ -404,11 +419,23 @@ def go(argv, env, folder, tally):
                 violations[key] = event.get('Value', '')
         elif action == 'fail':
             packages[event['Package']] = 'FailedBuild' in event
+        elif action == 'output' and event.get('Package'):
+            # Only go test's package summary, never test output. This is NOT the build cache.
+            prefix = f"ok  \t{event['Package']}\t"
+            output = event.get('Output', '')
+            if output.startswith(prefix):
+                duration = output[len(prefix):].split('\t', 1)[0].strip()
+                if duration == '(cached)':
+                    cached += 1
+                elif re.fullmatch(r'[0-9.]+s', duration):
+                    ran += 1
         return True
 
     # The empty filters override any -run or -skip that GOFLAGS carries.
     code = execute([argv[0], 'test', '-json', '-count=1', '-run=', '-skip=', *argv[2:]], env, parse)
     sys.stdout.buffer.flush()
+    if cached + ran:
+        tally.observations = {'go_test_cached': cached, 'go_test_ran': ran}
     if env.get(OPT_IN) == 'go':
         go_sources(argv, env, {package for package, _ in tests} | packages.keys(), tally)
     for key, outcome in tests.items():
@@ -722,6 +749,8 @@ def main(argv=None):
               'executed': tally.executed, 'skipped': tally.skipped}
     if status == 'passed' and tally.ids is not None:
         result['test_ids'] = tally.ids
+    if tally.observations:
+        result['tool_observations'] = tally.observations
     if why:
         result['reason'] = why
         print(f'formal_native: {check} {status}: {why}', file=sys.stderr)

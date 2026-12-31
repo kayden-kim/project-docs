@@ -1,15 +1,17 @@
 {
   "revision": "orders-v2",
+  "run_id": "orders-mutations-42",
   "mutations": {
     "retry-without-history": {
       "check": "cancel/retry/RefundOnce",
+      "execution_id": "trial-1",
       "baseline_run": "orders-model-42",
       "baseline_input_hash": "514d1ece3511f22fdabade804c0c075d7a262b8bc945c410ce56f426feb69be2",
       "status": "failed",
       "failure": "RefundOnce",
       "evidence": "ci/42/mutations/retry-without-history.log",
       "mutant_hash": "c4ad903ba49be784769ea0e3744db410ecaab1f975917f7d3858a69fd42f183d",
-      "log_hash": "8f9c0e1e543b9d9819f602329f046e0dc6c4b2d524de6f5338b2780987a47ecc"
+      "log_hash": "699e98724883411b576709b30c05a1cf21b0060f501c5fcf59e3024bbb9e0e90"
     },
     "remove-refund-check": {
       "check": "orders/refund-once",

@@ -52,6 +52,7 @@
    외부 CI의 `--complete`에서는 전체 기본 실행을 시작할 때 발급한 `properties_batch`를 기대 파일에 보관하고 각 구현 결과의 `run.batch_id`와 대조한다. 같은 CI 작업이라도 재실행은 새 배치다. 작업자별 `run.id`가 다르다는 이유로 배치 ID를 생략하거나 나중에 덧붙이지 않는다.
 
    보호 시나리오의 일반 시험을 실행하면 각 시험에 저장소 내 원본 로그나 결과 파일의 경로(`evidence`)와 `log_hash`를 남긴다. 원본 하나를 여러 시험이 공유해도 된다. 로컬은 `formal-verify`가 발급한 `FORMAL_SCENARIO_RUN`을 결과 최상위 `run_id`에 쓴다. 직접 집계할 때는 시험 전에 발급해 양쪽에 전달한다.
+   로컬에서 보호 시나리오를 실행하지 않았으면 일반 시험의 `run_id`를 생략해도 된다. 명시하면 완료 검사와 `--trend` 모두 이번 시도와 대조한다. `formal_evidence`는 중복·축약 없는 상수 문자열로 고정한다.
 
    외부 CI에서 일반 시험도 집계하면 기대 파일의 `scenario_run`과 결과의 `run_id`, `scenario_hash`와 일반 결과 전체의 SHA-256도 대조한다. 받은 결과에서 기대값을 만들지 않는다.
 
@@ -63,7 +64,11 @@
 
 변형 기록마다 실제 검사 ID(`check`)와 그 정상 결과의 `run.id`(`baseline_run`)·`run.input_hash`(`baseline_input_hash`)를 함께 남긴다. 같은 배치라면 실행 ID가 같을 수 있다. 위 세 값이 없거나 서로 다른 검사를 가리키면 근거를 다시 수집한다. 정상 입력 지문과 변형 구현·로그 지문은 서로 대체할 수 없다.
 
-`protection.mutations`에 지정한 변형은 `--strict`나 `--guard`에서 `detected`여야 한다. 실행한 필수 변형은 비교 쌍이 없어도 실제 변형 구현의 SHA-256(`mutant_hash`)과 회차별로 구별되는 저장소 내 로그·지문(`log_hash`)이 필요하다. 같은 실행 묶음에서 같은 변형의 지문은 모두 같아야 한다. 반복이 필수라면 규칙 목록의 해당 변형에 `min_rounds`를 지정하고 `mutations.unmet`에서 회차 부족도 확인한다. 외부 CI의 `mutations_hash`는 변형 결과 JSON 전체의 지문이다.
+결함 주입 결과의 최상위 `run_id`는 `formal-verify`가 전달한 `FORMAL_MUTATION_RUN`을 쓴다. `--complete`를 직접 호출하면 결함 주입 전에 발급해 양쪽에 전달한다. 외부 CI는 따로 보관한 `mutation_run`과 결과 JSON 전체의 `mutations_hash`를 대조한다. 이전 결과에 이번 ID를 붙이지 않는다.
+
+`protection.mutations`에 지정한 변형은 `--strict`나 `--guard`에서 `detected`여야 한다. 반복이 필수라면 `min_rounds`를 지정하고 `mutations.unmet`에서 회차 부족도 확인한다. 같은 실행 묶음에서 같은 변형 구현의 SHA-256(`mutant_hash`)은 같아야 하지만, 실행한 회차·검사마다 `execution_id`는 달라야 한다. 비교용 `unit`도 별도 실행이다.
+
+필수 변형은 저장소 내 개별 로그 첫 줄에 프로젝트 how-to의 `run_id`, `execution_id`, `mutation`, `round`, `check`, `mutant_hash`를 기록하고 원본 출력을 붙인다. `log_hash`는 첫 줄을 포함한 전체 SHA-256이다. 별도 실행의 출력 본문이 같은 것은 문제가 아니다.
 
 ### 단위 테스트와 검출 비용을 비교할 때
 
@@ -73,9 +78,9 @@
 
 유지보수 비용을 측정하면 `formal_effort.py <기록> --rule <ID>`의 `--start --product <제품 ID>`·`--stop`으로 같은 규칙의 변경 건별 실제 구간을 기록한다. 사람·에이전트·자동 실행·대기를 구분한다. `--status`의 미종료 구간은 집계하지 않는다.
 
-제품 도입 효과를 비교하면 `formal_history.py --compare`에서 같은 작성 시점의 두 검사 모두 판정한 결함과 제외된 결함을 구분한다. `formal_effort.py --compare`에서는 같은 제품·규칙·범위·기존 결함 검출을 유지한 변경만 짝짓는다. 실행 시간 차이를 사람의 작업 시간 절감으로 해석하지 않는다.
+제품 도입 효과를 비교하면 `formal_history.py --compare`에서 같은 작성 시점의 두 검사 모두 판정한 결함과 제외된 결함을 구분한다. `formal_effort.py --compare`에서는 같은 제품·규칙·범위·기존 결함 검출을 유지한 변경만 짝짓는다. `activity_changes`에서 조사·수정·검토 중 한쪽에서만 기록한 활동을 확인한다. 그 종류의 `delta`는 `null`이다. 실행 시간 차이를 사람의 작업 시간 절감으로 해석하지 않는다.
 
-`formal_bench.py --trend`에서는 같은 환경·작업량에서 전체와 선택 실행을 따로 본다. `completion: true`로 필수 검사와 집계 원본을 연결하고 제품 전체는 상위 CI 결과와 대조한다. `builds`의 언어·도구·캐시·병렬 조건은 실제 명령과 로그로 확인한다. 빌드 캐시 적중과 시험 결과 재사용은 다르다. 병렬 작업 시간을 합하거나 누락된 주의 비용을 0으로 채우지 않는다.
+`formal_bench.py --trend`에서는 선택 방식·설정 한도·시험별 판정량이 같은 구간을 비교한다. `completion: true`로 필수 검사와 집계 원본을 연결하고 제품 전체는 상위 CI 결과와 대조한다. `builds`의 신고값(`declared`)과 구현 원본의 도구 관측값(`observed`)을 구분한다. Python·Node·JVM 실행 버전, Cargo 산출물 재사용, Go 시험 결과 재사용은 각각 다른 근거다. 실제 병렬도와 빌드 캐시 조건은 별도로 확인한다. 누락된 주의 비용을 0으로 채우지 않는다.
 
 - 같은 규칙과 위반을 확인하는 고정 입력·생성 입력 검사가 정상 구현에서 모두 통과했는지 확인한다. 각 검사에 같은 변형을 적용하고 입력·시드·환경과 시간 측정 구간은 회차 안에서 유지한다. 임의의 실패를 검출로 세지 않는다.
 - 템플릿이 지원하면 구현 변형 하나에 `check`(`generated`)와 `unit_check`(`test`)를 연결한다. 단위 결과는 `unit`에 두고 `unit.check`에는 `unit_check`의 실제 검사 ID를 쓴다. 각자의 정상 실행 근거와 같은 변형의 `mutant_hash`, 명령 전체 `duration_ns`, 별도 로그·지문과 관찰한 위반을 남긴다.
@@ -93,7 +98,7 @@
 - 이전 기준과 비교해 삭제된 검사, 같은 ID에서 사라진 입력 분류·축소된 시퀀스·약해진 판정을 찾는다. 생성 수가 많아도 응답 유실이 한 번도 발생하지 않았다면 그 경로의 증거가 아니다.
 - `exploration_warnings`에서 실제 `max_sequence`, 시험별 판정 건수(`test_cases`), 전체·시험별 분류 도달량(`class_hits`, `test_class_hits`)이 이전 통과의 절반 이하로 줄어든 이유를 확인한다. `exploration_skipped`의 미측정은 0회와 다르다.
 - 고위험 경로에서 최소 길이가 명확할 때만 `minimums`에 `max_sequence`를 지정한다. 설정한 `sequence_limit`이 아니라 실제 판정한 길이가 통과 조건이다. 필요한 동작 순서에 도달했다는 근거는 별도 분류로 확인한다.
-- 지원하면 `just formal-impact --since 커밋ID --json`과 `--guard`의 `review_candidates`로 생성기·기대값의 변경을 찾는다. 검사 ID가 같아도 입력 생성에서 빠진 조건과 그대로인 호출자의 최종 관찰 결과를 대조한다. 후보 자체는 재검토 기록을 요구하지 않는다.
+- 지원하면 `just formal-impact --since 커밋ID --json`과 `--guard`의 `review_candidates`로 생성기·기대값의 변경을 찾는다. `--since`의 `caller_candidates`에 있는 변경되지 않은 파일과 `omitted_references`의 생략 항목도 검토한다. 호출 후보는 확정된 경로가 아니다. 검사 ID가 같아도 입력 생성에서 빠진 조건과 실제 호출자의 최종 관찰 결과를 대조한다. 후보 자체는 재검토 기록을 요구하지 않는다.
 - `--guard`의 `scenario_changes`에서 조건이나 기대 결과가 바뀐 시나리오를 찾아 생성기와 기대값을 대조한다. 보호 규칙의 `review_changes`는 시나리오 비교 기준을 바꿔도 보호 기준과 대조한다. 설계와 구현 각각의 검사별 대조 근거와 변경 지문을 `rule_reviews`에 기록하고 완료 명령을 다시 실행한다.
 - `formal_bench.py --top N --report 경로`의 연결 수와 직접 실행 시간은 다르다. 한 검사 시간이 여러 입력에 잡히므로 파일별 시간을 합치지 않는다.
 - `just properties --changed --plan`과 `metrics.input_cost.unclassified`에서 미분류 변경 폴더와 재선택된 검사를 확인한다. 입력 등록으로 재실행 범위를 좁혀도 읽기와 재대조 비용은 남는다. 병렬 작업 시간의 합은 경과 시간이 아니다.

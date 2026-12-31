@@ -130,6 +130,25 @@ class ProductTest(unittest.TestCase):
         report = formal_effort.compare([self.before, self.after], 'credit', self.plan)['pairs'][0]
         self.assertEqual(report['delta']['human'], {'actor_seconds': -20, 'elapsed_seconds': -20})
 
+    def test_activity_drift_withholds_only_the_affected_kind(self):
+        before = dict(self.before, activity='investigate')
+        after = dict(self.after, activity='edit')
+        rows = [before, after, dict(self.before, actor='B'), dict(self.after, actor='B')]
+        pair = formal_effort.compare(rows, 'credit', self.plan)['pairs'][0]
+        self.assertEqual(pair['activity_changes'], {'human': {'before_only': ['investigate'], 'after_only': ['edit']}})
+        self.assertTrue(pair['blocked'])
+        self.assertIsNone(pair['delta']['human'])
+        self.assertEqual(pair['costs']['before']['human']['elapsed_seconds'], 60)
+
+        # Splitting one activity into multiple intervals or assigning it to a new worker is not a change of scope.
+        rows.extend([dict(self.before, kind='agent', actor='bot'),
+                     dict(self.after, kind='agent', actor='worker', end=at(80).isoformat()),
+                     dict(self.after, kind='agent', actor='worker', start=at(80).isoformat())])
+        pair = formal_effort.compare(rows[::-1], 'credit', self.plan)['pairs'][0]
+        self.assertEqual(pair['blocked'], [])
+        self.assertIsNone(pair['delta']['human'])
+        self.assertEqual(pair['delta']['agent'], {'actor_seconds': -20, 'elapsed_seconds': -20})
+
     def test_one_change_cannot_mix_product_identities(self):
         resumed = dict(self.before, start=at(200).isoformat(), end=at(210).isoformat())
         untagged = {key: value for key, value in resumed.items() if key != 'product'}

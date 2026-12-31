@@ -240,6 +240,8 @@ def main():
     except (Exception, SystemExit) as error:
         traceback.print_exc()
         result = not_run(f'검사 실행 오류: {type(error).__name__}')
+    if scope != 'formal':
+        result['tool_observations'] = {'python_version': sys.version.split()[0]}
     trace.write_text(json.dumps({'files': sorted(files), 'complete': complete}), encoding='utf-8')
     output.write_text(json.dumps(dict(check=check, **result)), encoding='utf-8')
     return {'passed': 0, 'failed': 1, 'not_run': 2}[result['status']]

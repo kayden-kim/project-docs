@@ -20,7 +20,7 @@ if __name__ == '__main__':
 from formal_contract import read
 from formal_coverage import report, verify_evidence_files
 from formal_guard import regressions
-from formal_mutations import summarize
+from formal_mutations import execution_header, summarize
 from test_formal_workspace import ci_checkout
 
 
@@ -68,13 +68,20 @@ def record(status='failed', check='model', name='m', failure='Invariant NoDouble
            'baseline_input_hash': input_hash(check)}
     if status != 'not_run':
         row['mutant_hash'] = input_hash('mutant-' + check)
+        row['execution_id'] = f'trial-{name}'
+        row['log_hash'] = input_hash(name)
     if status == 'failed':
         row['failure'] = failure
     return row
 
 
 def runs(**records):
-    return {'revision': 'v2', 'mutations': records}
+    return {'revision': 'v2', 'run_id': 'injection-1', 'mutations': records}
+
+
+def log_bytes(row, key='m', number=1, body=b'Invariant NoDoubleRefund', **changes):
+    header = execution_header('injection-1', row['execution_id'], key, number, row['check'], row['mutant_hash'])
+    return json.dumps({**header, **changes}).encode() + b'\n' + body
 
 
 class DetectionCostTest(unittest.TestCase):
@@ -270,9 +277,60 @@ class DetectionCostTest(unittest.TestCase):
                     self.assertEqual(output['items']['plain']['unmet_rounds'], [2])
                     self.assertIn('변형 plain: 필수 결함을 검출하지 못한 회차 [2]', regressions(baseline, current))
 
+    def test_identical_output_needs_independent_executions_bound_to_round_and_check(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            first, second = self.pair('m'), self.pair('m', number=2)
+            batch = dict(runs(m=first), rounds=['unit_first', 'generated_first'], repeats=[{'m': second}])
+
+            def save(row, raw):
+                path = Path(row['evidence'])
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(raw)
+                row['log_hash'] = hashlib.sha256(raw).hexdigest()
+
+            def verify():
+                result = self.protected_report(batch)
+                verify_evidence_files(result, batch, Path('summary.json'))
+                return result['mutations']
+
+            for number, pair in enumerate((first, second), 1):
+                for row in (pair, pair['unit']):
+                    save(row, log_bytes(row, number=number))
+            result = verify()
+            self.assertEqual(result['unmet'], [])
+            self.assertEqual(result['comparison']['both'], ['m'])
+            # A different path and a fresh JSON execution_id do not authenticate a copied log.
+            save(second, Path(first['evidence']).read_bytes())
+            with self.assertRaisesRegex(ValueError, '로그의 실행 정보'):
+                verify()
+            # Even a matching header cannot make one execution count twice.
+            trial = second['execution_id']
+            for source in (first, second['unit']):
+                second['execution_id'] = source['execution_id']
+                save(second, log_bytes(second, number=2))
+                with self.assertRaisesRegex(ValueError, '중복된 execution_id'):
+                    verify()
+            second['execution_id'] = trial
+            for change in ({'run_id': 'old'}, {'round': 1}, {'round': 2.0}, {'mutation': 'other'},
+                           {'check': 'unit'}, {'mutant_hash': '0' * 64}, {'execution_id': 'other'}, {'body': b''}):
+                save(second, log_bytes(second, number=2, **change))
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    verify()
+            save(second, log_bytes(second, number=2))
+            for row in (first, first['unit'], second, second['unit']):
+                trial = row.pop('execution_id')
+                with self.assertRaisesRegex(ValueError, 'execution_id'):
+                    verify()
+                row['execution_id'] = trial
+            del batch['run_id']
+            with self.assertRaisesRegex(ValueError, 'run_id'):
+                verify()
+
     def test_every_round_needs_its_own_unchanged_log(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
             def log(row):
+                # An optional comparison may report plain logs without execution metadata.
+                del row['execution_id']
                 path = Path(row['evidence'])
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(row['evidence'].encode())
@@ -641,7 +699,8 @@ class MutationTest(unittest.TestCase):
                 'mutations': {'m': mutant(), 'other': mutant()},
                 'protection': {'rules': [], 'scenarios': [], 'mutations': ['m']}})
             model = write('logs/model.log', b'2 states')
-            log = write('logs/m.log', b'Invariant NoDoubleRefund')
+            raw = log_bytes(record())
+            log = write('logs/m.log', raw)
             outside = Path(elsewhere) / 'm.log'
             outside.write_bytes(log.read_bytes())
             identity = {'id': 'run-model', 'input_hash': input_hash('model'), 'log_hash': digest(model)}
@@ -653,7 +712,9 @@ class MutationTest(unittest.TestCase):
             binding = {'revision': 'v2', 'inventory_hash': digest(inventory), 'ci': ci}
             run = write('results.json', {**binding, 'results': {'model': passed}})
             good = dict(record(), evidence='logs/m.log', log_hash=digest(log))
-            other = dict(record(), evidence='ci/remote.log')
+            other = dict(record(name='other'), evidence='ci/remote.log')
+            del other['execution_id']
+            del other['log_hash']
 
             def cli(expected, *args):
                 proc = subprocess.run([sys.executable, SCRIPT, '--results', run, '--expected-runs',
@@ -663,19 +724,38 @@ class MutationTest(unittest.TestCase):
             def judge(expected, *args, **records):
                 mutations = write('mutations.json', dict(runs(**records), ci=ci))
                 write('expected.json', {**binding, 'checks': {'model': identity},
-                                        'result_hashes': [digest(run)], 'mutations_hash': digest(mutations)})
+                                        'result_hashes': [digest(run)], 'mutations_hash': digest(mutations),
+                                        'mutation_run': 'injection-1'})
                 cli(expected, '--mutations', 'mutations.json', *args)
 
             judge(0, m=good, other=other)
             before = root / 'before.json'
             before.write_bytes((root / '.work/reports/formal-coverage/summary.json').read_bytes())
             env['FORMAL_GUARD_SHA256'] = digest(before)
-            second = write('logs/second.log', b'passed')
-            missed = dict(record('passed'), evidence='logs/second.log', log_hash=digest(second))
+            pins = read(root / 'expected.json')
+            for missing in ('mutation_run', 'mutations_hash'):
+                write('expected.json', {key: value for key, value in pins.items() if key != missing})
+                cli(2, '--mutations', 'mutations.json')
+                cli(2)
+            for invalid in ('', ' ', 'injection-0', None):
+                write('expected.json', dict(pins, mutation_run=invalid))
+                cli(2, '--mutations', 'mutations.json', '--guard', before, '--complete')
+            for invalid in (None, '', 'injection-0'):
+                data = dict(runs(m=good), ci=ci, run_id=invalid)
+                if invalid is None:
+                    del data['run_id']
+                stale = write('stale.json', data)
+                write('expected.json', dict(pins, mutations_hash=digest(stale)))
+                cli(2, '--mutations', stale)
+            cli(2)
+            missed = record('passed', name='second')
+            second = write('logs/second.log', log_bytes(missed, number=2, body=b'passed'))
+            missed.update(evidence='logs/second.log', log_hash=digest(second))
             repeated = write('repeated.json', dict(runs(m=good), ci=ci, rounds=['check_only'] * 2,
                                                    repeats=[{'m': missed}]))
             write('expected.json', {**binding, 'checks': {'model': identity},
-                                    'result_hashes': [digest(run)], 'mutations_hash': digest(repeated)})
+                                    'result_hashes': [digest(run)], 'mutations_hash': digest(repeated),
+                                    'mutation_run': 'injection-1'})
             cli(1, '--mutations', repeated)
             cli(1, '--mutations', repeated, '--guard', before, '--complete')
             with second.open('ab') as log_file:
@@ -695,7 +775,7 @@ class MutationTest(unittest.TestCase):
 
             judge(2, '--output', './logs/m.log', m=good)
             judge(2, '--output', 'logs/model.log', m=good)
-            self.assertEqual((log.read_bytes(), model.read_bytes()), (b'Invariant NoDoubleRefund', b'2 states'))
+            self.assertEqual((log.read_bytes(), model.read_bytes()), (raw, b'2 states'))
 
             judge(1, m=dict(record('not_run'), evidence='logs/missing.log'))
             write('expected.json', {**binding, 'checks': {'model': identity}, 'result_hashes': [digest(run)]})

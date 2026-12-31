@@ -350,6 +350,10 @@ class SeriesTest(unittest.TestCase):
         self.assertEqual(measured['runs'][0]['completion']['counts'],
                          {scope: {'executed': 2, 'reused': 0} for scope in ('formal', 'properties')})
         self.assertEqual(set(measured['runs'][1]['builds']), set(checks))
+        self.assertEqual(measured['runs'][1]['builds']['impl-orders'], {
+            'declared': {k: v for k, v in profiles[0].items() if k != 'checks'}, 'observed': None})
+        with self.assertRaisesRegex(ValueError, 'observed'):
+            compare(builds=[dict(profiles[0], observed={'python_version': '3.13'}), profiles[1]])
         for change in ({'cache': 'cold'}, {'jobs': 2}, {'toolchain': 'Python 3.12'}):
             different = compare(builds=[profiles[0], dict(profiles[1], **change)])
             self.assertEqual(different['series']['full']['windows'][1]['changed_from_previous'], ['builds'])
@@ -370,10 +374,33 @@ class SeriesTest(unittest.TestCase):
             file.write_bytes(original)
         receipt = saved / 'formal/completion.json'
         record = formal.read(receipt)
+        receipt.write_text(json.dumps(dict(record, producers={'mutations': 'inject'})))
+        with self.assertRaisesRegex(ValueError, '완료 판정'):
+            compare()
         del record['reports']['formal']
         receipt.write_text(json.dumps(record))
         with self.assertRaisesRegex(ValueError, '누락'):
             compare()
+
+    def test_trend_uses_tool_events_not_claims_about_cache_settings(self):
+        observations = dict(cargo_fresh=3, cargo_rebuilt=1)
+        Path('check.py').write_text(CHECK.replace("'collected': 1", "'tool_observations': " + repr(observations)
+                                                  + ", 'collected': 1"))
+        first, second = [self.run_and_save(name, '--scope', 'properties') for name in ('before', 'after')]
+        index = self.trend_index([first, second])
+        batch = formal.read(second)
+        item = batch['properties']['impl-orders']
+        item['tool_observations'] = dict(cargo_fresh=4, cargo_rebuilt=0)
+        second.write_text(json.dumps(batch))
+        report = formal_bench.trend([index])
+        self.assertEqual(report['runs'][0]['builds']['impl-orders'], {'declared': None, 'observed': observations})
+        self.assertEqual(report['series']['full']['windows'][1]['changed_from_previous'], ['builds'])
+        for bad in ({'cache': 'cold'}, {'cargo_fresh': 1}, {'go_test_cached': True, 'go_test_ran': 1},
+                    {'node_version': ''}, {'jobs': 4}, {'java_version': '23', 'python_version': '3.13'}):
+            item['tool_observations'] = bad
+            second.write_text(json.dumps(batch))
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'tool_observations'):
+                formal_bench.trend([index])
 
     def test_trend_starts_a_new_window_when_conditions_change(self):
         paths = [self.run_and_save('first', '--fresh'), self.run_and_save('second', '--fresh')]
@@ -392,6 +419,44 @@ class SeriesTest(unittest.TestCase):
                          [[], ['environment'], ['workload'], ['workload']])
         self.assertIsNotNone(windows[0]['elapsed_ms'])
         self.assertTrue(all(window['elapsed_ms'] is None for window in windows[1:]))
+
+    def test_trend_separates_limits_per_test_volumes_and_selection_not_reporting_order(self):
+        first, second = [self.run_and_save(name, '--scope', 'properties') for name in ('first', 'second')]
+        baseline = dict(cases=10, sequence_limit=5, max_sequence=2, concurrency=2, test_cases={'a': 4, 'b': 6})
+        index = self.trend_index([first, second])
+
+        def submit(path, workload):
+            batch = formal.read(path)
+            batch['properties']['impl-orders'].update(collected=2, executed=2, test_ids=list(workload['test_cases']))
+            batch['properties']['impl-orders']['run']['workload'] = workload
+            path.write_text(json.dumps(batch))
+
+        submit(first, baseline)
+        submit(second, dict(baseline, test_cases={'b': 6, 'a': 4}, rejected=3, setup_ns=1, judge_ns=7))
+        same, = formal_bench.trend([index])['series']['full']['windows']
+        self.assertIsNotNone(same['elapsed_ms'])
+        for change in (dict(sequence_limit=6), dict(concurrency=1), dict(test_cases={'a': 5, 'b': 5}),
+                       dict(test_cases={'a': 4, 'c': 6})):
+            with self.subTest(change=change):
+                submit(second, dict(baseline, **change))
+                old, new = formal_bench.trend([index])['series']['full']['windows']
+                self.assertEqual(new['changed_from_previous'], ['workload'])
+                self.assertIsNone(old['elapsed_ms'])
+                self.assertIsNone(new['elapsed_ms'])
+        submit(second, baseline)
+        batch = formal.read(second)
+        batch['selection']['mode'] = 'changed'
+        second.write_text(json.dumps(batch))
+        old, new = formal_bench.trend([index])['series']['full']['windows']
+        self.assertEqual(new['changed_from_previous'], ['selection'])
+
+        paths = [self.run_and_save(name, '--fresh') for name in ('model-a', 'model-b')]
+        for path, limit in zip(paths, (4, 8)):
+            batch = formal.read(path)
+            batch['results']['design-orders']['run']['workload'].update(depth=3, depth_limit=limit)
+            path.write_text(json.dumps(batch))
+        old, new = formal_bench.trend([self.trend_index(paths)])['series']['full']['windows']
+        self.assertEqual(new['changed_from_previous'], ['workload'])
 
     def test_trend_rejects_mixed_duplicate_or_uncosted_receipts(self):
         first = self.run_and_save('first', '--fresh')

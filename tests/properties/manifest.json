@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "inputs": [
-    "scripts/formal_contract.py", "scripts/formal_coverage.py", "scripts/formal_python.py",
+    "scripts/formal_contract.py", "scripts/formal_coverage.py", "scripts/formal_mutations.py", "scripts/formal_python.py",
     "tests/properties/measure_cases.py", "tests/properties/test_verdicts.py", "tests/properties/test_selection.py"
   ],
   "commands": {

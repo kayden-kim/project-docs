@@ -227,7 +227,9 @@ if __name__ == '__main__':
         self.write('evidence.py', r'''import hashlib, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 from time import perf_counter_ns
+from uuid import uuid4
 from orders import refund
+from scripts.formal_mutations import execution_header
 
 kind, output = sys.argv[1], Path(sys.argv[2])
 log = output.with_suffix('.log')
@@ -248,21 +250,27 @@ if kind == 'scenario':
     if Path('.work/empty').exists():
         results['tests'].clear()
 else:
-    def measure(key, source, check, test):
-        log = output.parent / f'{key}-{check}.log'
+    run_id = os.environ['FORMAL_MUTATION_RUN']
+
+    def measure(key, number, source, check, test):
+        log = output.parent / f'{key}-{number}-{check}.log'
         with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
             product = Path(tmp) / 'orders.py'
             product.write_text(source)
             shutil.copy(test, tmp)
             fingerprint = hashlib.sha256(product.read_bytes()).hexdigest()
-            start = perf_counter_ns()
-            run = subprocess.run([sys.executable, '-B', test], cwd=tmp, capture_output=True, timeout=10)
-            duration = perf_counter_ns() - start
-        log.write_bytes(run.stderr)
+            execution_id = uuid4().hex
+            header = execution_header(run_id, execution_id, key, number, check, fingerprint)
+            with log.open('xb') as stream:
+                stream.write(json.dumps(header).encode() + b'\n')
+                start = perf_counter_ns()
+                run = subprocess.run([sys.executable, '-B', test], cwd=tmp, capture_output=True, timeout=10)
+                duration = perf_counter_ns() - start
+                stream.write(run.stderr)
         row = {'check': check, 'baseline_run': normal[check]['run']['id'],
-               'baseline_input_hash': normal[check]['run']['input_hash'],
+               'baseline_input_hash': normal[check]['run']['input_hash'], 'execution_id': execution_id,
                'mutant_hash': fingerprint, 'duration_ns': duration,
-               'evidence': str(log), 'log_hash': hashlib.sha256(run.stderr).hexdigest()}
+               'evidence': str(log), 'log_hash': hashlib.sha256(log.read_bytes()).hexdigest()}
         if run.returncode == 0 and run.stderr.rstrip().endswith(b'\nOK'):
             return dict(row, status='passed')
         failure = re.search(rb'^AssertionError: .* : ([a-z-]+)\r?$', run.stderr, re.M)
@@ -280,10 +288,12 @@ else:
             sides = [('unit', 'refund', 'amount.py'), ('generated', 'conservation', 'generated.py')]
             if first == 'generated_first':
                 sides.reverse()
-            rows = {side: measure(f'{key}-{number}', source, check, test) for side, check, test in sides}
+            rows = {side: measure(key, number, source, check, test) for side, check, test in sides}
             records[key] = dict(rows['generated'], unit=rows['unit'])
         measured.append(records)
-    results = {'mutations': measured[0], 'rounds': rounds, 'repeats': measured[1:]}
+    results = {'run_id': run_id, 'mutations': measured[0], 'rounds': rounds, 'repeats': measured[1:]}
+    if Path('.work/stale-mutation').exists():
+        results['run_id'] = Path('.work/stale-mutation').read_text()
 output.write_text(json.dumps(dict(results, revision='r1')))
 ''')
         self.just('formal-coverage')
@@ -295,6 +305,7 @@ output.write_text(json.dumps(dict(results, revision='r1')))
         completion = self.root / '.work/reports/formal/completion.json'
         record = json.loads(completion.read_bytes())
         self.assertEqual(record['attempt'], result['scenario_run'])
+        self.assertEqual(record['attempt'], result['mutation_run'])
         self.assertEqual(record['producers'], {'scenarios': 'acceptance', 'mutations': 'mutate'})
         self.assertEqual(record['summary_hash'], hashlib.sha256(summary.read_bytes()).hexdigest())
         batch = (completion.parent / 'properties.json').read_bytes()
@@ -334,6 +345,11 @@ output.write_text(json.dumps(dict(results, revision='r1')))
         # Start from an accepted baseline that also requires the actual ordinary test.
         self.write('.work/before.json', result)
         self.env['FORMAL_GUARD_SHA256'] = hashlib.sha256(before.read_bytes()).hexdigest()
+        stale = self.write('.work/stale-mutation', result['mutation_run'])
+        self.env['FORMAL_MUTATION_RUN'] = result['mutation_run']
+        self.assertIn('FORMAL_MUTATION_RUN', self.just('verify', expected=2))
+        self.assertFalse(completion.exists())
+        stale.unlink()
         stale = self.write('.work/stale', result['scenario_run'])
         self.assertIn('FORMAL_SCENARIO_RUN', self.just('verify', expected=2))
         self.assertFalse(completion.exists())
@@ -413,16 +429,19 @@ output.write_text(json.dumps(dict(results, revision='r1')))
         self.just(*args, '--complete', expected=1)
         self.assertEqual(json.loads(summary.read_bytes())['mutations']['unmet'], ['repeat'])
         self.assertIn('필수 결함 검출 누락', self.just(*args[:-2], expected=1))
-        mutation = self.write('.work/mutant.json', {'ci': ci, 'revision': 'r1', 'mutations': {'repeat': {
-            'check': 'refund', 'baseline_run': 'run1', 'baseline_input_hash': identity['input_hash'],
-            'status': 'failed', 'failure': 'RefundOnce', 'evidence': '.work/mutant.log',
-            'mutant_hash': hashlib.sha256(b'refund even if already paid').hexdigest(),
-            'log_hash': hashlib.sha256(b'RefundOnce').hexdigest()}}})
-        self.write('.work/mutant.log', 'RefundOnce')
+        header = dict(run_id='batch-1', execution_id='trial-1', mutation='repeat', round=1, check='refund',
+                      mutant_hash=hashlib.sha256(b'refund even if already paid').hexdigest())
+        mutant_log = self.write('.work/mutant.log', json.dumps(header) + '\nRefundOnce')
+        mutation = self.write('.work/mutant.json', {'ci': ci, 'revision': 'r1', 'run_id': 'batch-1', 'mutations': {
+            'repeat': {'check': 'refund', 'baseline_run': 'run1', 'baseline_input_hash': identity['input_hash'],
+                       'status': 'failed', 'failure': 'RefundOnce', 'evidence': '.work/mutant.log',
+                       'execution_id': 'trial-1', 'mutant_hash': header['mutant_hash'],
+                       'log_hash': hashlib.sha256(mutant_log.read_bytes()).hexdigest()}}})
         with_mutant = (*args, '--mutations', '.work/mutant.json')
         self.assertIn('mutations_hash', self.just(*with_mutant, expected=2))
         expectation = json.loads((self.root / '.work/expected.json').read_bytes())
         expectation['mutations_hash'] = hashlib.sha256(mutation.read_bytes()).hexdigest()
+        expectation['mutation_run'] = 'batch-1'
         self.write('.work/expected.json', expectation)
         self.just(*with_mutant, '--complete')
         self.assertEqual(json.loads(summary.read_bytes())['mutations']['unmet'], [])

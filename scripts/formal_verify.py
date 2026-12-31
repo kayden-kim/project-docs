@@ -12,16 +12,23 @@ from uuid import uuid4
 sys.dont_write_bytecode = True
 import formal
 import formal_coverage
+from formal_guard import add_completion_options, parse_evidence
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--guard', help='이전 채택본의 보호 기준 보고서')
-    parser.add_argument('--scenario-target', help='일반 시험을 실행해 지정한 경로에 결과를 쓰는 just 타깃')
-    parser.add_argument('--mutation-target', help='결함을 주입해 지정한 경로에 결과를 쓰는 just 타깃')
-    parser.add_argument('--jobs', type=int, choices=range(1, 33), default=1, metavar='N',
-                        help='독립 검사 동시 실행 상한 (1~32, 기본 1)')
+    parser = add_completion_options(argparse.ArgumentParser(description=__doc__, allow_abbrev=False))
+    parser.add_argument('--evidence-env', action='store_true',
+                        help='레시피 전용: 옵션을 FORMAL_EVIDENCE 환경 변수에서 읽으며 다른 옵션과 함께 쓰지 않음')
     args = parser.parse_args()
+    if args.evidence_env:
+        if any(value is not None for name, value in vars(args).items() if name != 'evidence_env'):
+            parser.error('--evidence-env는 다른 옵션과 함께 쓸 수 없습니다')
+        try:
+            args = parse_evidence(os.environ.get('FORMAL_EVIDENCE', ''))
+        except ValueError as error:
+            print(f'formal-verify: formal_evidence: {error}', file=sys.stderr)
+            return 2
+    args.jobs = args.jobs or 1
     receipt = formal.OUTPUT / 'completion.json'
     try:
         receipt.unlink(missing_ok=True)
@@ -47,14 +54,15 @@ def _verify(args, receipt):
     producers = {}
     if args.scenario_target or args.mutation_target:
         folder.mkdir()
-    for target, option, name in ((args.scenario_target, '--scenario-results', 'scenarios.json'),
-                                 (args.mutation_target, '--mutations', 'mutations.json')):
+    for target, option, name, variable in (
+        (args.scenario_target, '--scenario-results', 'scenarios.json', 'FORMAL_SCENARIO_RUN'),
+        (args.mutation_target, '--mutations', 'mutations.json', 'FORMAL_MUTATION_RUN'),
+    ):
         if not target:
             continue
         path = folder / name
         print(f'{target} 시작: {path}', flush=True)
-        env = dict(os.environ, FORMAL_SCENARIO_RUN=attempt) if option == '--scenario-results' else None
-        status = subprocess.run(['just', target, path.as_posix()], env=env).returncode
+        status = subprocess.run(['just', target, path.as_posix()], env={**os.environ, variable: attempt}).returncode
         if status or not path.is_file():
             print(f'{target} 실패 (종료 코드 {status}): 이번 실행 결과 확인 불가: {path}', file=sys.stderr)
             return status or 2
@@ -63,7 +71,7 @@ def _verify(args, receipt):
         options.extend([option, str(path)])
 
     collecting = perf_counter_ns()
-    status = formal_coverage.main(options, scenario_run=attempt)
+    status = formal_coverage.main(options, attempt=attempt)
     if status:
         return status
     finished = perf_counter_ns()

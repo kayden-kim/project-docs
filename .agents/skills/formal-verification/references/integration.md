@@ -53,9 +53,11 @@
 - 외부 CI의 구현 완료 검사에서는 실행 시작 시 발급한 `properties_batch`를 기대 파일에 따로 보존하고 모든 구현 결과의 `run.batch_id`와 대조한다. 작업자별 `run.id`와 구분하고, 받은 원본에 누락된 배치 ID를 나중에 채우지 않는다.
 - `--expected-runs` 사용 시 CI가 정한 대상 커밋을 체크아웃하고 이번 검증 시도에 고유한 `FORMAL_CI_JOB_ID`를 전달한다. 기대 파일과 각 원본의 `ci.commit`·`ci.job_id`를 Git `HEAD`와 환경 변수에 대조한다. 재시도에는 새 ID를 쓴다.
 - 보호 시나리오의 실행한 시험에는 저장소 내 원본 로그·결과 경로(`evidence`)와 `log_hash`가 필요하다. 같은 묶음의 시험은 원본을 공유할 수 있다. 로컬은 `formal-verify`가 발급한 `FORMAL_SCENARIO_RUN`을 일반 결과의 `run_id`에 남긴다. 직접 집계할 때는 시험 시작 전에 발급해 양쪽에 전달한다.
+- 로컬에서 보호 시나리오를 실행하지 않으면 일반 시험의 `run_id`를 생략할 수 있다. 제출했다면 완료 검사와 `--trend` 모두 이번 시도 ID와 대조한다. `formal_evidence`의 옵션은 중복·축약 없이 적고 `formal-kit-check`로 실제 실행과 같은 문법을 확인한다.
 - 외부 CI에서 일반 시험을 함께 집계하면 기대 파일의 `scenario_run`과 일반 결과의 `run_id`, `scenario_hash`와 일반 결과 파일 전체의 SHA-256을 대조한다. 받은 결과에서 기대값을 역산하지 않는다.
 - `--strict`는 연결한 검사 결과, `--require-reviewed`는 시나리오 미검토, `--guard`는 기준 대비 보호 범위 축소를 판정한다. `protection.mutations`에 지정한 변형은 `--strict`와 `--guard` 모두 검출을 요구한다.
 - `--guard`의 `scenario_changes`에서 조건·기대 결과가 바뀐 시나리오를 확인한다. 보호 규칙의 `review_changes`는 항상 보호 기준과 비교한다. 각 검사에서 전이·가정·명제를 대조하고 구현 시험도 별도로 확인한다. `rule_reviews`에 변경 지문과 각 검사별 근거를 남기고 완료 명령을 다시 실행한다. `reviewed`는 근거가 연결됐다는 뜻이지 내용의 타당성까지 보장하지 않는다.
 - 필수 변형은 비교 쌍이 없어도 실제 변형 모델·구현의 SHA-256(`mutant_hash`)을 기록한다. 한 묶음의 모든 회차에서 같은 변형을 쓴다. 반복이 필수면 규칙 목록의 해당 변형에 `min_rounds`를 정하고 선언한 모든 회차에서 검출한다. 비교 없이 반복하면 `check_only`를 쓴다. `mutations.unmet`에서 하한 미달을, `unmet_rounds`에서 누락·미검출 회차를 확인한다.
 - `--mutations`의 변형마다 실제 검사 ID(`check`), 해당 정상 검사의 `run.id`(`baseline_run`)와 `run.input_hash`(`baseline_input_hash`)를 함께 대조한다. 같은 배치의 실행 ID만으로는 검사를 구별할 수 없다.
-- 실행한 필수 변형마다 정상 검사·다른 변형과 구별되는 저장소 내 로그와 그 SHA-256(`log_hash`)이 필요하다. 외부 CI의 `mutations_hash`는 변형 결과 JSON의 지문이지 개별 로그의 지문이 아니다. 위반 식별자·실제 로그로 [검출](coverage.md#검출-능력-확인)을 확인한다. 모델의 검출을 구현 검증으로 세지 않는다.
+- 설계 통과를 재사용해도 결함 주입은 다시 실행한다. `formal-verify`가 전달한 `FORMAL_MUTATION_RUN`을 결과 최상위 `run_id`에 쓴다. `--complete`를 직접 호출하면 시작 전에 발급해 양쪽에 전달한다. 외부 CI는 독립적으로 보관한 `mutation_run`과 결과 전체의 `mutations_hash`를 대조한다.
+- 필수 변형은 실행한 회차·검사마다 고유한 `execution_id`를 남긴다. 비교용 `unit`도 별도 실행이다. 저장소 내 개별 로그 첫 줄에 프로젝트 how-to의 `run_id`, `execution_id`, `mutation`, `round`, `check`, `mutant_hash`를 기록하고 원본 출력을 붙인다. `log_hash`는 첫 줄을 포함한 전체 SHA-256이다. 실제 위반과 로그로 [검출](coverage.md#검출-능력-확인)을 확인한다. 모델의 검출을 구현 검증으로 세지 않는다.

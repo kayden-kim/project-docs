@@ -235,6 +235,147 @@ class SyncTest(unittest.TestCase):
     def test_outside_git_is_an_error(self):
         self.assertTrue(self.report(2)['errors'])
 
+    MARKET = ('class DatasetData:\n'
+              '    """Paper market data."""\n'
+              '\n'
+              '    def close_date(\n'
+              '        self, market,\n'
+              '    ):\n'
+              '        return self._window(market)\n'
+              '\n'
+              '    def session_hours(self):\n'
+              '        return 1\n'
+              '\n'
+              '    def _window(self, market):\n'
+              '        return market\n')
+
+    def interface_project(self):
+        """A consumer that knows only its own protocol, never the changed module."""
+        return self.start({
+            'app/market.py': self.MARKET,
+            'app/broker.py': ('class Data(Protocol):\n'
+                              '    def close_date(self, market): ...\n'
+                              'class Broker:\n'
+                              '    def holdings(self):\n'
+                              "        return self._data.close_date('US')\n"),
+            'app/batch.py': "def run(job):\n    return job.data.close_date ('KR')\n",
+            # None of these calls the changed method.
+            'app/view.py': 'def show(summary):\n    return summary.close_date\n',
+            'app/note.py': '# data.close_date() moved\nLABEL = "close_date"\n',
+            'app/hours.py': 'def hours(data):\n    return data.session_hours() + data._window(1)\n',
+            '.agents/skills/verify-a/conformance.py': 'DatasetData().close_date(1)\n',
+            '.gitignore': 'vendor/\n'},
+            [{'path': 'app/market.py', 'symbols': ['DatasetData']},
+             {'path': 'app/broker.py', 'symbols': ['holdings']}])
+
+    def test_changed_method_lists_unchanged_callers_apart_from_declared_mappings(self):
+        self.interface_project()
+        self.assertEqual(self.skill(0)['caller_candidates'], [])
+        self.put('app/market.py', self.MARKET.replace('return self._window(market)', 'return None'))
+        self.put('vendor/copy.py', 'data.close_date(1)\n')
+        skill = self.skill(1)
+        reference = [{'name': 'close_date', 'source': 'app/market.py'}]
+        self.assertEqual(skill['caller_candidates'], [
+            {'path': 'app/batch.py', 'declared': False, 'references': reference},
+            {'path': 'app/broker.py', 'declared': True, 'references': reference}])
+        self.assertEqual([item['path'] for item in skill['mapped']], ['app/market.py'])
+        self.assertEqual(skill['omitted_references'], [])
+        text = self.run_cli(code=1)
+        self.assertIn('app/broker.py [대응에 있음]: close_date (app/market.py)', text)
+        self.assertIn('app/batch.py [대응에 없음]', text)
+
+    def test_comments_docstrings_and_private_helpers_start_no_caller_search(self):
+        self.interface_project()
+        self.put('app/market.py', self.MARKET.replace('Paper market data.', 'Simulated data.')
+                 .replace('        return self._window', '        # explained\n        return self._window')
+                 .replace('        return market\n', '        return market.upper()\n'))
+        skill = self.skill(1)
+        self.assertEqual((skill['mapped'][0]['change'], skill['caller_candidates']), ('modified', []))
+
+    def test_removed_method_still_finds_its_remaining_callers(self):
+        self.interface_project()
+        start = self.MARKET.index('    def close_date')
+        end = self.MARKET.index('    def session_hours')
+        self.put('app/market.py', self.MARKET[:start] + self.MARKET[end:])
+        self.assertEqual([item['path'] for item in self.skill(1)['caller_candidates']],
+                         ['app/batch.py', 'app/broker.py'])
+
+    def test_definitions_and_calls_are_read_per_language(self):
+        sources = {
+            'money.py': 'def round_price(value):\n    return value\n',
+            'web/fees/index.ts': 'export function computeFee(value: number) {\n  return value\n}\n',
+            'web/broker.ts': ('export class Broker {\n  async submitOrder(id: string): Promise<void> {\n'
+                              '    await send(id)\n  }\n}\n'),
+            'pay/ledger.go': ('package pay\nfunc postEntry(v int) int {\n\treturn v\n}\n'
+                              'func (l *Ledger) Record(v int) int {\n\treturn v\n}\n'),
+            'src/book.rs': 'impl Book {\n    pub fn record_sale(&self) -> u32 {\n        1\n    }\n}\n',
+            'kt/Orders.kt': 'class Orders {\n    fun refundOrder(id: String) {\n        send(id)\n    }\n}\n'}
+        callers = {
+            'use_money.py': 'from money import round_price\nround_price(1)\n',
+            'web/checkout.ts': "import { computeFee } from './fees'\ncomputeFee(1)\n",
+            'web/page.ts': 'await this.broker.submitOrder(id)\n',
+            'pay/api.go': 'package pay\nfunc Api(l *Ledger) int { return postEntry(1) }\n',
+            'server/handler.go': 'package server\nfunc Handle() { ledger.Record(1) }\n',
+            'src/shop.rs': 'fn sell(book: &Book) { book.record_sale(); }\n',
+            'kt/Screen.kt': 'fun refund(orders: Orders) { orders.refundOrder("1") }\n'}
+        strangers = {
+            # The same names without the import, outside the package or in another language.
+            'own_money.py': 'def round_price(value):\n    return 0\nround_price(2)\n',
+            'web/own.ts': 'computeFee(2)\n',
+            'other/api.go': 'package other\nfunc Api() int { return postEntry(1) }\n',
+            'script.py': 'book.record_sale()\norders.refundOrder(1)\n'}
+        self.start({**sources, **callers, **strangers}, [{'path': path} for path in sources])
+        for path, source in sources.items():
+            body = {'web/broker.ts': ('send(id)', 'send(id, true)'), 'kt/Orders.kt': ('send(id)', 'send(id, true)'),
+                    'src/book.rs': ('        1\n', '        2\n')}.get(path)
+            changed = source.replace(*body) if body else source.replace('return value', 'return value + 1').replace(
+                'return v\n', 'return v + 1\n')
+            self.assertNotEqual(changed, source, path)
+            self.put(path, changed)
+        self.assertEqual([item['path'] for item in self.skill(1)['caller_candidates']], sorted(callers))
+
+    def test_names_used_everywhere_are_reported_as_omitted_instead_of_listed(self):
+        users = {f'users/u{number}.py': 'item.refresh_all()\n' for number in range(21)}
+        self.start({'cache.py': 'class Cache:\n    def refresh_all(self):\n        return 1\n', **users},
+                   [{'path': 'cache.py'}])
+        self.put('cache.py', 'class Cache:\n    def refresh_all(self):\n        return 2\n')
+        skill = self.skill(1)
+        self.assertEqual(skill['caller_candidates'], [])
+        self.assertEqual(skill['omitted_references'], [{'source': 'cache.py', 'name': 'refresh_all', 'files': 21}])
+        self.assertIn('refresh_all 사용 파일 21개', self.run_cli(code=1))
+
+    def test_evaluation_counts_discovered_callers_and_keeps_scoring_older_reports(self):
+        before = self.interface_project()
+        # The mapped baseline must be the commit under review, as a stored report records it.
+        self.put(A, {'sync_commit': before, 'covers': [{'path': 'app/market.py'}]})
+        self.put('app/market.py', self.MARKET.replace('return self._window(market)', 'return None'))
+        after = self.commit()
+        report = json.loads(self.run_cli('--json', code=1))
+        self.put('.work/sync.json', report)
+        for skill in report['skills']:
+            del skill['caller_candidates']
+        self.put('.work/older.json', report)
+        self.put('.work/evidence.md', 'confirmed\n')
+        self.put('.work/review.json', {'reviewer': 'r', 'findings': []})
+        case = {'id': 'known', 'skill': 'verify-a', 'before': before, 'after': after, 'report': 'sync.json',
+                'review': 'review.json', 'evidence': ['evidence.md'], 'verdicts': {},
+                'mismatches': [{'id': 'm1', 'code': ['app/market.py', 'app/broker.py'],
+                                'model': ['app/market.py']}]}
+        found = self.evaluate(1, case)['summary']['candidates']
+        self.assertEqual((found['mapped'], found['missed_files'], found['discovered_files'],
+                          found['extra_files'], found['extra_discovered']),
+                         (['known/m1'], [], ['known/m1:app/broker.py'], 1, 1))
+        older = self.evaluate(1, {**case, 'report': 'older.json'})['summary']['candidates']
+        self.assertEqual((older['missed_files'], older['discovered_files']), (['known/m1:app/broker.py'], []))
+
+        # A changed file removed from mapped must not count as an unchanged candidate.
+        skill, = report['skills']
+        skill['mapped'].clear()
+        skill['caller_candidates'] = [{'path': 'app/market.py', 'declared': True,
+                                       'references': [{'name': 'close_date', 'source': 'app/market.py'}]}]
+        self.put('.work/bad.json', report)
+        self.assertIn('호출 후보', str(self.evaluate(2, {**case, 'report': 'bad.json'})['errors']))
+
     def known_change(self):
         """A reviewed change with a kept symbol, a new caller and an unchanged file; return its case."""
         before = self.start({'.gitignore': '.work/\n', 'src/a.py': 'def cancel(): pass\n',
@@ -278,7 +419,8 @@ class SyncTest(unittest.TestCase):
         self.assertEqual((summary['cases'], summary['controls'], summary['mismatches']), (2, 1, 3))
         self.assertEqual(summary['candidates'],
                          {'mapped': ['known/m1', 'known/m2'], 'unmapped_only': ['known/m3'],
-                          'missed_files': ['known/m2:src/b.py'], 'extra_files': 1})
+                          'missed_files': ['known/m2:src/b.py'], 'discovered_files': [],
+                          'extra_files': 1, 'extra_discovered': 0})
         self.assertEqual(summary['meaning'],
                          {'found': 1, 'missed': ['known/m2', 'known/m3'], 'findings': 3,
                           'false_positives': ['control/f1', 'known/f2'],

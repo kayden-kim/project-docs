@@ -10,6 +10,7 @@ from datetime import datetime
 
 LEVELS = ('direct', 'partial', 'none', 'unclassified')
 STATUSES = ('passed', 'failed', 'not_run')
+RESULT_OPTIONS = {'reason', 'replay', 'test_ids', 'tool_observations'}
 SUBSYSTEM = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]*')
 REACH_FIELDS = {'depth': 'model', 'max_sequence': 'generated'}
 MINIMUM_FIELDS = {'cases', 'depth_limit', 'sequence_limit', 'concurrency', *REACH_FIELDS}
@@ -131,6 +132,20 @@ def inventory(data, implementation=False):
     return rows
 
 
+def _tool_observations(values, key):
+    """One tool's facts, not declared cache modes, job limits, command lines or arbitrary environment data."""
+    where = f'{key}.tool_observations'
+    if isinstance(values, dict):
+        for field in ('python_version', 'node_version', 'java_version'):
+            if values.keys() == {field}:
+                if re.fullmatch(r'v?[0-9][a-zA-Z0-9._+-]{0,79}', text(values[field], where)):
+                    return
+        for pair in ({'cargo_fresh', 'cargo_rebuilt'}, {'go_test_cached', 'go_test_ran'}):
+            if values.keys() == pair and all(type(n) is int and n >= 0 for n in values.values()) and any(values.values()):
+                return
+    raise ValueError(f'{where}: 도구별 버전 또는 관측한 건수 쌍이 필요합니다')
+
+
 def validate_counts(item, key):
     status = item['status']
     if status not in STATUSES:
@@ -144,6 +159,8 @@ def validate_counts(item, key):
         text(item.get('reason'), f'{key}.reason')
     if 'replay' in item:
         text(item['replay'], f'{key}.replay')
+    if 'tool_observations' in item:
+        _tool_observations(item['tool_observations'], key)
     if 'test_ids' in item:
         unique_ids(item['test_ids'], f'{key}.test_ids')
         if len(item['test_ids']) != collected:
@@ -420,6 +437,24 @@ def validate_selection(batch, *, required_groups=None):
         raise ValueError(f'전체 기본 구현 명세와 selection.groups 불일치: 기대 {required_groups}, 제출 {groups}')
 
 
+def validate_scenario_run(summary, attempt):
+    """Local completion and archived completion use the same ordinary-test identity policy."""
+    run_id = summary.get('scenario_run')
+    if run_id is not None:
+        if text(run_id, 'scenario_run') != attempt:
+            raise ValueError('일반 시험의 run_id가 이번 FORMAL_SCENARIO_RUN과 일치해야 합니다')
+        return
+    protection = summary.get('protection')
+    if not isinstance(protection, dict):
+        raise ValueError('일반 시험의 보호 범위가 필요합니다')
+    protected = set(unique_ids(protection.get('scenarios'), 'protection.scenarios'))
+    if protected:
+        for name, test in summary['test_results'].items():
+            tags = unique_ids(test.get('scenarios'), f'{name}.scenarios')
+            if test['status'] != 'not_run' and not protected.isdisjoint(tags):
+                raise ValueError(f'{name}: 보호 시나리오의 run_id가 필요합니다')
+
+
 def validate_batch_id(items, expected):
     """The producer of a batch, not one of its workers, determines its identity."""
     batch = text(expected, '기대 실행.properties_batch')
@@ -474,8 +509,7 @@ def runner_batch(batch, scope, path, *, required_groups=None):
 
 
 def validate_evidence(result, key, revision, axis, contract):
-    fields(result, {'status', 'collected', 'executed', 'skipped', 'evidence', 'run'},
-           {'reason', 'replay', 'test_ids'}, key)
+    fields(result, {'status', 'collected', 'executed', 'skipped', 'evidence', 'run'}, RESULT_OPTIONS, key)
     validate_counts(result, key)
     text(result['evidence'], f'{key}.evidence')
     run = result['run']

@@ -25,8 +25,8 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError, ValidationError
 
 sys.dont_write_bytecode = True
-from formal_contract import (SUBSYSTEM, catalog, fields, pass_problem, read, read_inventory, runner_batch, text,
-                             validate_counts, validate_workload)
+from formal_contract import (RESULT_OPTIONS, SUBSYSTEM, catalog, fields, pass_problem, read, read_inventory,
+                             runner_batch, text, validate_counts, validate_workload)
 from formal_workspace import Workspace, ci_identity, file_hash
 
 
@@ -628,7 +628,7 @@ def observed(path, selected):
 
 def adapter_result(tmp, check, code, contract):
     item = read(tmp / 'result.json')
-    fields(item, {'check', 'status', 'collected', 'executed', 'skipped'}, {'reason', 'replay', 'test_ids'}, check)
+    fields(item, {'check', 'status', 'collected', 'executed', 'skipped'}, RESULT_OPTIONS, check)
     validate_counts(item, check)
     if item.pop('check') != check or code != {'passed': 0, 'failed': 1, 'not_run': 2}[item['status']]:
         raise ValueError(f'{check}: 검사 ID 또는 종료 코드({code})와 결과 불일치')

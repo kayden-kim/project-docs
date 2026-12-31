@@ -26,9 +26,6 @@ INVENTORY = 'formal-coverage.json'
 IMPORT = re.compile(rb'''^import +(['"])formal-kit\.just\1[ \t]*$''', re.M)
 IMPORT_PROBLEM = "제품 justfile에 import 'formal-kit.just'가 필요합니다"
 COMMIT = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})')
-# The same grammar the formal-verify recipe accepts for formal_evidence.
-EVIDENCE = re.compile(r'(?:--(?:jobs (?:[1-9]|[12][0-9]|3[0-2])|guard [A-Za-z0-9_./-]+|'
-                      r'(?:scenario|mutation)-target [A-Za-z_][A-Za-z0-9_-]*)(?: |$))*')
 RUNNER = ('scripts/formal.py', 'scripts/formal_contract.py', 'scripts/formal_workspace.py',
           'docs/templates/formal-manifest.v1.schema.json')
 REPORT = ('scripts/docs_check.py', 'scripts/formal_contract.py', 'scripts/formal_coverage.py',
@@ -63,7 +60,8 @@ def recipes(justfile, features):
     python, = (line for line in lines if line.startswith('formal_python := '))
     blocks = [python]
     for block in '\n'.join(lines).split('\n\n'):
-        match = re.search(r'^([a-z-]+)(?: \*args)?:$', block, re.M)
+        # The public recipe's header may name dependencies; its private helper shares the block.
+        match = re.search(r'^([a-z-]+)(?: \*args)?:(?: .*)?$', block, re.M)
         if match and match[1] in wanted:
             blocks.append(block)
             wanted.remove(match[1])
@@ -188,7 +186,7 @@ def producer_options(protection):
 
 def completion_problems(root, features):
     """Compare a formal-verify product's wiring with its rule list. Tool files must already match the lock."""
-    from formal_guard import completion_pin
+    from formal_guard import completion_pin, parse_evidence
 
     product = dump(root / 'justfile')
     with tempfile.TemporaryDirectory() as folder:
@@ -221,21 +219,24 @@ def completion_problems(root, features):
                     for axis in sorted(axis_features(checks) - set(features)))
 
     evidence = values.get('formal_evidence')
-    pairs = re.findall(r'--(\S+) (\S+)', evidence) if isinstance(evidence, str) else []
-    options = dict(pairs)
-    if (not isinstance(evidence, str) or not EVIDENCE.fullmatch(evidence) or len(options) != len(pairs)
-            or options.get('guard', '').startswith('-')):
+    try:
+        # Expressions and backticks are dumped unevaluated, so only a constant string can be checked.
+        if not isinstance(evidence, str):
+            raise ValueError('상수 문자열이 아닙니다')
+        options = parse_evidence(evidence)
+    except ValueError as error:
         return [*problems, 'formal_evidence는 --jobs, --guard, --scenario-target, --mutation-target을 '
-                           '한 번씩만 지정하는 문자열로 고정해야 합니다']
+                           f'한 번씩만 지정하는 문자열로 고정해야 합니다: {error}']
     protection = data.get('protection', {})
     try:
-        completion_pin(protection, options.get('guard'))
+        completion_pin(protection, options.guard)
     except ValueError as error:
         problems.append(f'formal_evidence: {error}')
+    targets = {'scenario-target': options.scenario_target, 'mutation-target': options.mutation_target}
     problems.extend(f'보호 대상이 있으므로 formal_evidence에 --{name}이 필요합니다'
-                    for name in producer_options(protection) if name not in options)
-    for option, target in options.items():
-        if not option.endswith('-target'):
+                    for name in producer_options(protection) if targets[name] is None)
+    for option, target in targets.items():
+        if target is None:
             continue
         recipe = recipes.get(aliases.get(target, {}).get('target', target))
         if recipe is None:

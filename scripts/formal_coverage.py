@@ -19,12 +19,14 @@ if __name__ == '__main__':
 
 if __package__:
     from .formal_contract import (LEVELS, STATUSES, catalog, fields, inventory, read, read_inventory,
-                                  text, unique_ids, validate_batch_id, validate_evidence, validate_selection,
-                                  validate_workload)
+                                  text, unique_ids, unique_keys, validate_batch_id, validate_evidence,
+                                  validate_scenario_run, validate_selection, validate_workload)
+    from .formal_mutations import execution_header, summarize as mutation_summary
 else:
     from formal_contract import (LEVELS, STATUSES, catalog, fields, inventory, read, read_inventory,
-                                 text, unique_ids, validate_batch_id, validate_evidence, validate_selection,
-                                 validate_workload)
+                                 text, unique_ids, unique_keys, validate_batch_id, validate_evidence,
+                                 validate_scenario_run, validate_selection, validate_workload)
+    from formal_mutations import execution_header, summarize as mutation_summary
 
 
 DEFAULT_OUTPUT = Path('.work/reports/formal-coverage/summary.json')
@@ -83,7 +85,7 @@ def read_receipts(paths, expected, inventory_hash):
         return [read(path) for path in paths]
     from formal_workspace import ci_identity
     fields(expected, {'revision', 'inventory_hash', 'checks', 'result_hashes', 'ci'},
-           {'mutations_hash', 'scenario_hash', 'scenario_run', 'properties_batch'}, '기대 실행')
+           {'mutations_hash', 'mutation_run', 'scenario_hash', 'scenario_run', 'properties_batch'}, '기대 실행')
     ci = ci_identity()
     if not ci or expected['ci'] != ci:
         raise ValueError('기대 실행의 ci가 대상 커밋 또는 FORMAL_CI_JOB_ID와 다릅니다')
@@ -103,30 +105,22 @@ def read_receipts(paths, expected, inventory_hash):
     return parts
 
 
-def read_supplement(path, expected, checksum):
+def read_supplement(path, expected, hash_key, run_key):
+    """CI pins both the producer invocation and the exact bytes it returned."""
+    if path is None:
+        if expected is not None and expected.keys() & {hash_key, run_key}:
+            raise ValueError(f'{run_key}: 기대 실행에 등록된 결과가 누락되었습니다')
+        return None
+    checksum = text(expected.get(hash_key), hash_key) if expected is not None else None
     data = read(path, expected_hash=checksum)
     if not isinstance(data, dict):
         raise ValueError(f'{path}: 결과 객체가 필요합니다')
-    # CI metadata belongs to the transport, not the local scenario or mutation schema.
-    if expected is not None and data.pop('ci', None) != expected['ci']:
-        raise ValueError(f'{path}: 대상 커밋 또는 CI 작업 불일치')
-    return data
-
-
-def read_scenario_results(path, expected):
-    """Remote scenario results need their own original hash and run ID from the CI record."""
-    if path is None:
-        if expected is not None and expected.keys() & {'scenario_hash', 'scenario_run'}:
-            raise ValueError('기대 실행에 등록된 시나리오 결과가 누락되었습니다')
-        return None
-    checksum = None
     if expected is not None:
-        checksum = text(expected.get('scenario_hash'), 'scenario_hash')
-        run_id = text(expected.get('scenario_run'), 'scenario_run')
-    tests = read_supplement(path, expected, checksum)
-    if expected is not None and tests.get('run_id') != run_id:
-        raise ValueError('scenario_run: 기대한 실행 ID와 시나리오 결과의 run_id가 다릅니다')
-    return tests
+        if data.pop('ci', None) != expected['ci']:
+            raise ValueError(f'{path}: 대상 커밋 또는 CI 작업 불일치')
+        if data.get('run_id') != text(expected.get(run_key), run_key):
+            raise ValueError(f'{path}: 기대한 {run_key}과 결과의 run_id가 다릅니다')
+    return data
 
 
 def file_identity(path):
@@ -138,7 +132,7 @@ def file_identity(path):
     return info.st_dev, info.st_ino
 
 
-def _verify_log(key, record, root):
+def _verify_log(key, record, root, header=None):
     path = Path(record['evidence'])
     if path.anchor or not path.resolve().is_relative_to(root) or not path.is_file():
         raise ValueError(f'{key}: 저장소 안의 실행 로그가 필요합니다')
@@ -146,8 +140,16 @@ def _verify_log(key, record, root):
         info = os.fstat(stream.fileno())
         if not info.st_size:
             raise ValueError(f'{key}: 실행 로그가 비어 있습니다')
-        if hashlib.file_digest(stream, 'sha256').hexdigest() != record['log_hash']:
+        # Hash the very same header and body we inspect, without loading a model trace into memory.
+        line = stream.readline(8193) if header is not None else b''
+        if hashlib.file_digest(stream, lambda: hashlib.sha256(line)).hexdigest() != record['log_hash']:
             raise ValueError(f'{key}: 실행 로그 지문 불일치')
+        if header is not None:
+            if len(line) > 8192 or not line.endswith(b'\n') or len(line) == info.st_size:
+                raise ValueError(f'{key}: 실행 로그에 식별 행과 원본 출력이 필요합니다')
+            identity = json.loads(line.decode('utf-8'), object_pairs_hook=unique_keys)
+            if identity != header or type(identity['round']) is not int:
+                raise ValueError(f"{key} {header['round']}회차: 로그의 실행 정보가 변형 결과와 다릅니다")
         return info.st_dev, info.st_ino
 
 
@@ -156,7 +158,7 @@ def verify_evidence_files(result, mutations, output):
     normal = [item['evidence'] for axis in (result, result['properties']) for item in axis['results'].values()]
     rounds = [mutations['mutations'], *mutations.get('repeats', [])] if mutations is not None else []
     # A not_run record carries a reason instead of a log, and stays unmet without any file access.
-    observed = [(key, row) for records in rounds for key, record in records.items()
+    observed = [(number, key, row) for number, records in enumerate(rounds, 1) for key, record in records.items()
                 for row in (record, record.get('unit')) if row and row['status'] != 'not_run']
     root = Path.cwd().resolve()
     protected = set(result['protection'].get('scenarios', ()))
@@ -174,22 +176,27 @@ def verify_evidence_files(result, mutations, output):
         elif verified[path] != test['log_hash']:
             raise ValueError(f'{name}: 공유 실행 로그 지문 불일치')
     if (target := file_identity(output)) is not None:
-        mutant = [record['evidence'] for _, record in observed]
+        mutant = [record['evidence'] for _, _, record in observed]
         if any(file_identity(path) == target for path in (*normal, *mutant)):
             raise ValueError('실행 근거 파일을 보고서로 덮어쓸 수 없습니다')
     checked = set(result['protection']['mutations'])
     checked.update(key for key, item in result.get('mutations', {}).get('items', {}).items() if 'unit_check' in item)
+    checked.update(key for _, key, row in observed if 'execution_id' in row)
     if not checked or not observed:
         return
 
-    others = normal + [record['evidence'] for key, record in observed if key not in checked]
+    others = normal + [record['evidence'] for _, key, record in observed if key not in checked]
     taken = {file_identity(path) for path in others}
-    for key, record in observed:
+    for number, key, record in observed:
         if key not in checked:
             continue
         if 'log_hash' not in record:
-            raise ValueError(f'{key}: 필수 결함의 실행 기록에는 log_hash가 필요합니다')
-        identity = _verify_log(key, record, root)
+            raise ValueError(f'{key}: 결함의 실행 기록에는 log_hash가 필요합니다')
+        header = None
+        if 'execution_id' in record:
+            header = execution_header(mutations['run_id'], record['execution_id'], key, number,
+                                      record['check'], record['mutant_hash'])
+        identity = _verify_log(key, record, root, header)
         if identity in taken:
             raise ValueError(f'{key}.evidence: 정상 검사나 다른 변형의 기록과 같은 파일입니다')
         taken.add(identity)
@@ -472,11 +479,9 @@ def report(data, results=None, baseline=None, *, adopted, tests=None, previous_r
         design['scenario_changes'] = scenario_changes(previous_report, design['scenarios'])
         design.update(compare_exploration(previous_report, design))
     if 'mutations' in data or mutations is not None or protected:
-        if __package__:
-            from .formal_mutations import summarize as mutation_summary
-        else:
-            from formal_mutations import summarize as mutation_summary
         design['mutations'] = mutation_summary(data.get('mutations', {}), mutations, design)
+        if mutations is not None and 'run_id' in mutations:
+            design['mutation_run'] = mutations['run_id']
     return design
 
 
@@ -521,7 +526,7 @@ def print_costs(costs):
             print_cost(f'  {number}회차({first} 먼저) {label}', sample[name])
 
 
-def main(argv=None, *, scenario_run=None):
+def main(argv=None, *, attempt=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('inventory', type=Path, nargs='?', help='규칙 목록 (기본: formal-coverage.json)')
     sources = parser.add_mutually_exclusive_group()
@@ -581,15 +586,12 @@ def main(argv=None, *, scenario_run=None):
         if previous_report is None:
             previous_report = guard
         parts = read_receipts(results or [], expected, inventory_hash)
-        tests = read_scenario_results(args.scenario_results, expected)
-        mutations = None
-        if args.mutations:
-            checksum = None
-            if expected is not None:
-                checksum = text(expected.get('mutations_hash'), 'mutations_hash')
-            mutations = read_supplement(args.mutations, expected, checksum)
-        elif expected is not None and 'mutations_hash' in expected:
-            raise ValueError('기대 실행에 등록된 변형 결과가 누락되었습니다')
+        tests = read_supplement(args.scenario_results, expected, 'scenario_hash', 'scenario_run')
+        mutations = read_supplement(args.mutations, expected, 'mutations_hash', 'mutation_run')
+        if args.complete and expected is None and mutations is not None:
+            run_id = attempt or os.environ.get('FORMAL_MUTATION_RUN')
+            if not run_id or mutations.get('run_id') != run_id:
+                raise ValueError('결함 주입 결과의 run_id가 이번 FORMAL_MUTATION_RUN과 일치해야 합니다')
         adopted = adopted_scenarios(Path.cwd())
         run = None
         if args.current or parts:
@@ -607,11 +609,7 @@ def main(argv=None, *, scenario_run=None):
         if guard_hash:
             result['guard_hash'] = guard_hash
         if args.complete and expected is None and tests is not None:
-            attempt = scenario_run or os.environ.get('FORMAL_SCENARIO_RUN')
-            executed = any(status != 'not_run' for tag in result['protection']['scenarios']
-                           for status in result['scenarios'][tag]['tests'].values())
-            if executed and result['scenario_run'] != attempt:
-                raise ValueError('보호 시나리오의 run_id가 이번 FORMAL_SCENARIO_RUN과 일치해야 합니다')
+            validate_scenario_run(result, attempt or os.environ.get('FORMAL_SCENARIO_RUN'))
         if parts:
             verify_receipts(run, expected, inventory_hash, complete=bool(required_properties))
         verify_evidence_files(result, mutations, args.output)

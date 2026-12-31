@@ -190,6 +190,31 @@ class ImpactTest(unittest.TestCase):
         self.assertIn('생성기·기대값', self.run_query('--since', before))
         self.assertIn('--since', self.run_query('--since', 'HEAD', expected=2))
 
+    def test_since_lists_unchanged_callers_without_selecting_their_checks(self):
+        source = 'def cancel_order(order):\n    return {}\n'
+        caller = 'from orders import cancel_order\ncancel_order(1)\n'
+        self.put('src/orders.py', source.format('order'))
+        self.put('src/other.py', caller)
+        self.put('src/handler.py', caller)
+        self.put('src/unrelated.py', 'def archive_order():\n    return 1\n')
+        self.put('src/archiver.py', 'from unrelated import archive_order\narchive_order()\n')
+        # An unchanged caller that another manifest reads must not select that manifest's check.
+        self.manifest(f'{PAYMENTS}/manifest.json', ['src/handler.py'], {'pay/model': ['pay']})
+        subprocess.run(['git', 'add', '.'], check=True)
+        before = ci_checkout(Path.cwd(), os.environ.copy())['commit']
+        self.put('src/orders.py', source.format('None'))
+        self.put('src/unrelated.py', 'def archive_order():\n    return 2\n')
+
+        result = self.impact('--since', before)
+        reference = [{'name': 'cancel_order', 'source': 'src/orders.py'}]
+        self.assertEqual(result['caller_candidates'], [
+            {'path': 'src/handler.py', 'declared': False, 'references': reference},
+            {'path': 'src/other.py', 'declared': True, 'references': reference}])
+        self.assertNotIn('pay/model', result['checks'])
+        self.assertIn('src/handler.py [대응에 없음]: cancel_order (src/orders.py)',
+                      self.run_query('--since', before))
+        self.assertEqual(self.impact('--path', 'src/orders.py')['caller_candidates'], [])
+
     def test_impact_distinguishes_a_dropped_repeat_floor_from_removing_protection(self):
         old = deepcopy(CATALOG)
         old['mutations']['skip-check']['min_rounds'] = 3

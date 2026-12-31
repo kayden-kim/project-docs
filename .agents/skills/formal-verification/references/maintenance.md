@@ -18,6 +18,8 @@
 
 `just formal-sync --skill verify-이름 --json`은 `coverage.json`의 `sync_commit` 이후 검토 후보를 추린다. 같은 `checks`에 `role: caller`와 `role: observation`을 연결해 `mapped`에서 바뀌지 않은 호출자와 최종 반환·저장 지점까지 확인한다. 실제 호출 경로와 `unmapped`의 새 호출자도 직접 대조한다. 심볼이 남았다고 같은 동작으로 판단하지 않는다. 종료 코드 1은 검토 필요, 2는 기준이나 대응을 확인할 수 없다는 뜻이다. 도구는 대조 시점을 바꾸지 않는다.
 
+`formal-sync`와 `formal-impact --since`의 `caller_candidates`에서 미등록 파일과 역할 없는 기존 파일도 확인한다. `declared`는 파일 등록 여부이지 호출 증명이 아니다. `omitted_references`와 동적 호출은 별도로 추적한다. 실제 경로만 등록하고 후보를 근거로 검사를 줄이지 않는다. `--evaluate`의 `discovered_files`와 `extra_discovered`로 누락 감소와 추가 검토량을 함께 본다.
+
 | 달라진 부분 | 대조와 조치 |
 | --- | --- |
 | 이름·위치만 변경 | 이전 심볼과 새 심볼의 책임을 대조한다. 입력·명령·코드 대응 경로를 갱신하고 필요한 검사만 실행한다. |

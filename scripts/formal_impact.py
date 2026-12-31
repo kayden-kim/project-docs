@@ -276,11 +276,22 @@ def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None, s
         seeds.add(check)
     selected_paths = [repo_path(value.replace('\\', '/'), '--path') for value in paths]
     changed, review_inputs = set(), {}
+    callers, omitted = [], []
     if since is not None:
         since = formal_sync.commit_id(root, since, '--since')
-        delta, renames = formal_sync.Repository(root).changes(since)
+        repository = formal_sync.Repository(root)
+        delta, renames = repository.changes(since)
         changed.update(delta)
         changed.update(renames)
+        covered = {entry['path'] for entries in records.values() for entry in entries or ()}
+        covered.update([renames[path] for path in covered if path in renames])
+        inputs = {entry for manifest in owned.values() for entry in manifest['inputs']}
+        # Only changed product code that a record or manifest declares starts a caller search.
+        sources = [item for path, item in sorted(delta.items())
+                   if not path.startswith(f'{formal.SKILLS.as_posix()}/')
+                   and (path in covered or item.get('old_path') in covered
+                        or any(related(entry, path) for entry in inputs))]
+        callers, omitted = formal_sync.find_callers(repository, repository.tree(since), sources, changed, covered)
     for path in sorted(changed.union(selected_paths)):
         matched = False
         for manifest in owned.values():
@@ -491,6 +502,7 @@ def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None, s
         'selection': {'rule': list(rules), 'scenario': list(scenarios), 'check': list(checks),
                       'path': selected_paths, 'baseline': baseline_path, 'since': since},
         'review_candidates': review_candidates,
+        'caller_candidates': callers, 'omitted_references': omitted,
         'changes': found, 'rules': rule_rows, 'scenarios': scenario_rows,
         'specs': specs,
         'checks': check_rows, 'manifests': manifest_rows, 'implementation_locations': locations,
@@ -538,6 +550,8 @@ def render(result):
     section('구현 위치', [(formal_sync.ROLES[row['role']] + ' ' if 'role' in row else '') + row['path']
                       + (f' ({", ".join(row["symbols"])})' if row['symbols'] else '')
                       + f' [{row["skill"]}, {row["match"]}]' for row in result['implementation_locations']])
+    section('호출 후보 (이름 대조로 자동 발견, 선언한 대응·확인한 호출 아님, 검사 선택에는 반영하지 않음)',
+            formal_sync.caller_lines(result['caller_candidates'], result['omitted_references']))
     section('보호', [f'{kind} {name} [{state}]' for kind, names in result['protection'].items()
                    for name, state in names.items()])
     def rounds(row):

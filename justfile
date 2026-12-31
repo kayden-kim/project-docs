@@ -53,9 +53,11 @@ properties-extended *args:
 formal-coverage *args:
     @{{formal_python}} scripts/formal_coverage.py {{ if args =~ '^(--(complete|current|strict|check|require-reviewed|(guard|results|expected-runs|mutations|scenario-baseline|scenario-results) [[:alnum:]_./-]+)( |$))*$' { args } else { error("집계 옵션과 보고서 경로를 확인하세요.") } }}
 
+# formal_evidence는 명령줄에 펼치지 않고 환경 변수로 넘기며 formal_guard.py만 해석한다.
 # 제품 verify에 연결한다. 정상 검사 → 일반 시험·결함 주입 → 완료 판정
-formal-verify:
-    @{{formal_python}} scripts/formal_verify.py {{ if formal_evidence =~ '^(--(jobs ([1-9]|[12][0-9]|3[0-2])|guard [[:alnum:]_./-]+|(scenario|mutation)-target [A-Za-z_][A-Za-z0-9_-]*)( |$))*$' { formal_evidence } else { error("동시 실행 상한, 보호 기준 경로와 결과 생성 타깃 이름을 확인하세요.") } }}
+formal-verify: (_formal-verify formal_evidence)
+_formal-verify $FORMAL_EVIDENCE:
+    @{{formal_python}} scripts/formal_verify.py --evidence-env
 
 # 템플릿 자체 검사. 제품 저장소에서는 기존 verify에 필요한 검사만 병합한다.
 verify: docs-check properties _verify-native

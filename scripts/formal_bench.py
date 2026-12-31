@@ -24,7 +24,7 @@ from time import perf_counter_ns
 
 sys.dont_write_bytecode = True
 import formal
-from formal_contract import STATUSES, fields, runner_batch, text, unique_ids
+from formal_contract import MINIMUM_FIELDS, STATUSES, fields, runner_batch, text, unique_ids, validate_scenario_run
 
 
 SERIES = ('full', 'unchanged', 'private', 'shared')
@@ -37,7 +37,7 @@ SETUP = {'실행기', '환경', '도구'}
 MEASURED = ('formal.py', 'formal_workspace.py', 'formal_contract.py', 'formal_bench.py')
 # Runner stages recorded in every receipt. Workload sizes exclude timings and random discard counts.
 STAGES = ('collect_ms', 'plan_ms', 'execute_ms', 'recheck_ms')
-SIZES = ('bounds', 'cases', 'checked_predicates', 'depth', 'max_sequence', 'proofs', 'states')
+SIZES = MINIMUM_FIELDS | {'bounds', 'checked_predicates', 'proofs', 'states', 'test_cases'}
 
 
 def scan(step, sample, serial=False):
@@ -490,7 +490,15 @@ def _completed_run(path):
     fields(receipt['reports'], required, set(), 'completion.reports')
     if path.stem not in required or path.suffix != '.json':
         raise ValueError(f'{path}: 이 완료 검사에 포함되지 않은 원본입니다')
-    if ('scenarios' in receipt['producers'] and summary.get('scenario_run') != attempt
+    tests = summary.get('test_results')
+    if 'scenarios' in receipt['producers']:
+        if not isinstance(tests, dict) or not tests or any(
+                not isinstance(test, dict) or test.get('status') != 'passed' for test in tests.values()):
+            raise ValueError(f'{path}: 이번 실행의 일반 시험 통과 근거가 필요합니다')
+        validate_scenario_run(summary, attempt)
+    elif tests is not None or summary.get('scenario_run') is not None:
+        raise ValueError(f'{path}: 완료 기록에 없는 일반 시험 결과입니다')
+    if (summary.get('mutation_run') != (attempt if 'mutations' in receipt['producers'] else None)
             or summary.get('regressions') or summary.get('scenario_summary', {}).get('unreviewed')
             or summary.get('mutations', {}).get('unmet')):
         raise ValueError(f'{path}: 이번 실행의 완료 판정과 다릅니다')
@@ -545,9 +553,22 @@ def _builds(profiles, path, runs):
 
 
 def _workload(items):
-    return {check: (item['run']['origin'], item['status'], item['collected'], item['executed'], item['skipped'],
-                    {key: value for key, value in item['run'].get('workload', {}).items() if key in SIZES})
-            for check, item in items.items()}
+    result = {}
+    for check, item in items.items():
+        run = item['run']
+        sizes = {key: value for key, value in run.get('workload', {}).items() if key in SIZES}
+        if 'checked_predicates' in sizes:
+            sizes['checked_predicates'] = frozenset(sizes['checked_predicates'])
+        result[check] = (run['origin'], item['status'], item['collected'], item['executed'], item['skipped'],
+                         frozenset(item.get('test_ids', ())), sizes)
+    return result
+
+
+def _selection(batch):
+    if 'selection' in batch:
+        selection = batch['selection']
+        return selection['mode'], frozenset(selection['groups'])
+    return None
 
 
 def _weeks(rows):
@@ -576,14 +597,19 @@ def trend(paths):
     for entry in trend_entries(paths):
         path = entry['report']
         completion = builds = None
+        declared = {}
         if entry.get('completion'):
             run, completion, runs = _completed_run(path)
             scope, batch, items, status = run
             if 'builds' in entry:
-                builds = _builds(entry['builds'], path, runs)
+                declared = _builds(entry['builds'], path, runs)
         else:
             scope, batch, items, status = measured_run(path)
             runs = None
+        implementation = runs['properties'][2] if runs and 'properties' in runs else batch['properties']
+        if declared or any('tool_observations' in item for item in implementation.values()):
+            builds = {key: {'declared': declared.get(key), 'observed': item.get('tool_observations')}
+                      for key, item in implementation.items()}
         metrics, ci = batch['metrics'], batch.get('ci', {})
         kinds.add((scope, 'ci' if ci else 'local'))
         if len(kinds) > 1:
@@ -626,7 +652,8 @@ def trend(paths):
         if missing := [key for key, value in stages.items() if value is None]:
             raise ValueError(f'{path}: 비용 기록 누락: {", ".join(missing)}')
         # A runner, environment or tool change named by any group starts new windows in every series.
-        if any(SETUP.intersection(changes(why)[0]) for why in metrics['reasons'].values()):
+        axes = (run[1]['metrics'] for run in runs.values()) if runs else (metrics,)
+        if any(SETUP.intersection(changes(why)[0]) for axis in axes for why in axis['reasons'].values()):
             epoch += 1
         commands = {key: metrics[key] for key in ('executed', 'reused', 'excluded')}
         total = sum(commands.values())
@@ -653,8 +680,9 @@ def trend(paths):
             'completion': completion and (completion['jobs'], completion['producers'], completion['counts']),
             'builds': builds,
             'catalog': (batch['revision'], batch['inventory_hash'], total),
+            'selection': _selection(runs['properties'][1] if runs and 'properties' in runs else batch),
             'setup': (epoch, metrics['jobs'], metrics.get('serial'), metrics.get('shared_snapshot')),
-            'workload': {name: _workload(run[2]) for name, run in runs.items()} if runs else _workload(executed)}
+            'workload': {name: _workload(run[2]) for name, run in runs.items()} if runs else _workload(items)}
         windows = series[kind]
         if not windows or windows[-1]['conditions'] != conditions:
             changed = [name for name, value in conditions.items()

@@ -44,7 +44,7 @@
 | [코드 대조 후보 조회](docs/how-to/AGENTS.md#형식-검증-선택-실행)(선택) | `scripts/formal_sync.py`와 `formal-sync` 레시피를 옮긴다. Git과 Python 표준 라이브러리만 사용한다. |
 | [규칙 변경 영향 조회](docs/how-to/AGENTS.md#규칙-변경-영향-조회)(선택) | [공통 도구](#공통-검증-도구의-버전-고정)에서 `formal-impact`를 선택한다. 규칙·시나리오에서 검사, 기본·확장 명세, 모델과 시험의 입력, 결함 변형까지 추적한다. |
 | [형식 검증 커버리지 집계](#형식-검증-커버리지-집계)(선택) | 기존 집계기를 연결하거나 `scripts/docs_check.py`, `scripts/formal_contract.py`, `scripts/formal_coverage.py`, `scripts/formal_guard.py`, `scripts/formal_mutations.py`, `formal_python` 변수와 `formal-coverage` 레시피를 옮긴다. `--current`와 로컬 `--results`에는 기본 실행기, 외부 CI의 `--expected-runs`에는 `scripts/formal_workspace.py`가 필요하다. 외부 CI에서 구현 검사까지 `--complete`로 판정하려면 기본 명세를 읽을 `scripts/formal.py`와 공통 스키마도 옮긴다. 실행 방법은 프로젝트 검증 how-to에 남긴다. |
-| [규칙 목록 채택 후 완료 검사](#규칙-목록-채택-후-완료-검사) | 기본 실행기와 집계기를 함께 쓰면 `scripts/formal_verify.py`, `formal_evidence` 변수와 `formal-verify` 레시피를 옮겨 제품의 기존 `verify`에 연결한다. 외부 실행기는 같은 검사 결과를 `formal-coverage --complete`로 판정한다. |
+| [규칙 목록 채택 후 완료 검사](#규칙-목록-채택-후-완료-검사) | 기본 실행기와 집계기를 함께 쓰면 `scripts/formal_verify.py`, `formal_evidence` 변수와 `formal-verify` 레시피 블록(`_formal-verify` 포함)을 옮겨 제품의 기존 `verify`에 연결한다. 외부 실행기는 같은 검사 결과를 `formal-coverage --complete`로 판정한다. |
 | 디자인 검사·카탈로그용 기본 도구(선택) | 기존 도구가 있으면 [같은 범위를 검사](docs/design/AGENTS.md#시각-카탈로그)하도록 재사용한다. 기본 도구를 쓰면 문서 검사와 함께 `scripts/`의 `design_check.py`, `design_catalog.py`, `design_sources.py`, `design_compare.py`, `catalog.css`, `catalog.html`, `catalog_compare.html`을 같은 버전으로 복사한다. `justfile`의 `design-compare`, `design-catalog`, `design-mockups`, `design-check`, `_design-docs`, `_design-catalog`를 병합한다. |
 | [제품 구현 검사](#제품-구현-검사) 기본 도구(선택) | [적용 판단과 구성](#화면-검사-자동-구성)은 필수다. 기본 도구를 쓸 때만 `scripts/`의 `docs_check.py`, `design_check.py`, `design_compare.py`, `design_implementation.py`, `design_adopted.py`, `design_report.html`, `catalog.css`와 `design-implementation` 레시피를 같은 버전으로 옮긴다. |
 
@@ -194,6 +194,8 @@ $formal-verification $property-testing 환불 처리의 잠금 범위가 바뀌�
    ```just
    formal_evidence := '--guard .work/reports/before.json --scenario-target report-scenarios --mutation-target report-mutations'
    ```
+
+   `formal_evidence`는 상수 문자열이다. 위 세 옵션과 `--jobs 1`~`--jobs 32`를 각각 한 번만 쓴다. `formal-kit-check`와 `formal-verify`가 같은 규칙으로 검사하며, 중복·축약·미등록 옵션을 거부한다.
 
    `formal-verify`는 정상 검사 후 `just report-scenarios <출력 경로>`, `just report-mutations <출력 경로>`를 순서대로 실행한다. 두 타깃은 각각 [일반 시험 결과](docs/how-to/AGENTS.md#시나리오별-검증-대조)와 [결함 주입 결과](docs/how-to/AGENTS.md#결함-주입-결과-집계)를 인수로 받은 새 경로에 쓴다. 생성기가 실패하거나 이번 파일을 쓰지 않으면 집계하지 않는다. [복사 회귀 시험](scripts/test_formal_copy.py)의 `test_product_verify_requires_fresh_scenarios_and_detected_mutations`에서 제품 구성 예시를 볼 수 있다.
 
@@ -382,6 +384,8 @@ just formal-manifest tests/properties/manifest.json --check --observe --add cove
 
 **검사 ID를 유지하고 본문만 고쳤을 때** `just formal-impact --since COMMIT --json`에 기준 커밋 ID를 넣는다. `review_candidates`에서 보호 규칙별로 다시 볼 모델·생성기·기대값의 입력 경로를 확인한다. [코드 대응](docs/how-to/AGENTS.md#형식-검증-선택-실행)에 `caller`와 `observation`을 등록하면 변경하지 않은 호출자와 최종 관찰 지점도 찾을 수 있다.
 
+`formal-sync`와 `formal-impact --since`의 `caller_candidates`는 바뀐 함수·메서드 등을 참조할 수 있는 **변경되지 않은 파일**이다. `declared`는 파일의 코드 대응 등록 여부다. 실제 호출 관계를 확인한 뒤에만 대응을 갱신한다. `omitted_references`와 동적 호출도 따로 대조한다. 이 후보는 검사 선택에 쓰지 않는다.
+
 `--json`의 `maintenance`에서 검토·수정 후보(`review`), 자동 생성 후에도 대조할 명세(`manifests`), 직접 고치지 않고 다시 만들 결과와 명령(`generated`)을 나눠 본다. 명령은 기본 도구를 쓰는 경우의 예다. 이전 기준 보고서는 현재 결과로 덮어쓰지 않는다.
 
 모델과 제품 코드의 대응을 관리하면 `just formal-sync --skill verify-cancel`로 `coverage.json`의 `sync_commit` 이후 담당 파일·심볼과 그 밖의 변경을 확인한다. `just formal-sync --json`은 모든 스킬의 후보를 출력한다. 후보가 있으면 `1`, 기준 커밋이나 대응을 확인할 수 없으면 `2`다. 실행 대상 선정과 별개의 검토 도구이며 대조 기록을 갱신하지 않는다.
@@ -474,9 +478,9 @@ uv run --script scripts/formal_history.py .work/reports/cost/history.json
 | 질문 | 보존한 자료를 읽는 명령 (`uv run --script` 뒤에 사용) |
 | --- | --- |
 | 발견 전 고정한 검사와 입력으로도 결함을 구별하나? | [`scripts/formal_history.py first.json next.json --compare unit generated`](docs/how-to/AGENTS.md#실제-변경과-운영-결함으로-검증하기)에서 양쪽 모두 `pre-discovery`로 분류한 이력 사용 |
-| 도입 전후 같은 범위를 유지하는 데 얼마나 걸렸나? | [`scripts/formal_effort.py intervals.json --rule refund-once --compare pairs.json`](docs/how-to/AGENTS.md#검증-유지보수-비용). 구간마다 `--start --product shop`처럼 제품 지정 |
+| 도입 전후 같은 범위를 유지하는 데 얼마나 걸렸나? | [`scripts/formal_effort.py intervals.json --rule refund-once --compare pairs.json`](docs/how-to/AGENTS.md#검증-유지보수-비용). 구간마다 제품과 활동을 지정한다. `activity_changes`에 차이가 있는 작업 종류는 시간 차이를 내지 않는다. |
 | 이전 모델로 변경된 구현을 검토할 때 무엇을 놓쳤나? | 제품 저장소에서 [`scripts/formal_sync.py --evaluate cases.json`](docs/how-to/AGENTS.md#모델과-구현의-불일치-평가) |
-| 수주간 입력 수집·실행·집계 중 무엇이 느려졌나? | [`scripts/formal_bench.py --trend runs.json`](docs/how-to/AGENTS.md#검증-비용의-장기-추적). 색인에 `completion: true`로 집계 기록 연결. 다중 언어 제품은 `builds`로 도구·캐시·병렬 조건과 검사 로그 대조 |
+| 수주간 입력 수집·실행·집계 중 무엇이 느려졌나? | [`scripts/formal_bench.py --trend runs.json`](docs/how-to/AGENTS.md#검증-비용의-장기-추적). `completion: true`로 집계 기록을 연결한다. 설정 한도·시험별 판정량이 같은 구간에서 `builds`의 신고값(`declared`)과 도구 관측값(`observed`)을 구분한다. |
 
 **스킬 선택.** [평가 입력](tests/verification_routes.json)의 `prompt`만 매번 독립된 세션에 전달한다. 같은 도구·모델·스킬 구성에서 각 요청을 `repetitions`회 반복한다. 단일·복합 요청과 둘 다 불필요한 요청 외에 보장 수준이 모호한 요청, 잠금·저장 변경, 실행 예산 부족, 생성기와 기대값이 같은 조건을 빠뜨리는 경우도 포함한다.
 
@@ -559,6 +563,8 @@ just formal-coverage --results .work/reports/formal/formal.json --results .work/
 
 `protection.scenarios`에 연결한 일반 시험을 실행하면 [결과 파일](docs/how-to/AGENTS.md#시나리오별-검증-대조)에 `run_id`를, 각 시험에 저장소 내 원본 로그나 시험 보고서 경로(`evidence`)와 SHA-256(`log_hash`)을 남긴다. 여러 시험이 같은 원본을 공유해도 된다. `formal-verify`가 일반 시험 타깃에 전달한 `FORMAL_SCENARIO_RUN`을 `run_id`로 쓴다. 로컬에서 `--complete`만 호출한다면 실행 전에 고유한 ID를 발급해 시험과 집계 양쪽에 전달한다.
 
+로컬에서 보호 시나리오를 실행하지 않았으면 일반 시험의 `run_id`를 생략해도 된다. 명시하면 이번 실행 ID와 같아야 한다. 완료 판정과 보관한 완료 기록의 `--trend` 분석에 같은 기준을 적용한다.
+
 외부 CI는 일반 시험 보호 여부와 무관하게 `--scenario-results`를 가져올 때 기대 파일의 `scenario_run`·`scenario_hash`로 실행 ID와 일반 결과 JSON 전체를 대조한다. 보호 시험의 원본 로그도 내려받는다.
 
 **3. 결과를 읽는다.** 연결한 검사 중 하나라도 `failed`면 실패, 그 외에는 모두 `passed`여야 통과다. `not_run`은 `reason`에 미실행 사유를 쓴다. 결과를 지정하지 않거나 개별 결과가 빠지면 해당 검사는 미실행이며 빠진 ID를 `missing_results`에 표시한다. 연결이 없는 행은 `unmapped`, 분모가 0인 비율은 `null`이다.
@@ -589,7 +595,9 @@ just formal-coverage --current --mutations .work/reports/mutations.json
 
 정상 결과를 직접 지정할 때는 `--current` 대신 `--results`를 쓴다. 변형마다 **실제로 실행한 검사 ID**(`check`), 그 검사의 정상 `run.id`(`baseline_run`)와 정상 `run.input_hash`(`baseline_input_hash`)를 기록한다. 같은 배치의 단위 시험과 속성 검사는 실행 ID가 같을 수 있다. `unit`에도 해당 시험의 세 값을 따로 기록한다. 이 정보가 없는 과거 결과는 추정해서 채우지 말고 다시 수집한다.
 
-실행한 필수 변형은 **변형한 모델·구현의 SHA-256**(`mutant_hash`)과 **회차별 로그**의 저장소 상대 경로(`evidence`)·SHA-256(`log_hash`)을 남긴다. 같은 실행 묶음에서 같은 변형의 지문은 모두 같아야 한다. 양식의 설계 로그는 `Invariant RefundOnce is violated.` 뒤에 LF 하나가 붙은 예다. 외부 CI에서는 기대 파일에 **변형 결과 JSON 전체**의 SHA-256도 `mutations_hash`로 별도 지정한다.
+**설계 통과를 재사용해도 결함 주입은 다시 실행한다.** `formal-verify`가 결함 주입 타깃에 전달한 `FORMAL_MUTATION_RUN`을 결과 최상위 `run_id`에 쓴다. `--complete`를 직접 쓰면 결함 주입 전에 발급해 양쪽에 전달한다. 외부 CI는 기대 파일에 이번 `mutation_run`과 변형 결과 JSON 전체의 SHA-256(`mutations_hash`)을 따로 보관한다.
+
+실행한 필수 변형은 회차와 검사마다 고유한 `execution_id`를 발급한다. 비교용 `unit`도 별도 실행이다. [로그 첫 줄](docs/how-to/AGENTS.md#결함-주입-결과-집계)에 시도·실행 ID, 변형, 회차, 검사와 변형 원본의 SHA-256(`mutant_hash`)을 남긴다. `evidence`는 로그의 저장소 상대 경로, `log_hash`는 첫 줄을 포함한 전체 SHA-256이다. 출력 본문이 같아도 독립적으로 실행했다면 인정한다.
 
 반드시 검출할 변형 ID만 `protection.mutations`에 등록한다. 등록한 변형이 `detected`가 아니면 `--strict`와 `--guard`는 `1`을 반환한다. `--mutations`를 생략해도 미실행으로 남는다. 예시에서 정상 검사가 모두 통과했다면 필수인 재시도 변형은 `RefundOnce` 위반으로 검출된다. 선택 항목인 구현 변형의 미검출은 보고만 한다. `mutations.unmet`은 필수 검출 누락, `mutations.summary`는 전체 검출률이다. 집계는 결함을 직접 주입하지 않는다.
 

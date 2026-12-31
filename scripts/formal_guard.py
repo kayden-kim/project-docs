@@ -1,5 +1,6 @@
 """Reject shrinkage of explicitly protected rules and required scenario tests between two coverage reports."""
 
+import argparse
 import hashlib
 import json
 import os
@@ -28,6 +29,50 @@ def completion_pin(protection, guard):
     if not pin or not re.fullmatch('[0-9a-f]{64}', pin):
         raise ValueError('FORMAL_GUARD_SHA256에 이전 채택 보고서의 소문자 SHA-256을 별도로 고정하세요')
     return pin
+
+
+def _matching(pattern, expected, convert=str):
+    def parse(text):
+        if not re.fullmatch(pattern, text):
+            raise argparse.ArgumentTypeError(f'{expected}: {text!r}')
+        return convert(text)
+    return parse
+
+
+class _Once(argparse.Action):
+    """A repeated option is an error instead of the last value silently winning."""
+
+    def __call__(self, parser, namespace, value, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            parser.error(f'{option_string}: 한 번만 지정할 수 있습니다')
+        setattr(namespace, self.dest, value)
+
+
+class _EvidenceParser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError(message)
+
+
+def add_completion_options(parser):
+    """The single definition of completion options, shared by formal_evidence and the formal-verify command line.
+
+    Omitted options are None so that the parser can tell a repeated option from a default.
+    """
+    target = _matching('[A-Za-z_][A-Za-z0-9_-]*', 'just 타깃 이름이 필요합니다')
+    parser.add_argument('--guard', action=_Once, help='이전 채택본의 보호 기준 보고서',
+                        type=_matching(r'[A-Za-z0-9_./][A-Za-z0-9_./-]*', "영문·숫자·'_./-'로 쓴 경로가 필요합니다"))
+    parser.add_argument('--scenario-target', action=_Once, type=target,
+                        help='일반 시험을 실행해 지정한 경로에 결과를 쓰는 just 타깃')
+    parser.add_argument('--mutation-target', action=_Once, type=target,
+                        help='결함을 주입해 지정한 경로에 결과를 쓰는 just 타깃')
+    parser.add_argument('--jobs', action=_Once, metavar='N', help='독립 검사 동시 실행 상한 (1~32, 기본 1)',
+                        type=_matching('[1-9]|[12][0-9]|3[0-2]', '1~32의 정수가 필요합니다', int))
+    return parser
+
+
+def parse_evidence(text):
+    """Read a formal_evidence string. Raises ValueError and never prints or exits."""
+    return add_completion_options(_EvidenceParser(add_help=False, allow_abbrev=False)).parse_args(text.split())
 
 
 def mapping(value, where):

@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 
+from formal_guard import parse_evidence
 from test_formal_workspace import ci_checkout
 
 
@@ -124,6 +125,9 @@ class Refund(unittest.TestCase):
         features = ('properties', 'formal-verify', 'formal-impact', 'python')
         self.install(*features)
         self.command('just', 'verify')
+        self.command('just', 'formal_evidence=--jobs 2', 'formal-verify')
+        receipt = self.root / '.work/reports/formal/completion.json'
+        self.assertEqual(json.loads(receipt.read_bytes())['jobs'], 2)
         self.assertIn('refund', self.command('just', 'formal-impact', '--rule', 'balance', '--json'))
         report = self.root / '.work/reports/formal-coverage/summary.json'
         self.assertEqual(json.loads(report.read_bytes())['properties']['results']['refund']['status'], 'passed')
@@ -179,12 +183,15 @@ import 'formal-kit.just'
         self.wire(evidence="'--jobs 32'")
         self.kit('check')
         for evidence in ("'--guard'", "'--guard --guard'", "'--results a.json'", "'--guard a.json --guard b.json'",
-                         "'--jobs 0'", "'--jobs 33'", "'--jobs 1 --jobs 2'", '`echo ran > marker`'):
+                         "'--jobs 0'", "'--jobs 33'", "'--jobs 1 --jobs 2'", "'--help'",
+                         "'--guard a.json & echo ran > marker'", '`echo ran > marker`'):
             with self.subTest(evidence=evidence):
                 self.wire(evidence=evidence)
                 self.assertIn('formal_evidence', self.kit('check', code=1))
         self.assertFalse((self.root / 'marker').exists())
         for name, override in (('formal-verify', 'set allow-duplicate-recipes\nformal-verify:\n    @echo ok'),
+                               ('_formal-verify',
+                                'set allow-duplicate-recipes\n_formal-verify value:\n    @echo ok'),
                                ('formal_python', "set allow-duplicate-variables\nformal_python := 'echo'")):
             with self.subTest(override=name):
                 self.wire(extra=override)
@@ -192,6 +199,39 @@ import 'formal-kit.just'
         self.write('formal-coverage.json', '{}')
         self.wire()
         self.kit('check', code=2)
+
+    def test_completion_options_have_one_grammar(self):
+        parsed = parse_evidence('--jobs 32 --guard .work/before.json --scenario-target _accept '
+                                '--mutation-target mutate-1 ')
+        self.assertEqual((parsed.jobs, parsed.guard, parsed.scenario_target, parsed.mutation_target),
+                         (32, '.work/before.json', '_accept', 'mutate-1'))
+        for value in ('--jobs 0', '--jobs 33', '--jobs 04', '--jobs +4', '--jobs', '--jobs 1 --jobs 1',
+                      '--guard a --guard a', '--scenario-target a --scenario-target b',
+                      '--mutation-target a --mutation-target b', '--guard', '--guard -x', '--guard=-x',
+                      '--guard a:b', '--guard a\\b', '--guard %PATH%', '--scenario-target 1x',
+                      '--mutation-target a.b', '--job 2', '--results a.json', '--evidence-env', 'extra', '--',
+                      '-h', '--help'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                parse_evidence(value)
+
+    def test_runtime_refuses_hostile_or_malformed_options_before_running_anything(self):
+        self.install('formal', 'properties', 'formal-verify')
+        self.wire(extra='cli *args:\n    @{{formal_python}} scripts/formal_verify.py {{args}}')
+        for value in ('--guard a.json & echo ran > marker', '--guard a.json; echo ran > marker',
+                      '--guard a.json | echo ran > marker', '--guard "a.json" & echo ran > marker',
+                      '--guard $(echo ran > marker)', '--guard `echo ran > marker`', '--guard %COMSPEC%',
+                      '--scenario-target x&&echo>marker', '--jobs 1\necho ran > marker',
+                      '--jobs 1 --jobs 2', '--unknown x', '--help'):
+            with self.subTest(value=value):
+                self.assertIn('formal_evidence', self.command('just', f'formal_evidence={value}',
+                                                              'formal-verify', code=2))
+        for args in (('--jobs', '1', '--jobs', '2'), ('--guard', 'a', '--guard', 'b'), ('--job', '2'),
+                     ('--jobs', '33'), ('--scenario-target', 'a.b'), ('--evidence-env', '--jobs', '2')):
+            with self.subTest(args=args):
+                self.command('just', 'cli', *args, code=2)
+        self.assertIn('--mutation-target', self.command('just', 'cli', '--help'))
+        self.assertFalse((self.root / 'marker').exists())
+        self.assertFalse((self.root / '.work').exists())
 
     def test_protection_requires_its_guard_and_producers(self):
         self.install('formal', 'properties', 'formal-verify')
