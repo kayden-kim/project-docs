@@ -1,0 +1,65 @@
+name: Template verification
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: '1'
+      PYTHONUNBUFFERED: '1'
+      RUSTUP_TOOLCHAIN: stable
+      FORMAL_CI_JOB_ID: ${{ github.run_id }}-${{ github.run_attempt }}-release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install tools and verify the clean checkout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          [Console]::OutputEncoding = [Text.UTF8Encoding]::new()
+          $root = Join-Path $env:RUNNER_TEMP 'verification'
+          New-Item -ItemType Directory $root | Out-Null
+          $env:UV_CACHE_DIR = "$root\uv"
+          $env:CARGO_HOME = "$root\cargo"
+          $env:GOCACHE = "$root\go"
+          $env:npm_config_cache = "$root\npm"
+          $env:MAVEN_REPO = "$root\repository"
+          $env:MAVEN_HOME = "$root\apache-maven-3.9.16"
+          $env:TLA2TOOLS = "$root\tla2tools.jar"
+          python -m venv "$root\tools"
+          $env:PATH = "$root\tools\Scripts;$env:PATH"
+          python -m pip install --no-cache-dir uv==0.12.2 rust-just==1.59.0
+          if (-not (rustup toolchain list | Select-String '^stable-')) {
+            rustup toolchain install stable --profile minimal --no-self-update
+          }
+          curl.exe -fsSL https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.16/apache-maven-3.9.16-bin.zip -o "$root\maven.zip"
+          if ((Get-FileHash "$root\maven.zip" -Algorithm SHA512).Hash -ne 'ed41650d42485cfc243fad22158caf9cbb5dc408ce7a09ddb94dd42a019de929ca43065bfa450612cf12bf78b5cafa3884b96c090de326ff590448c933454af3') { throw 'Unexpected Maven archive' }
+          Expand-Archive "$root\maven.zip" $root
+          curl.exe -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o $env:TLA2TOOLS
+          python -V; uv --version; just --version; cargo --version; rustc --version
+          node -v; npm.cmd -v; go version; java -version; git rev-parse HEAD
+          just verify-release
+          just properties-extended

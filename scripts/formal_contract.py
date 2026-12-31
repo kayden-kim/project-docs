@@ -22,14 +22,24 @@ def unique_keys(pairs):
     return data
 
 
-def read(path, *, expected_hash=None):
-    raw = path.read_bytes()
-    if expected_hash is not None and hashlib.sha256(raw).hexdigest() != expected_hash:
-        raise ValueError(f'{path}: 실행 결과 원본 지문 불일치')
+def _decode(path, raw):
     try:
         return json.loads(raw.decode('utf-8-sig'), object_pairs_hook=unique_keys)
     except ValueError as error:
         raise ValueError(f'{path}: {error}') from error
+
+
+def read(path, *, expected_hash=None):
+    raw = path.read_bytes()
+    if expected_hash is not None and hashlib.sha256(raw).hexdigest() != expected_hash:
+        raise ValueError(f'{path}: 실행 결과 원본 지문 불일치')
+    return _decode(path, raw)
+
+
+def read_inventory(path):
+    """Identify the exact bytes used to interpret the checks, not a second read of the path."""
+    raw = path.read_bytes()
+    return _decode(path, raw), hashlib.sha256(raw).hexdigest()
 
 
 def fields(item, required, optional, where):
@@ -166,7 +176,15 @@ def catalog(data):
     fields(policy, checks['formal'] | checks['properties'], set(), 'check_policy')
     for check, entry in policy.items():
         where = f'check_policy.{check}'
-        fields(entry, {'kind'}, {'test_ids', 'required_classes', 'required_states'}, where)
+        fields(entry, {'kind'}, {'test_ids', 'required_classes', 'required_states', 'required_predicates',
+                                 'timeout_seconds', 'native_inputs'}, where)
+        if 'timeout_seconds' in entry:
+            limit = entry['timeout_seconds']
+            if type(limit) is not int or not 1 <= limit <= 86400:
+                raise ValueError(f'{where}.timeout_seconds: 1~86400 사이 정수 초를 지정하세요')
+        if 'native_inputs' in entry:
+            if check not in checks['properties'] or entry['native_inputs'] not in ('rust', 'node', 'go', 'junit'):
+                raise ValueError(f'{where}.native_inputs: 구현 검사에 rust, node, go, junit 중 하나를 지정하세요')
         kinds = ('model', 'proof') if check in checks['formal'] else ('test', 'generated', 'proof')
         if entry['kind'] not in kinds:
             raise ValueError(f'{where}: 검사 종류는 {kinds} 중 하나여야 합니다')
@@ -175,22 +193,48 @@ def catalog(data):
                 if kind != entry['kind']:
                     raise ValueError(f'{where}.{field}: {kind} 검사에만 지정할 수 있습니다')
                 hit_counts(entry[field], f'{where}.{field}', minimum=1)
+        if 'required_predicates' in entry:
+            field = f'{where}.required_predicates'
+            if entry['kind'] not in ('model', 'proof') or not unique_ids(entry['required_predicates'], field):
+                raise ValueError(f'{field}: 모델·증명 검사에만 비어 있지 않은 명제 ID 목록을 지정하세요')
         if 'test_ids' in entry:
             if check not in checks['properties'] or not unique_ids(entry['test_ids'], f'{where}.test_ids'):
                 raise ValueError(f'{where}: 구현 검사에만 비어 있지 않은 시험 ID 목록을 지정하세요')
     minimums = validate_minimums(data.get('minimums', {}))
     if unknown := minimums.keys() - policy.keys():
         raise ValueError(f'minimums: 규칙에 연결되지 않은 검사: {sorted(unknown)}')
-    return groups, checks
+
+    protection = data.get('protection', {'rules': [], 'scenarios': []})
+    fields(protection, {'rules', 'scenarios'}, {'mutations'}, 'protection')
+    protected = set(unique_ids(protection['rules'], 'protection.rules'))
+    if missing := protected - groups['properties']['rules'].keys():
+        raise ValueError(f'protection.rules: 현재 목록에 없는 보호 대상: {sorted(missing)}')
+    contracts = {check: {'policy': entry, 'minimums': minimums.get(check, {})}
+                 for check, entry in policy.items()}
+    # Protection follows a rule to every boundary and to checks shared with other rules.
+    if protected:
+        for rows in groups['properties'].values():
+            for key, row in rows.items():
+                if key.partition('/')[0] not in protected:
+                    continue
+                for check in row.get('checks', []):
+                    if policy[check]['kind'] == 'test':
+                        contracts[check]['protected'] = True
+    return groups, checks, contracts
 
 
-def pass_problem(item, workload, policy, minimums):
+def pass_problem(item, workload, contract):
+    policy = contract.get('policy', {})
     required = REQUIRED_STAT.get(policy.get('kind'))
     if required and required not in workload:
         return f'{required}: {policy["kind"]} 필수 통계 누락'
     for name in REQUIRED_STAT.values():
         if workload.get(name) == 0:
             return f'{name}: 실제 검사 0건'
+    if 'required_predicates' in policy:
+        missing = set(policy['required_predicates']).difference(workload.get('checked_predicates', []))
+        if missing:
+            return f'checked_predicates: 필수 명제 검사 근거 누락: {sorted(missing)}'
     if 'test_ids' in policy:
         actual = item.get('test_ids', [])
         if not actual:
@@ -198,8 +242,8 @@ def pass_problem(item, workload, policy, minimums):
         expected, found = set(policy['test_ids']), set(actual)
         if expected != found:
             return f'시험 ID 불일치: 누락 {sorted(expected - found)}, 미등록 {sorted(found - expected)}'
-    if policy.get('kind') == 'generated' and item['collected'] > 1 and not policy.get('test_ids'):
-        return '여러 생성 시험을 함께 실행하면 필수 test_ids를 등록해야 합니다'
+    elif item['collected'] > 1 and (policy.get('kind') == 'generated' or contract.get('protected')):
+        return '여러 생성 시험 또는 보호된 고정 시험을 함께 실행하면 전체 test_ids를 등록해야 합니다'
     counts = workload.get('test_cases')
     if policy.get('kind') == 'generated' and item['collected'] > 1 and not counts:
         return 'test_cases: 필수 생성 시험별 판정 건수 누락'
@@ -215,7 +259,7 @@ def pass_problem(item, workload, policy, minimums):
                 return f'{measured}.{key}: 필수 도달 건수 누락'
             if count < minimum:
                 return f'{measured}.{key}: 필수 도달 건수 미달 ({count} < {minimum})'
-    for name, minimum in minimums.items():
+    for name, minimum in contract.get('minimums', {}).items():
         if name not in workload:
             return f'{name}: 필수 통계 누락 (최소 {minimum})'
         if workload[name] < minimum:
@@ -225,7 +269,7 @@ def pass_problem(item, workload, policy, minimums):
 
 def validate_workload(data, key):
     fields(data, set(), MINIMUM_FIELDS | {'states', 'proofs', 'depth', 'bounds', 'class_hits', 'state_hits',
-                                          'rejected', 'max_sequence', 'test_cases'}, f'{key}.workload')
+                                          'rejected', 'max_sequence', 'test_cases', 'checked_predicates'}, f'{key}.workload')
     if not data:
         raise ValueError(f'{key}: 빈 탐색 통계입니다')
     for name, value in data.items():
@@ -238,6 +282,13 @@ def validate_workload(data, key):
             if type(total) is not int:
                 raise ValueError(f'{key}.{name}: 전체 사례 또는 상태 수가 필요합니다')
             hit_counts(value, f'{key}.{name}', minimum=0, total=total)
+        elif name == 'checked_predicates':
+            names = unique_ids(value, f'{key}.checked_predicates')
+            if 'proofs' in data:
+                if len(names) != data['proofs']:
+                    raise ValueError(f'{key}.checked_predicates: 증명 건수와 증명한 명제 수가 다릅니다')
+            elif 'states' not in data:
+                raise ValueError(f'{key}.checked_predicates: 상태 수 또는 증명 건수가 필요합니다')
         elif name == 'bounds':
             text(value, f'{key}.bounds')
         elif type(value) is not int or value < 0:
@@ -249,7 +300,7 @@ def validate_workload(data, key):
     return data
 
 
-def validate_evidence(result, key, revision, axis, policy, minimums):
+def validate_evidence(result, key, revision, axis, contract):
     fields(result, {'status', 'collected', 'executed', 'skipped', 'evidence', 'run'},
            {'reason', 'replay', 'test_ids'}, key)
     validate_counts(result, key)
@@ -268,7 +319,10 @@ def validate_evidence(result, key, revision, axis, policy, minimums):
     if 'workload' in run:
         validate_workload(run['workload'], key)
     if result['status'] == 'passed':
-        if problem := pass_problem(result, run.get('workload', {}), policy, minimums):
+        timeout = contract['policy'].get('timeout_seconds')
+        if timeout and ('duration_ms' not in run or run['duration_ms'] > timeout * 1000):
+            raise ValueError(f'{key}: 제한 시간 {timeout}초 이내의 실행 근거가 필요합니다')
+        if problem := pass_problem(result, run.get('workload', {}), contract):
             raise ValueError(f'{key}: {problem}인 결과는 통과가 아닙니다')
     if run['scope'] != ('formal' if axis == 'results' else 'properties'):
         raise ValueError(f'{key}: 설계·기본 구현 결과를 다른 실행 범위로 대체할 수 없습니다')

@@ -6,6 +6,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -16,6 +17,7 @@ if __name__ == '__main__':
     sys.dont_write_bytecode = True
 
 from formal_coverage import report
+from test_formal_workspace import ci_checkout
 
 
 SCRIPT = Path(__file__).with_name('formal_coverage.py').resolve()
@@ -231,6 +233,39 @@ class CoverageTest(unittest.TestCase):
             axis = output if scope == 'formal' else output['properties']
             self.assertEqual(axis['rules']['refund']['status'], 'failed')
 
+    def test_required_model_predicates_need_independent_execution_evidence(self):
+        data = inventory(dict(RULE, properties={'coverage': 'direct', 'checks': ['native']}))
+        policy = data['check_policy']
+        for kind, check, names in [('model', 'retry', []), ('model', 'retry', ['once', 'once']),
+                                   ('proof', 'retry', []), ('test', 'native', ['once'])]:
+            with self.subTest(kind=kind, names=names), self.assertRaisesRegex(ValueError, 'required_predicates'):
+                report(dict(data, check_policy={**policy, check: {'kind': kind, 'required_predicates': names}}),
+                       adopted=ADOPTED)
+        policy['retry']['required_predicates'] = ['once', 'refund']
+        item = evidence('passed')
+        run = results(retry=item, race=PASSED)
+        for names in (None, [], ['refund', 'other'], ['once', 'once', 'refund'], ['once', 'refund', '']):
+            item['run']['workload'] = {'states': 1000}
+            if names is not None:
+                item['run']['workload']['checked_predicates'] = names
+            with self.subTest(names=names), self.assertRaisesRegex(ValueError, 'checked_predicates'):
+                report(data, run, adopted=ADOPTED)
+        item['run']['workload']['checked_predicates'] = ['refund', 'other', 'once']
+        self.assertEqual(report(data, run, adopted=ADOPTED)['rules']['refund']['status'], 'passed')
+        self.assertEqual(report(data, results(retry=FAILED), adopted=ADOPTED)['rules']['refund']['status'], 'failed')
+
+    def test_proof_names_must_match_proof_count_and_cover_required_claims(self):
+        data = inventory(RULE)
+        data['check_policy']['retry'] = {'kind': 'proof', 'required_predicates': ['once']}
+        item = evidence('passed')
+        run = results(retry=item, race=PASSED)
+        for names in ([], ['other'], ['once', 'other']):
+            item['run']['workload'] = {'proofs': 1, 'checked_predicates': names}
+            with self.subTest(names=names), self.assertRaisesRegex(ValueError, 'checked_predicates'):
+                report(data, run, adopted=ADOPTED)
+        item['run']['workload']['proofs'] = 2
+        self.assertEqual(report(data, run, adopted=ADOPTED)['rules']['refund']['status'], 'passed')
+
     def test_hit_counts_cannot_invent_classes_or_hide_missed_states(self):
         data = inventory(dict(RULE, properties={'coverage': 'direct', 'checks': ['native']}))
         for check, kind, spec, hits, total in [('retry', 'model', 'required_states', 'state_hits', 'states'),
@@ -281,6 +316,49 @@ class CoverageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'source_revision'):
             sample(1, 1, source_revision='v1')
 
+    def test_generated_warning_compares_reached_lengths_and_each_bucket_not_case_or_limit_totals(self):
+        data = inventory(dict(RULE, properties={'coverage': 'direct', 'checks': ['native']}))
+        data['check_policy']['native'] = {'kind': 'generated'}
+
+        def sample(length, hits, previous=None, origin='executed'):
+            item = evidence('passed', 'properties')
+            item['run'].update(origin=origin, workload={'cases': 1000, 'sequence_limit': 20,
+                                                        'max_sequence': length, 'class_hits': hits})
+            return report(data, dict(results(), properties={'native': item}), adopted=ADOPTED,
+                          previous_report=previous)
+
+        before = sample(20, {'retry': 12, 'boundary': 1, 'steady': 10, 'lost': 4})
+        current = sample(2, {'retry': 6, 'boundary': 0, 'steady': 6, 'new': 2}, before)
+        self.assertEqual(current['exploration_warnings'], [
+            {'check': 'native', 'metric': 'max_sequence', 'before': 20, 'after': 2},
+            {'check': 'native', 'metric': 'class_hits.boundary', 'before': 1, 'after': 0},
+            {'check': 'native', 'metric': 'class_hits.retry', 'before': 12, 'after': 6}])
+        self.assertEqual(current['exploration_skipped'], [
+            {'check': 'native', 'metric': 'class_hits.lost', 'missing': 'current'},
+            {'check': 'native', 'metric': 'class_hits.new', 'missing': 'previous'}])
+        self.assertEqual(current['properties']['rules']['refund']['status'], 'passed')
+        self.assertEqual(sample(1, {'retry': 0}, before, 'previous')['exploration_warnings'], [])
+        del before['properties']['results']['native']['run']['workload']
+        self.assertEqual(sample(1, {}, before)['exploration_skipped'],
+                         [{'check': 'native', 'metric': 'max_sequence', 'missing': 'previous'}])
+
+    def test_timeout_limit_cannot_be_ignored_by_external_results(self):
+        data = inventory(RULE)
+        data['check_policy']['retry']['timeout_seconds'] = 1
+        item = evidence('passed')
+        with self.assertRaisesRegex(ValueError, '제한 시간'):
+            report(data, results(retry=item), adopted=ADOPTED)
+        item['run']['duration_ms'] = 1001
+        with self.assertRaisesRegex(ValueError, '제한 시간'):
+            report(data, results(retry=item), adopted=ADOPTED)
+        item['run']['duration_ms'] = 1000
+        status = report(data, results(retry=item, race=PASSED), adopted=ADOPTED)['rules']['refund']['status']
+        self.assertEqual(status, 'passed')
+        for seconds in (0, -1, True, 0.5, 86401):
+            data['check_policy']['retry']['timeout_seconds'] = seconds
+            with self.subTest(seconds=seconds), self.assertRaisesRegex(ValueError, 'timeout_seconds'):
+                report(data, adopted=ADOPTED)
+
     def test_only_missing_historical_measurements_are_skipped(self):
         previous = report(inventory(RULE), results(retry=evidence('passed'), race=evidence('passed')), adopted=ADOPTED)
         del previous['results']['retry']['run']['workload']
@@ -296,6 +374,31 @@ class CoverageTest(unittest.TestCase):
         del current['results']['retry']['run']['workload']
         with self.assertRaisesRegex(ValueError, 'states'):
             report(inventory(RULE), current, adopted=ADOPTED, previous_report=previous)
+
+    def test_protected_boundary_requires_declared_fixed_tests_even_for_shared_external_results(self):
+        link = {'coverage': 'direct', 'checks': ['native']}
+        data = inventory(dict(RULE, boundaries=[dict(EDGE, properties=link)]),
+                         dict(RULE, id='other', properties=link))
+        item = dict(evidence('passed', 'properties'), collected=2, executed=2, test_ids=['a', 'b'])
+        run = dict(results(), properties={'native': item})
+        data['protection'] = {'rules': [], 'scenarios': [ORDER]}
+
+        def status():
+            return report(data, run, adopted=ADOPTED)['properties']['boundaries']['refund/timeout']['status']
+
+        self.assertEqual(status(), 'passed')
+        data['protection']['rules'] = ['refund']
+        with self.assertRaisesRegex(ValueError, 'test_ids'):
+            status()
+        item.update(status='failed')
+        self.assertEqual(status(), 'failed')
+        item.update(status='passed', collected=1, executed=1, test_ids=['a'])
+        self.assertEqual(status(), 'passed')
+        data['check_policy']['native']['test_ids'] = ['a', 'b']
+        with self.assertRaisesRegex(ValueError, '누락.*b'):
+            status()
+        item.update(collected=2, executed=2, test_ids=['b', 'a'])
+        self.assertEqual(status(), 'passed')
 
     def test_declared_tests_need_the_complete_actual_list_not_only_totals(self):
         data = inventory(dict(RULE, properties={'coverage': 'direct', 'checks': ['native']}))
@@ -425,24 +528,32 @@ class CoverageTest(unittest.TestCase):
             output = root / '.work/reports/formal-coverage/summary.json'
             run = output.with_name('results.json')
 
+            env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+            ci = ci_checkout(root, env)
+
             def cli(expected, *args):
-                proc = subprocess.run([sys.executable, SCRIPT, *args], cwd=root, capture_output=True)
+                proc = subprocess.run([sys.executable, SCRIPT, *args], cwd=root, env=env, capture_output=True)
                 self.assertEqual(proc.returncode, expected, proc.stderr)
+
+            def receipt(**checks):
+                return dict(results(**checks), ci=ci, inventory_hash=hashlib.sha256(source.read_bytes()).hexdigest())
 
             cli(2)
             source.write_text(json.dumps(inventory()), encoding='utf-8')
             run.parent.mkdir(parents=True)
-            run.write_text(json.dumps(results()), encoding='utf-8')
+            run.write_text(json.dumps(receipt()), encoding='utf-8')
             cli(1, '--strict', '--results', run)
             self.assertIsNone(json.loads(output.read_text(encoding='utf-8'))['summary']['rules']['direct_percent'])
             source.write_text(json.dumps(inventory(dict(RULE, scenarios=[], basis='contract'))), encoding='utf-8-sig')
+            cli(2, '--results', run)
+            run.write_text(json.dumps(receipt()), encoding='utf-8')
             cli(0)
             cli(2, '--strict')
             cli(1, '--strict', '--results', run)
             cli(2, '--results', 'missing.json')
             cli(2, '--output', source)
             legacy = {'status': 'passed', 'evidence': 'ci/old'}
-            run.write_text(json.dumps(results(retry=legacy, race=legacy)), encoding='utf-8')
+            run.write_text(json.dumps(receipt(retry=legacy, race=legacy)), encoding='utf-8')
             cli(2, '--strict', '--results', run)
             expected = output.with_name('expected.json')
             args = ('--results', run, '--expected-runs', expected)
@@ -452,29 +563,66 @@ class CoverageTest(unittest.TestCase):
                             log_hash=hashlib.sha256(log.read_bytes()).hexdigest())
             checks = {'retry': identity, 'race': identity}
             passed = dict(PASSED, evidence=log.relative_to(root).as_posix(), run=dict(PASSED['run'], **identity))
-            run.write_text(json.dumps(results(retry=passed, race=dict(passed, status='failed'))), encoding='utf-8')
+            run.write_text(json.dumps(receipt(retry=passed, race=dict(passed, status='failed'))), encoding='utf-8')
+
+            pin = hashlib.sha256(source.read_bytes()).hexdigest()
 
             def trust(*paths, records=checks):
                 hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in paths]
-                expected.write_text(json.dumps(dict(revision='v2', checks=records, result_hashes=hashes)), encoding='utf-8')
+                expected.write_text(json.dumps(dict(revision='v2', ci=ci, inventory_hash=pin, checks=records,
+                                                    result_hashes=hashes)), encoding='utf-8')
 
-            expected.write_text(json.dumps(dict(revision='v2', checks=checks)), encoding='utf-8')
+            expected.write_text(json.dumps(dict(revision='v2', ci=ci, inventory_hash=pin, checks=checks)), encoding='utf-8')
             cli(2, *args)
             trust(run)
             cli(0, *args)
             cli(1, '--strict', *args)
-            run.write_text(json.dumps(results(retry=passed, race=passed)), encoding='utf-8')
+            run.write_text(json.dumps(receipt(retry=passed, race=passed)), encoding='utf-8')
             cli(2, '--strict', *args)
             trust(run)
             cli(0, '--strict', *args)
             original = run.read_bytes()
+            trusted = json.loads(expected.read_bytes())
+            self.assertEqual(json.loads(output.read_bytes())['ci'], ci)
+            del env['FORMAL_CI_JOB_ID']
+            cli(2, *args)
+            env['FORMAL_CI_JOB_ID'] = 'pipeline-42.attempt-3'
+            cli(2, *args)
+            env['FORMAL_CI_JOB_ID'] = ci['job_id']
+            for wrong in (dict(ci, commit='0' * 40), dict(ci, job_id='yesterday'), None):
+                with self.subTest(ci=wrong):
+                    run.write_text(json.dumps(dict(json.loads(original), ci=wrong)), encoding='utf-8')
+                    trust(run)
+                    cli(2, *args)
+                    # Even a matching pair of old artifacts cannot select its own target.
+                    expected.write_text(json.dumps(dict(json.loads(expected.read_bytes()), ci=wrong)), encoding='utf-8')
+                    cli(2, *args)
+            run.write_bytes(original)
+            trust(run)
+            for target, content in ((expected, trusted), (run, json.loads(original))):
+                for mismatch in (None, '0' * 64):
+                    altered = content.copy()
+                    if mismatch is None:
+                        del altered['inventory_hash']
+                    else:
+                        altered['inventory_hash'] = mismatch
+                    target.write_text(json.dumps(altered), encoding='utf-8')
+                    if target == run:
+                        trust(run)
+                    cli(2, '--strict', *args)
+            run.write_bytes(original)
+            trust(run)
+            saved = source.read_bytes()
+            source.write_bytes(saved + b' ')
+            cli(2, '--strict', *args)
+            source.write_bytes(saved)
             for changed in (dict(passed, executed=2, collected=2),
                             dict(passed, run=dict(passed['run'], workload={'states': 30}))):
-                run.write_text(json.dumps(results(retry=passed, race=changed)), encoding='utf-8')
+                run.write_text(json.dumps(receipt(retry=passed, race=changed)), encoding='utf-8')
                 cli(2, *args)
             second = output.with_name('race.json')
-            run.write_text(json.dumps(results(retry=passed)), encoding='utf-8')
-            second.write_text(json.dumps(results(race=passed)), encoding='utf-8')
+            run.write_text(json.dumps(receipt(retry=passed)), encoding='utf-8')
+            second.write_text(json.dumps(receipt(race=passed)), encoding='utf-8')
             cli(2, *args, '--results', second)
             trust(run, second)
             cli(0, '--strict', *args, '--results', second)
@@ -500,10 +648,14 @@ class CoverageTest(unittest.TestCase):
     def test_remote_scenario_results_need_the_recorded_original_and_run(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / 'formal-coverage.json').write_text(json.dumps(inventory()), encoding='utf-8')
+            source = root / 'formal-coverage.json'
+            source.write_text(json.dumps(inventory()), encoding='utf-8')
+            pin = hashlib.sha256(source.read_bytes()).hexdigest()
             run, tests, expected = root / 'results.json', root / 'tests.json', root / 'expected.json'
-            run.write_text(json.dumps(results()), encoding='utf-8')
-            suite = {'revision': 'v2', 'run_id': 'suite-1', 'tests': {}}
+            env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+            ci = ci_checkout(root, env)
+            run.write_text(json.dumps(dict(results(), ci=ci, inventory_hash=pin)), encoding='utf-8')
+            suite = {'ci': ci, 'revision': 'v2', 'run_id': 'suite-1', 'tests': {}}
             remote = ('--results', run, '--expected-runs', expected)
             with_tests = (*remote, '--scenario-results', tests)
 
@@ -511,11 +663,11 @@ class CoverageTest(unittest.TestCase):
                 return hashlib.sha256(path.read_bytes()).hexdigest()
 
             def trust(**pins):
-                record = dict(revision='v2', checks={}, result_hashes=[digest(run)], **pins)
+                record = dict(revision='v2', ci=ci, inventory_hash=pin, checks={}, result_hashes=[digest(run)], **pins)
                 expected.write_text(json.dumps(record), encoding='utf-8')
 
             def cli(code, *args):
-                proc = subprocess.run([sys.executable, SCRIPT, *args], cwd=root, capture_output=True)
+                proc = subprocess.run([sys.executable, SCRIPT, *args], cwd=root, env=env, capture_output=True)
                 self.assertEqual(proc.returncode, code, proc.stderr)
 
             tests.write_text(json.dumps(suite), encoding='utf-8')
@@ -531,6 +683,9 @@ class CoverageTest(unittest.TestCase):
             trust()
             cli(0, *remote)
 
+            tests.write_text(json.dumps(dict(suite, ci=dict(ci, job_id='earlier-job'))), encoding='utf-8')
+            trust(scenario_hash=digest(tests), scenario_run='suite-1')
+            cli(2, *with_tests)
             tests.write_text(json.dumps({'revision': 'v2', 'tests': {}}), encoding='utf-8')
             cli(0, '--scenario-results', tests)
             trust(scenario_hash=digest(tests), scenario_run='suite-1')

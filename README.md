@@ -39,9 +39,11 @@
 | `.gitignore`의 `/.work/` 항목 | [부수 파일 위치](AGENTS.md#부수-파일-위치)의 `.work/`가 Git에서 제외되도록 병합한다. |
 | 문서 검사(선택) | `scripts/docs_check.py`를 복사하고 루트 `justfile`의 `docs-check` 레시피를 병합한다. 기존 레시피와 셸 설정은 보존한다. |
 | [형식 검증 선택 실행](#변경된-스킬만-실행하기) | [공통 스키마](docs/templates/formal-manifest.v1.schema.json)와 [명세 양식](docs/templates/formal-manifest.template.json)을 쓴다. 기본 실행기는 `scripts/formal.py`, `scripts/formal_workspace.py`, `scripts/formal_contract.py`와 `justfile`의 `formal_python`·`formal_inventory` 변수다. 설계 검증에는 `formal` 레시피를, 단일 프로세스 Python 검사에는 `scripts/formal_python.py`를 추가한다. |
-| [구현 속성 테스트](#구현-속성-테스트) | 위 기본 실행기와 `properties`, 필요 시 `properties-extended` 레시피, [사용할 어댑터](#언어별-검사-결과-수집)(`scripts/formal_python.py` 또는 `scripts/formal_native.py`)를 옮긴다. [구현 명세 양식](docs/templates/properties-manifest.template.json)에 기존 시험을 연결한다. 템플릿의 `tests/`, `verify`, `verify-tools`는 복사하지 않는다. |
+| [구현 속성 테스트](#구현-속성-테스트) | 위 기본 실행기와 `properties`, 필요 시 `properties-extended` 레시피, [사용할 어댑터](#언어별-검사-결과-수집)(`scripts/formal_python.py` 또는 `scripts/formal_native.py`)를 옮긴다. [구현 명세 양식](docs/templates/properties-manifest.template.json)에 기존 시험을 연결한다. 템플릿의 `tests/`와 자체 검사용 `verify`, `verify-tools`, `verify-languages`, `verify-release`, `_verify-native`는 복사하지 않는다. |
 | [실행 명세 자동 생성](#실행-명세-자동-생성)(선택) | 위 기본 실행기와 함께 `scripts/formal_manifest.py`와 `formal-manifest` 레시피를 옮긴다. 기존 빌드 도구에서 검사 명령을 내보내거나 명령을 직접 지정한다. |
+| [코드 대조 후보 조회](docs/how-to/AGENTS.md#형식-검증-선택-실행)(선택) | `scripts/formal_sync.py`와 `formal-sync` 레시피를 옮긴다. Git과 Python 표준 라이브러리만 사용한다. |
 | [형식 검증 커버리지 집계](#형식-검증-커버리지-집계)(선택) | 기존 집계기를 연결하거나 `scripts/docs_check.py`, `scripts/formal_contract.py`, `scripts/formal_coverage.py`, `scripts/formal_guard.py`, `scripts/formal_mutations.py`, `formal_python` 변수와 `formal-coverage` 레시피를 옮긴다. `--current`와 로컬 `--results`에는 기본 실행기, 외부 CI의 `--expected-runs`에는 `scripts/formal_workspace.py`가 필요하다. 실행 방법은 프로젝트 검증 how-to에 남긴다. |
+| [규칙 목록 채택 후 완료 검사](#규칙-목록-채택-후-완료-검사) | 기본 실행기와 집계기를 함께 쓰면 `scripts/formal_verify.py`, `formal_evidence` 변수와 `formal-verify` 레시피를 옮겨 제품의 기존 `verify`에 연결한다. 외부 실행기는 같은 검사 결과를 `formal-coverage --complete`로 판정한다. |
 | 디자인 검사·카탈로그용 기본 도구(선택) | 기존 도구가 있으면 [같은 범위를 검사](docs/design/AGENTS.md#시각-카탈로그)하도록 재사용한다. 기본 도구를 쓰면 문서 검사와 함께 `scripts/`의 `design_check.py`, `design_catalog.py`, `design_sources.py`, `design_compare.py`, `catalog.css`, `catalog.html`, `catalog_compare.html`을 같은 버전으로 복사한다. `justfile`의 `design-compare`, `design-catalog`, `design-mockups`, `design-check`, `_design-docs`, `_design-catalog`를 병합한다. |
 | [제품 구현 검사](#제품-구현-검사) 기본 도구(선택) | [적용 판단과 구성](#화면-검사-자동-구성)은 필수다. 기본 도구를 쓸 때만 `scripts/`의 `docs_check.py`, `design_check.py`, `design_compare.py`, `design_implementation.py`, `design_adopted.py`, `design_report.html`, `catalog.css`와 `design-implementation` 레시피를 같은 버전으로 옮긴다. |
 
@@ -152,6 +154,24 @@ $formal-verification $property-testing 환불 처리의 잠금 범위가 바뀌�
 
 [커버리지](docs/AGENTS.md#형식-검증-커버리지)를 요청할 때는 대상 기능과 비교할 기준 버전을 지정할 수 있다. `just docs-check`는 문서 연결을 검사할 뿐, 제품의 형식 검증이나 규칙 대응률을 계산하지 않는다.
 
+### 규칙 목록 채택 후 완료 검사
+
+루트 `formal-coverage.json`에 필수 검사를 연결한 프로젝트는 `just verify` 한 번으로 정상 검사부터 [보호 범위 대조](docs/how-to/AGENTS.md#검증-범위-축소-검사)까지 마치도록 구성한다. **제품의 기존 `verify`를 유지**하고, 기본 실행기를 쓰면 의존 대상에 `formal-verify`를 추가한다. 예: `verify: docs-check formal-verify`. 템플릿 자체의 `verify`는 복사하지 않는다.
+
+1. `formal_inventory := '--require-inventory'`로 고정한다. `just formal-verify`는 목록에 연결한 방식만 실행한다. 설계는 유효한 통과만 재사용하고 구현은 기본 묶음 전체를 새로 실행한다. 목록 누락이나 필수 검사 0건은 오류다.
+2. 보호 기준과 추가 시험이 없으면 `formal_evidence := ''`로 시작한다. 보호 대상이 있으면 **이전 채택본의 기준 보고서 경로를 고정**한다. 일반 시험과 결함 주입은 결과를 생성하는 프로젝트의 `just` 타깃 이름으로 지정한다. 아래 예에서 필요한 옵션만 남긴다.
+
+   ```just
+   formal_evidence := '--guard .work/reports/before.json --scenario-target report-scenarios --mutation-target report-mutations'
+   ```
+
+   `formal-verify`는 정상 검사 후 `just report-scenarios <출력 경로>`, `just report-mutations <출력 경로>`를 순서대로 실행한다. 두 타깃은 각각 [일반 시험 결과](docs/how-to/AGENTS.md#시나리오별-검증-대조)와 [결함 주입 결과](docs/how-to/AGENTS.md#결함-주입-결과-집계)를 인수로 받은 새 경로에 쓴다. 생성기가 실패하거나 이번 파일을 쓰지 않으면 집계하지 않는다. [복사 회귀 시험](scripts/test_formal_copy.py)의 `test_product_verify_requires_fresh_scenarios_and_detected_mutations`에서 제품 구성 예시를 볼 수 있다.
+
+3. `just verify`로 확인한다. 이번 실행의 원본을 `--complete`로 집계하므로 입력 관찰이 불완전한 TLC·네이티브 검사도 직접 실행한 근거로 판정한다. 미검토 시나리오, 필수 검사 실패·누락, 보호 범위 축소, 필수 결함 미검출은 완료를 막는다. 현재 목록에서 보호 대상을 모두 지워도 고정한 `--guard`를 빼지 않는다. `properties-extended`는 기본 검사에 포함되지 않으며 별도로 채택한 경우에만 추가 실행한다.
+4. 기존 시험이나 CI가 이미 정상 검사를 실행하면 중복 호출하지 않는다. 같은 완료 명령에서 [이번 원본과 기대 정보](#형식-검증-커버리지-집계)를 `just formal-coverage --complete --results .work/reports/results.json --expected-runs .work/reports/expected.json`에 전달한다. 보호 기준·일반 시험·변형 옵션도 함께 고정한다. 이 명령은 검사 자체를 실행하지 않는다.
+
+규칙 목록을 채택하지 않은 프로젝트는 기존 명령을 그대로 쓴다. 도입 시 [필수 검사와 누락 전파](docs/how-to/AGENTS.md#규칙-목록을-채택한-프로젝트의-완료-검사)를 확인한다.
+
 ### 구현 속성 테스트
 
 기존 `cargo test`, `unittest`, `pytest` 등으로 실제 함수를 호출한다. `just properties`는 기본 사례를 매번 실행한다. `just properties-extended`는 더 긴 시퀀스나 많은 사례를 지정한 별도 실행이다. 모델 검증기는 호출하지 않는다. 이미 전체 시험에 포함된다면 프로젝트 `just verify`에서 다시 호출하지 말고 그 시험의 결과를 사용한다.
@@ -163,7 +183,7 @@ $formal-verification $property-testing 환불 처리의 잠금 범위가 바뀌�
 3. `just properties --changed --plan`으로 선정 이유만 확인한다. `just properties --changed`는 영향받은 묶음을, `just properties --subsystem orders`는 주문 묶음을 강제로 실행한다. 선택하지 않은 시험은 이번 결과에 포함하지 않는다. `just properties-extended`에도 같은 옵션을 쓸 수 있다. [완료 시 필요한 범위](docs/how-to/AGENTS.md#설계-검증과-구현-속성-테스트)는 개발 중 선택과 구분한다.
 4. `.work/reports/formal/properties/`와 `properties-extended/` 아래에서 묶음별 로그를 확인한다. `--current`에는 입력을 관찰한 기본 검사만 연결한다. 관찰이 불완전하면 `--changed`에서도 다시 실행한다. 이번 결과는 [실행 기록으로 직접 집계](#형식-검증-커버리지-집계)할 수 있다.
 
-확장 실행에는 기본 명세와 확장 명세가 모두 필요하다. `extended.json`은 기본 `inputs`·`tools`·`env`에 필요한 항목을 추가하고, `commands`는 확장 명세의 명령만 실행한다. 확장 명세가 없으면 기본 검사로 대신하지 않고 실패한다.
+확장 실행에는 기본 명세와 확장 명세가 모두 필요하다. `extended.json`은 기본 `inputs`·`tools`·`env`에 필요한 항목을 추가하고, `commands`는 확장 명세의 명령만 실행한다. 규칙 목록이 있으면 **같은 폴더의 기본 검사 ID** 중 확장할 것만 골라 그대로 쓴다. 예를 들어 `orders/refund-once`의 생성량을 늘릴 때는 `-long`을 붙인 새 ID가 아니라 명령 인수를 바꾼다. 기본 정책과 하한은 확장에도 적용한다.
 
 `tests/properties/`에서는 명세만 자동으로 포함한다. 나머지 파일은 기본 또는 확장 명세의 `inputs`에 등록한다. 미등록 파일이 있으면 `--changed --plan`도 경로를 표시하고 오류로 끝난다. 확장 전용 파일은 `extended.json`에만 등록한다. 기본 입력으로 폴더 전체를 등록하지 않으면 확장 전용 파일을 바꿔도 기본 결과를 유지할 수 있다. 입력 등록은 시험 수집과 다르므로 실제 실행 목록도 대조한다.
 
@@ -171,7 +191,12 @@ $formal-verification $property-testing 환불 처리의 잠금 범위가 바뀌�
 
 복사 범위만 확인하려면 템플릿에서 `uv run --script scripts/test_formal_copy.py -v`를 실행한다. 임시 저장소에 필요한 파일과 `just` 레시피만 옮겨 모델·명세 생성, 구현 시험·로컬 집계, 보고서 단독 생성·외부 CI 집계를 확인한다. 이 회귀 시험은 제품에 복사하지 않는다.
 
-**템플릿 배포 전에는 `just verify-tools`도 실행한다.** [도구별 통합 시험](scripts/test_formal_tools.py)은 격리한 저장소에 예제를 배치하고 정상 통과·의도한 결함 검출·필수 근거 누락을 구분한다. 도구 누락은 건너뛰지 않고 실패한다. Git·uv·Cargo와 링커·Node.js 22.12 이상과 npm·Java 11 이상이 필요하다. 첫 실행에는 패키지 다운로드가 필요할 수 있다. [TLC 1.7.4 JAR](https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar)은 `TLA2TOOLS`에 경로를 지정하거나 `~/.cache/tlaplus/v1.7.4/tla2tools.jar`에 둔다. [어댑터](tests/native/tlc_check.py)가 고정한 SHA-256과 대조한다.
+**템플릿 배포 전에는 `just verify-release` 한 번으로 검사한다.** `verify`, `verify-tools`, `verify-languages`를 묶고 공통 어댑터 시험을 한 번만 실행한다. 제품에는 실제 쓰는 도구만 도입한다. 아래 시험은 Git·uv가 필요하며 첫 실행에는 의존성을 내려받는다. 명시한 도구가 없으면 실패한다.
+
+[템플릿 검증 CI](.github/workflows/verification.yml)는 PR 또는 수동 실행에서 새 Windows 작업 환경에 도구를 준비하고 `just verify-release`, `just properties-extended`를 실행한다. 이전 실행의 캐시·검증 기록을 복원하지 않는다. 첫 설치와 검사 실패를 구분할 수 있도록 도구 버전과 대상 커밋을 로그에 남긴다. Actions에서 **Template verification → Run workflow**로 다시 확인한다. 제품에는 이 작업을 복사하지 않고 [제품의 완료 경로](docs/how-to/AGENTS.md#규칙-목록을-채택한-프로젝트의-완료-검사)를 연결한다.
+
+- `just verify-tools`: [Python·Rust·Node.js·TLC](scripts/test_formal_tools.py), [Z3 증명](scripts/test_formal_proof.py), [복구 모델 결함 검출](scripts/test_formal_recovery.py). Cargo와 링커·Node.js 22.12 이상과 npm·Java 11 이상이 필요하다. [TLC 1.7.4 JAR](https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar)은 `TLA2TOOLS`에 경로를 지정하거나 `~/.cache/tlaplus/v1.7.4/tla2tools.jar`에 둔다. [어댑터](tests/native/tlc_check.py)가 고정한 SHA-256과 대조한다.
+- `just verify-languages`: [TypeScript](scripts/test_formal_typescript.py), [Go](scripts/test_formal_go.py), [Java·Kotlin](scripts/test_formal_jvm.py). Node.js 22.18 이상과 npm, Go 1.25 이상, JDK 17 이상(`JAVA_HOME`), Maven 3.9(`MAVEN_HOME`)을 준비한다. 하나만 확인하려면 `uv run --script scripts/test_formal_go.py -v`처럼 해당 파일을 실행한다. Maven 의존성은 `MAVEN_REPO` 또는 `.work/downloads/verification-p3/repository/`에 저장한다.
 
 ### 언어별 검사 결과 수집
 
@@ -182,21 +207,40 @@ $formal-verification $property-testing 환불 처리의 잠금 범위가 바뀌�
 | Python `unittest` | `["python","scripts/formal_python.py","tests/test_refund.py"]` | 모듈을 불러와 `TestCase`를 수집한다. `__main__`에서만 준비하는 설정은 시험 준비 함수로 옮긴다. 생성 입력 수가 아니라 테스트 메서드가 집계 단위다. |
 | Rust | `["python","scripts/formal_native.py","rust","--","cargo","test","--test","refund"]` | 표준 libtest 요약을 읽는다. `ignored`·`filtered out`은 건너뛰기다. Windows에서 링커 탐색에 필요한 `ProgramData` 등은 `env`에 등록한다. |
 | Node.js | `["python","scripts/formal_native.py","node","--","node","--test","tests/refund.test.mjs"]` | `node:test` 이벤트에서 성공·실패·건너뛰기·불러오기 오류를 구분한다. 이름 필터와 분할 실행은 허용하지 않는다. TypeScript 로더가 필요하면 프로젝트 설정에 맞게 명령에 포함한다. |
+| Go | `["python","scripts/formal_native.py","go","--","go","test","./..."]` | 결과 캐시를 끄고 패키지와 시험 이름으로 이벤트를 대조한다. 실패한 시험에 `t.Attr("formal.violation", 최소입력)`이 있어야 반례다. |
 | JUnit XML 출력 도구 | `["python","scripts/formal_native.py","junit","--","python","-m","pytest","tests/test_refund.py","--junitxml={report}"]` | `{report}`를 이번 실행 전용 경로로 바꾼다. `failure`는 실패, `error`·누락·제외는 미실행이다. |
+
+[공통 실패 사례](scripts/test_formal_native.py)에서 시험 본문의 단언 위반과 준비·도구·실행 오류를 구분한다. **실패한 프로세스가 모두 반례는 아니다.** Python과 Node.js에서는 준비·정리 단계나 일반 예외를 `not_run`으로 처리한다. Rust에서는 표준 단언 출력을 남긴다. 임의 메시지만 있는 `panic!`이나 `assert!(조건, "메시지")`는 원인을 구별할 수 없어 `not_run`이다. JUnit은 생성 도구가 `<failure>`와 `<error>`를 구분하는지 확인한다.
 
 설계용 `formal_python.py`는 모델 명령 하나를 검사 하나로 다룬다. 명시적인 종료 코드 `1`은 반례로, 처리되지 않은 Python 예외는 실행 오류로 구분한다. 다른 모델 검증기는 자체 결과를 [검사별 실행 근거](docs/how-to/AGENTS.md#검사별-실행-근거)로 변환한다.
 
 `formal_native.py`는 [네이티브 계측](docs/how-to/AGENTS.md#네이티브-검사의-통계와-입력)으로 생성량·재현 정보와 관찰한 입력을 모은다. 시험 통과 수를 생성량으로 쓰지 않는다. 부분 관찰은 미등록 입력을 찾는 데만 쓰며 `--current`의 자동 연결이나 재사용을 허용하지 않는다. 이번 결과는 `just formal-coverage --results .work/reports/formal/properties.json`으로 지정한다.
 
-특정 시험이 필수라면 `check_policy`의 `test_ids`에 그 명령의 **전체 시험 ID**를 등록한다. 수집한 ID와 순서에 관계없이 일치해야 한다. `generated` 한 명령으로 여러 시험을 실행하면 `test_ids`와 [시험별 판정 건수](docs/how-to/AGENTS.md#검사별-실행-근거) `test_cases`가 필수다. 시험별로 셀 수 없으면 명령을 나눈다. 고정 시험과 생성 시험도 나눠 등록한다.
+`just properties --changed`에서 네이티브 검사를 제외하려면 프로젝트가 빌드·실행 입력을 모두 수집하는 검사에만 `check_policy`의 `native_inputs`를 지정한다. 언어별 도구가 확인한 경로와 이번 실행의 전체 관찰 기록을 대조한다. 입력 근거가 부족하면 변경이 없어도 다시 실행한다. 완료 시에는 기본 구현 검사를 모두 실행한다.
+
+특정 시험이 필수라면 `check_policy`의 `test_ids`에 그 명령의 **전체 시험 ID**를 등록한다. 수집한 ID와 순서에 관계없이 일치해야 한다. 한 명령으로 여러 시험을 실행할 때 `generated`는 `test_ids`와 [시험별 판정 건수](docs/how-to/AGENTS.md#검사별-실행-근거) `test_cases`가, `protection.rules`의 규칙·경계조건에 연결한 `test`는 `test_ids`가 필수다. 시험별로 구별할 수 없거나 고정 시험과 생성 시험이 섞였으면 명령을 나눈다.
 
 **기존 실행기 이전**: 실행 명세 v1을 바꾸지 않는다. 종료 코드만 반환하던 명령을 위 어댑터나 같은 결과 형식을 제공하는 실행기에 연결한다. 실행기와 집계기를 함께 갱신한다. `status`와 `evidence`만 있는 과거 결과에 임의로 건수를 붙이지 말고 새로 실행한다. 정상·위반·0건·건너뛰기·도구 오류가 구분되는지 확인한다.
 
 **Python·Node.js 생성 예시:** [Hypothesis](tests/native/hypothesis_sequence.py)와 [fast-check](tests/native/ledger.test.mjs)는 중복 요청 처리와 실제 판정량을 확인한다. 제품에서는 해당 라이브러리가 설치된 프로젝트 실행 파일과 잠금 파일을 등록한다. `python`은 `PATH`에서 찾은 실행 파일을 사용한다. 실행기용 환경과 제품 환경이 다르면 제품 가상환경의 실행 파일 경로를 명세에 지정한다.
 
-**TLA+ 예시:** [환불 모델](tests/native/Refund.tla)과 [설정](tests/native/Refund.cfg)은 응답 유실 뒤 재시도해도 중복 환불되지 않는지 확인한다. `tlc_check.py`에 모델·설정 경로를 전달하고 필요할 때만 `--reach 'reply-lost=reply = "lost"'`처럼 상태 덤프 한 줄과 대조할 값을 지정한다. JVM 입력 관찰은 불완전하므로 `--current`가 아니라 이번 `--results`로 집계한다.
+**TLA+ 예시:** [환불 모델](tests/native/Refund.tla)과 [설정](tests/native/Refund.cfg)은 응답 유실 뒤 재시도해도 중복 환불되지 않는지 확인한다. `tlc_check.py`에 모델·설정 경로를 전달한다. `--reach 'reply-lost=reply = "lost"'`는 해당 상태에 도달했는지, 검사 정책의 `"required_predicates":["AtMostOnce","DoneMeansRefunded"]`는 두 불변조건을 실제로 평가했는지 확인한다. 후자는 TLC의 계측 보고서를 사용하며 시간 속성까지 확인하지 않는다. JVM 입력 관찰은 불완전하므로 `--current`가 아니라 이번 `--results`로 집계한다.
 
 **Rust 예시:** [proptest 시퀀스 시험](tests/native/sequence.rs)은 중복 삽입을 입력의 앞부분과 대조한다. Rust 프로젝트의 `tests/sequence.rs`에 놓고 `proptest` 1.9.0(`std`), `serde_json` 1을 개발 의존성으로 쓴다. 어댑터 명령에서 `cargo test --test sequence`를 지정한다. `repeated_insert` 한 개와 시퀀스 판정 100건은 다른 수치다. 실패 시 축소 과정은 사례 수에서 빼고 시드와 최소 입력을 남긴다.
+
+**같은 요청 키를 두 번 받는 경우**를 세 환경에서 비교할 수 있다. 재현 가능한 작은 프로젝트이며 해당 언어의 모든 빌드 방식이나 실제 제품의 검증 범위를 대표하지 않는다.
+
+- [TypeScript](tests/native/typescript/ledger.test.ts)는 `tsc --noEmit`으로 타입을 검사한 뒤 `node` 모드로 `node --test ledger.test.ts`를 실행한다. 소스의 타입을 지우고 실행하는 것과 타입 검사를 구분한다.
+- [Java](tests/native/jvm/java/pom.xml)와 [Kotlin](tests/native/jvm/kotlin/pom.xml)은 같은 입력 순서를 길이 1~4까지 열거한다. `junit` 모드에서 [Maven 실행 예시](tests/native/jvm/maven_junit.py)에 해당 `pom.xml`과 `{report}`를 전달한다. 매번 새 빌드 디렉터리에서 생성한 보고서만 읽는다. 예제는 단일 모듈 전용이며 사용자 Maven 설정을 읽지 않는다.
+- [Go](tests/native/go/ledger_test.go)는 고정 시드로 요청을 생성하고 같은 위반이 남는 동안 입력을 하나씩 지운다. `go.mod`와 시험·제품 코드를 입력에 직접 등록한다. 일반 패닉·컴파일 오류·시험 누락은 반례로 세지 않는다.
+
+**직접 증명:** [Z3 예시](tests/native/idempotency_proof.py)는 키를 처음 처리할 때의 합계, 중복 처리, 다른 키를 처리한 뒤 기존 기록 보존을 각각 확인한다. `proof` 정책의 `required_predicates`와 실제로 증명한 이름을 대조한다. 반례는 구체적인 정수와 키 집합으로 재현하고, 판정 불가는 통과로 세지 않는다. Python에 `z3-solver==5.5.0.0`이 필요하다. 설치된 솔버 전체를 입력으로 관찰하지 못하므로 결과를 재사용하지 않는다.
+
+**복구·동시성·상태 보존:** [포인트 적립 모델](tests/native/PointCredit.tla)은 요청 둘과 장애 한 번까지 탐색한다. [변형 시험](scripts/test_formal_recovery.py)은 두 요청이 읽은 뒤의 덮어쓰기, 저장 후 응답 전 장애로 인한 중복 적립, 재시작 때 승인한 적립 기록의 유실을 하나씩 주입한다. 각각 의도한 불변조건을 깨고 반례에 해당 경로가 나타나야 검출이다. 제품 구현의 결함 검출률로 옮겨 적지 않는다.
+
+**진행 조건:** [별도 설정](tests/native/PointCreditProgress.cfg)에서 각 요청의 읽기·쓰기·응답 단계가 계속 가능하면 언젠가 실행된다고 가정한다(약한 공정성). `--temporal EveryRequestAcked`로 장애 후에도 두 요청 모두 결국 응답을 받는지 확인한다. 공정성을 없애거나 한 요청에만 적용하면 다른 요청이 영원히 대기할 수 있다. 복구가 같은 값을 계속 다시 읽는 변형은 불변조건을 지키지만 진행 조건을 위반한다. `uv run --script scripts/test_formal_recovery.py -v`로 각각의 반례를 확인한다.
+
+**모델의 경합을 구현에 재현하기:** 같은 시험은 TLC가 찾은 `NoLostUpdate` 반례의 실제 순서대로 [SQLite 적립 예제](tests/native/point_credit.py)의 두 연결에서 읽기와 쓰기를 실행한다. 둘 다 같은 잔액을 읽은 뒤 조건 없이 덮어쓰면 처리 키는 두 개인데 잔액은 1이다. 순차 실행으로는 이 결함을 찾지 못한다. 정상 구현은 두 번째 쓰기를 거부하고 다시 연결해 재시도하면 잔액이 2가 된다. 연결을 다시 연 시험은 실제 프로세스 장애 시험과 다르다.
 
 **Node.js 예시:** 한 작업자가 판정한 사례와 실제로 읽은 픽스처를 `FORMAL_PARTS`에 한 번만 쓴다. [병렬 처리 예시](scripts/test_formal_native.py)의 `test_worker_totals_count_only_judged_cases_and_observe_imports`와 [명세 생성부터 실행까지](scripts/test_formal_manifest.py)의 `test_native_observation_adds_inputs_but_never_enables_reuse`를 참고한다. 아래 명령은 어댑터와 시험을 이미 연결한 프로젝트에서 실행한다.
 
@@ -238,10 +282,13 @@ just formal-manifest tests/properties/manifest.json --check --observe --add cove
 
 **2. 실행 중 실제로 읽은 입력을 확인한다.** 각 명령은 [표준 결과와 종료 코드](docs/how-to/AGENTS.md#검사별-실행-근거)를 함께 반환한다. 출력은 `.work/reports/formal/<스킬>/`에 저장한다. 관련 결과와 근거를 지우면 다음에 다시 실행한다.
 
-- 단일 프로세스 Python 검사에는 예시처럼 `scripts/formal_python.py`를 쓴다. Python의 `open` 이벤트에서 저장소 안의 파일과 불러온 모듈을 수집한다. 자식 프로세스를 띄우면 불완전한 기록으로 본다. 디렉터리 열거, 파일 존재 여부, 네이티브 코드의 직접 접근까지 추적하지는 않는다. 해당 경로 전체를 입력으로 선언하거나 도구에 맞는 수집기를 쓴다.
+- 단일 프로세스 Python 검사에는 `scripts/formal_python.py`를 쓴다. 기본 실행기는 검사마다 빈 바이트코드 캐시 경로를 지정해 이전 `.pyc`가 소스와 크기·수정 시각이 같아도 가져오지 않는다. Python의 `open` 이벤트로 저장소 안의 파일과 불러온 모듈을 수집한다. 검사에서 디렉터리를 열거하거나 자식 프로세스를 띄우면 관찰이 불완전한 것으로 본다.
+- `Path.exists()` 같은 존재 여부 확인, 외부 패키지·네이티브 코드의 직접 접근은 자동으로 감지하지 못할 수 있다. 명령을 `["python","scripts/formal_python.py","--no-reuse","tests/check.py"]`처럼 지정해 재사용을 막는다. 입력은 직접 등록한다. 미등록 파일 읽기는 여전히 오류다. `--current` 대신 이번 실행 원본으로 [집계](#형식-검증-커버리지-집계)한다.
 - 다른 도구는 실행기가 환경 변수 `FORMAL_READS`로 전달한 파일에 실제 읽은 경로를 `{"files":["src/orders/cancel.py","config/refunds.json"],"complete":true}` 형식으로 쓴다. 검증기와 하위 프로세스의 입력을 확인한 경우에만 `true`로 표시한다. 명세를 그대로 복사하지 않는다. 미등록 경로가 있으면 실패한다. `.env`처럼 Git이 제외한 파일은 등록할 수 없으므로 [검사를 격리](docs/how-to/AGENTS.md#검사를-만들-때)한다. 기록이 없거나 불완전하면 실행은 가능하지만 결과를 재사용하거나 자동 집계하지 않는다.
 
 **3. 선정 이유와 결과를 확인한다.**
+
+모델과 제품 코드의 대응을 관리하면 `just formal-sync --skill verify-cancel`로 `coverage.json`의 `sync_commit` 이후 담당 파일·심볼과 그 밖의 변경을 확인한다. `just formal-sync --json`은 모든 스킬의 후보를 출력한다. 후보가 있으면 `1`, 기준 커밋이나 대응을 확인할 수 없으면 `2`다. 실행 대상 선정과 별개의 검토 도구이며 대조 기록을 갱신하지 않는다.
 
 | 명령 | 기대 결과 |
 | --- | --- |
@@ -265,6 +312,8 @@ just properties --changed --jobs 3 --serial orders/refund-once
 
 두 번째 예에서는 변경된 묶음의 독립 검사를 최대 3개씩 실행한다. `orders/refund-once`가 실행 대상이면 앞선 검사가 끝난 뒤 단독 실행하고, 완료 후 다음 검사를 시작한다. `--serial`은 여러 번 쓸 수 있다. [독립성 확인과 자원 격리](docs/how-to/AGENTS.md#독립-검사-병렬-실행)가 어렵다면 기본값을 유지한다.
 
+검사 하나의 실행 시간을 제한하려면 규칙 목록에서 해당 검사의 `check_policy`에 `"timeout_seconds":120`을 추가한다. 초과하면 그 검사와 자식 프로세스를 중단하고 `not_run`으로 기록한다. 중단 전 출력과 부분 통계는 검사 로그에서만 확인한다.
+
 ### 실행 비용 확인하기
 
 `just formal --plan`은 실제 검사 없이 입력 수집과 선정 시간을 표시한다. 실행 후에는 `.work/reports/formal/formal.json`의 `metrics`에서 실행·재대조 시간과 선택 범위의 재사용률을 본다. `reasons`와 `unclassified_changes`로 어떤 변경이 재실행을 유발했는지 확인한다. 원래 실행에 걸린 시간은 각 검사의 `run.duration_ms`에 남는다.
@@ -273,17 +322,38 @@ just properties --changed --jobs 3 --serial orders/refund-once
 
 작업 트리의 이름을 분류한 뒤 필요한 내용만 읽는다. 실행 전후에는 서로 다른 스냅샷을 사용한다. 스킬마다 반복되던 미분류 경로와 지문은 `.work/reports/formal/inputs/`에서 내용별로 공유한다. 실행기 교체 후에는 기존 결과를 다시 확인한다. 보존할 근거를 별도 저장한 뒤 이 디렉터리를 정리할 수 있다. 지문 파일을 지우면 해당 결과를 재사용할 수 없다.
 
-**다른 저장소의 입력 수집 비용만 측정하려면** 템플릿 루트에서 [측정 도구](scripts/formal_bench.py)에 신뢰하는 Git 작업 트리의 루트를 지정한다. 제품에 도구를 복사하거나 명세의 명령을 실행하지 않는다.
+`just formal-verify`에서는 설계 검사 직후와 구현 검사 시작 시점의 입력을 한 번만 수집한다. `metrics.shared_snapshot`이 `true`면 앞 단계에서 이미 읽은 파일은 `hashed_files`에 다시 세지 않는다. 구현 검사 뒤와 최종 집계에서는 입력을 다시 읽는다.
+
+**입력 비용과 변경 영향을 분석하려면** 템플릿 루트에서 [측정 도구](scripts/formal_bench.py)에 신뢰하는 Git 작업 트리의 루트를 지정한다. 제품에 도구를 복사하거나 명세의 명령을 실행하지 않는다.
 
 ```sh
 uv run --script scripts/formal_bench.py ../product
 uv run --script scripts/formal_bench.py ../product --sample 1024
 uv run --script scripts/formal_bench.py ../product --change src/orders/refund.rs --change config/refunds.json
+uv run --script scripts/formal_bench.py ../product --top 10 --report ../product/.work/reports/formal/properties.json
 ```
 
 `initial`과 `repeat`는 같은 작업 트리의 경로 열거와 내용 지문 계산을 새로 한 두 번의 측정이다. OS 캐시를 비우지 않는다. 명세 없이도 측정할 수 있다. 큰 저장소에서는 `--sample`로 전체 경로를 열거하되 정렬한 경로에서 일정 간격으로 선택한 파일만 읽는다. 전체 `files`와 실제 측정한 `hashed_files`·`hashed_bytes`를 구분한다. 파일 목록과 선택한 내용이 두 측정에서 일치해야 한다.
 
-`--change`는 v1 기본 명세와 스키마가 있는 프로젝트에서 파일별로 직접 연결된 묶음·검사 수를 추가로 센다. 실제 파일을 바꾸지 않는다. 연결 0개가 재실행 0개라는 뜻은 아니다. 미분류 변경·증거 손상·도구 버전 등은 프로젝트의 `--plan`에서 확인한다. 이 측정은 `verify`에 포함하지 않는다.
+- `--change`는 지정한 파일, `--top N`은 연결한 검사가 많은 상위 N개 파일의 기본 명세 묶음·검사 수와 비율을 보여 준다. 미분류 입력은 연결 0개여도 바뀌면 재실행할 수 있다.
+- `--report`는 호출 위치 기준으로 `formal.json` 또는 `properties.json` 한 건을 읽는다. `base_inputs.cost`에서 실행 범위와 선택률·재사용률·경과 시간, 실제 실행·재사용·제외 건수를 확인한다. 각 파일의 `cost`에는 [해당 실행과 입력이 일치한 검사 수와 시간 합계](docs/how-to/AGENTS.md#검증-실행-비용)가 나온다. 한 검사가 여러 파일에 잡히므로 파일별 시간을 더하지 않는다. 입력 전체를 대조하므로 `--sample`과 함께 쓸 수 없다.
+
+### 실제 적용 비용과 스킬 선택 평가
+
+**재실행 비용.** 제품의 격리된 작업 트리에서 [네 가지 표본](docs/how-to/AGENTS.md#검증-실행-비용)을 순서대로 실행한다. 매번 `.work/reports/formal/formal.json` 또는 `properties.json`을 덮어쓰기 전에 복사한다. 아래는 `full.json`, `unchanged.json`, `private.json`, `shared.json`을 한 디렉터리에 모은 예다. 템플릿의 [측정 도구](scripts/formal_bench.py)는 복사한 원본만 읽으며 제품 명령은 실행하지 않는다.
+
+```sh
+uv run --script scripts/formal_bench.py --series .work/reports/cost/full.json .work/reports/cost/unchanged.json .work/reports/cost/private.json .work/reports/cost/shared.json
+```
+
+`runs`에서 단계별 실행·재사용·제외 건수, 변경 경로와 `flags`를 먼저 본다. 예를 들어 무변경인데 `unexpected_reselection`에 `입력 관찰 불완전`이 있으면 실제로는 재실행한 시간이다. 예상 밖의 재선택이나 네 표본 밖의 결과 재사용이 있으면 원래 소요 시간은 남기고 `vs_full`은 `null`로 표시한다. 이때 전체 실행 대비 비용을 비교하지 않는다. 이 비교는 완료 판정을 대신하지 않는다.
+
+**운영 사례.** [유지보수 비용](docs/how-to/AGENTS.md#검증-유지보수-비용)은 서로 다른 규칙의 변경과 작업자 기록을 함께 본다. [모델 대조·경합 재현·운영 결함 평가](docs/how-to/AGENTS.md#실제-변경과-운영-결함으로-검증하기)는 파일 변경 발견과 실제 위반 검출을 나눠 판단한다. 이력으로 재현한 결함을 주입한 변형과 합산하지 않는다.
+
+**스킬 선택.** [평가 입력](tests/verification_routes.json)의 `prompt`만 매번 독립된 세션에 전달한다. 같은 도구·모델·스킬 구성에서 각 요청을 `repetitions`회 반복한다. 단일·복합 요청과 둘 다 불필요한 요청 외에 보장 수준이 모호한 요청, 기존 프로젝트의 잠금·저장 변경, 실행 예산이 부족한 경우도 포함한다.
+
+- 실제로 읽은 두 검증 스킬의 집합을 `skills`와 비교한다. 읽기 기록이 없으면 선택 여부는 확인 불가다. 스킬 이름·기대값이나 참고 문서를 미리 알려 준 실행은 자동 선택에서 제외한다.
+- 선택이 맞아도 답변은 `criteria`별로 따로 채점한다. 실행별 응답·호출 기록과 판정 근거를 `.work/evals/`에 남긴다. 예산 제한에서는 하한을 지키면서도 서로 겹칠 수 있는 입력 분류를 별개의 사례 수로 더하지 않았는지 확인한다.
 
 ### 형식 검증 커버리지 집계
 
@@ -299,12 +369,17 @@ uv run --script scripts/formal_bench.py ../product --change src/orders/refund.rs
 - 규칙·경계조건에 연결한 검사 ID마다 최상위 `check_policy`에 `kind`를 지정한다. 설계 모델은 `model`, 구현 생성 시험은 `generated`, 고정 입력 시험은 `test`, 직접 증명은 `proof`다. 필수 검사는 명세에서 추정하지 않는다. 실행기는 해당 방식의 기본 명세 전체와 먼저 대조한 뒤 선택한 명령의 실제 수집 결과를 확인한다.
 - `minimums`가 없어도 `generated`는 `cases`, `model`은 `states`, `proof`는 `proofs`가 1 이상이어야 한다. 검증기가 `FORMAL_WORKLOAD`에 실제 측정값을 기록한다. 추가 하한은 `"minimums":{"orders/refund-once":{"cases":100}}`처럼 지정한다. [필수 통계와 시험 ID](docs/how-to/AGENTS.md#검사별-실행-근거)는 실행기와 집계기가 모두 확인한다.
 - 놓치면 안 되는 경로는 `check_policy`의 생성 검사에 `required_classes`, 모델에 `required_states`로 지정한다. 예시에서는 전체 생성 사례 100건 이상에 더해 중복 요청 10건 이상, 재시도 모델의 응답 유실 상태 1개 이상을 요구한다. [실제 도달 건수](docs/how-to/AGENTS.md#검사별-실행-근거)가 없으면 총량이 충분해도 통과하지 않는다.
+- 도구가 명제별 근거를 제공하는 모델·증명은 `required_predicates`에 빠지면 안 되는 이름을 적는다. `run.workload.checked_predicates`에 필수 이름이 하나라도 없으면 상태 수·도달량이나 증명 건수를 채워도 통과하지 않는다. 명제 자체가 바뀌었는지는 모델과 스펙을 따로 대조한다.
 - **규칙 목록 채택 시:** `justfile`에 `formal_inventory := '--require-inventory'`를 고정한다. 같은 옵션을 다른 직접 실행 경로에도 넣는다. 필수 목록을 복사하지 않았거나 삭제하면 정책 없이 검사를 계속하는 대신 종료 코드 `2`로 멈춘다. 목록을 쓰지 않는 프로젝트만 빈 값으로 둔다.
 - **기존 목록 전환:** 현재·비교용 규칙 목록에 `check_policy`를 채운다. 공통 판정 파일 `scripts/formal_contract.py`와 실행기·어댑터·집계기를 같은 버전으로 옮긴다. 검사 종류와 필수 시험 ID를 기존 시험에 대조하고 `just formal --plan`, `just properties --plan` 중 도입한 명령에서 누락·미등록 ID를 확인한다. 실행 명세 v1은 그대로 둔다. 종전 기록에 통계를 추정해 넣지 말고 새 근거를 수집한다.
 
 **2. 정상 검사 결과를 연결한다.** 기본 실행기를 쓰면 `just formal-coverage --current`로 현재 입력과 기록된 지문·로그를 대조해 검사 ID로 연결한다. 검증기를 실행하지 않는다. 현재 입력에 해당하는 반례는 실패이며, 입력 변경이나 근거 손상으로 연결할 수 없는 검사는 미실행이다. `just formal-coverage --current --check`는 같은 조건으로 만든 보고서가 이미 있는지 쓰기 없이 대조한다. 누락·불일치는 종료 코드 `1`이다.
 
-기본 실행기는 종류별 마지막 요청의 결과를 `.work/reports/formal/`의 `formal.json`(설계), `properties.json`(기본 구현), `properties-extended.json`(확장)에 기록한다. 규칙 목록이 없을 때의 `revision`은 `null`이므로 목록을 만든 뒤 다시 실행한다. `--plan`은 이 파일을 변경하지 않는다. `--current`에서는 `run.origin`으로 마지막 요청에서 실행·재사용한 검사와 이전 결과를 구분한다.
+기본 실행기는 종류별 마지막 요청의 결과를 `.work/reports/formal/`의 `formal.json`(설계), `properties.json`(기본 구현), `properties-extended.json`(확장)에 기록한다. 각 파일에 `revision`과 실행에 쓴 규칙 목록 원본의 SHA-256인 `inventory_hash`를 남긴다. 목록이 없으면 둘 다 `null`이다. `--plan`은 이 파일을 변경하지 않는다.
+
+`--current`는 버전이나 지문이 다른 묶음을 미실행으로 분류한다. `--results`는 지문이 없거나 다르면 집계를 거부한다. **규칙 목록을 바꿨거나 지문이 없는 종전 결과만 있으면 완료 명령을 다시 실행한다.** 설계 검사는 입력과 해당 규칙이 그대로면 기존 통과를 새 목록에 재사용할 수 있다. 기존 결과 파일에 새 지문을 붙여 쓰지 않는다.
+
+결과 수집 오류나 실행 중 입력 변경으로 묶음을 저장하지 못해도, 판정이 확인된 반례는 `.work/reports/formal/diagnostics/<실행 ID>/counterexamples.json`과 같은 디렉터리 아래의 로그에서 찾을 수 있다. 진단 기록은 집계·재사용 대상이 아니다. 원인을 고치고 다시 실행한다.
 
 구현 결과의 `selection.groups`는 실제로 실행한 묶음이다. `--changed`에 해당하는 변경이 없으면 종료 코드 `0`과 `selection.mode: no_changes`를 반환한다. 선택이 끝났다는 뜻이지 검사 통과가 아니다. `--current`에서 이번에 선택하지 않은 이전 통과는 근거만 남기고 `missing_results`와 `not_run`으로 집계한다. 따라서 `--strict`로 전체 완료를 확인하려면 필수 묶음 전체를 실행해야 한다.
 
@@ -316,14 +391,17 @@ just formal-coverage --results .work/reports/formal/formal.json --results .work/
 
 `--results`는 기본 실행기의 마지막 요청·검사별 원본·현재 입력·로그를 대조한다. 실행 때와 같은 환경에서 집계한다. 오래된 사본, 중복 검사 ID, 버전 불일치와 확장 결과의 기본 검사 대체는 오류다. 의도한 결함 변형은 포함하지 않는다.
 
-다른 실행기나 별도 CI에서 가져온 결과는 같은 `revision`과 `results`(설계), `properties`(기본 구현) 형식을 쓴다. `--expected-runs`에는 **신뢰하는 CI가 원본을 만들 때 따로 보관한** [기대 실행 정보](docs/how-to/AGENTS.md#검사별-실행-근거)를 지정한다. 기존 `checks`에 더해 최상위 `result_hashes`에 `--results` 순서대로 각 파일 전체의 SHA-256을 넣는다. 줄바꿈 변환이나 JSON 재저장도 원본을 바꾼다. 지문이 빠지거나 다르면 보고서 생성 전에 종료 코드 `2`로 중단한다.
+다른 실행기나 별도 CI의 정상 결과 파일마다 최상위 `revision`, `inventory_hash`, `results`(설계), 필요하면 `properties`(기본 구현)를 넣는다. `--expected-runs`에는 **신뢰하는 CI가 원본을 만들 때 따로 보관한** [기대 실행 정보](docs/how-to/AGENTS.md#검사별-실행-근거)를 지정한다. `checks`와 별개로 `inventory_hash`에 실행한 규칙 목록, `result_hashes`에 `--results` 순서대로 각 결과 파일 전체의 SHA-256을 기록한다. 줄바꿈 변환이나 JSON 재저장도 원본을 바꾼다. 지문이 빠지거나 다르면 보고서 생성 전에 종료 코드 `2`로 중단한다.
+
+`--expected-runs`를 쓸 때는 대상 커밋을 체크아웃하고 CI에서 이번 검증 시도에 고유한 `FORMAL_CI_JOB_ID`를 생성·집계 작업에 공통으로 전달한다. 기대 파일과 정상·일반 시험·결함 주입 결과의 최상위 `ci`에 전체 커밋 ID(`commit`)와 작업 ID(`job_id`)가 필요하다. 집계기는 Git `HEAD`와 환경 변수에 각각 대조한다. 이전 작업의 기대 파일과 결과를 함께 가져와도 통과하지 않는다. 로컬 실행에는 필요 없다.
 
 외부 CI의 일반 시험도 `--scenario-results`로 가져오면 기대 파일에 `scenario_run`과 `scenario_hash`를 함께 넣는다. [일반 시험 원본](docs/how-to/AGENTS.md#시나리오별-검증-대조)의 실행 ID와 파일 지문이다. 로컬 결과만 집계할 때는 필요 없다.
 
 **3. 결과를 읽는다.** 연결한 검사 중 하나라도 `failed`면 실패, 그 외에는 모두 `passed`여야 통과다. `not_run`은 `reason`에 미실행 사유를 쓴다. 결과를 지정하지 않거나 개별 결과가 빠지면 해당 검사는 미실행이며 빠진 ID를 `missing_results`에 표시한다. 연결이 없는 행은 `unmapped`, 분모가 0인 비율은 `null`이다.
 
 - [시나리오별 검증 대조](docs/how-to/AGENTS.md#시나리오별-검증-대조): `just formal-coverage --current --scenario-results .work/reports/tests.json`. `scenarios`에서 태그별 일반 테스트와 설계·구현 결과를 비교한다. `scenario_summary`는 전체 채택 시나리오를 기준으로 검토율을 보여 준다. `--require-reviewed`는 규칙 연결도 제외 사유도 없는 시나리오가 있으면 보고서를 만들고 `1`을 반환한다. 없는 시나리오나 미채택 행을 참조하면 입력 오류다.
-- 시나리오 변경 영향: 변경 전 `uv run --script scripts/formal_coverage.py --output .work/reports/before.json`, 변경 후 `just formal-coverage --scenario-baseline .work/reports/before.json`. ID가 같아도 수용 테스트 행의 조건이나 기대 결과가 달라지면 `scenario_changes`에 전후의 관련 규칙과 검사 ID가 나온다. 이전 보고서와 출력 경로는 다르게 지정한다.
+- 시나리오 변경 영향: `--guard`를 쓰면 보호 기준 보고서로 시나리오 변경도 비교한다. 별도 기준을 쓸 때만 `--scenario-baseline .work/reports/before.json`을 지정한다. ID가 같아도 수용 테스트 행의 조건이나 기대 결과가 달라지면 `scenario_changes`에 전후의 관련 규칙과 검사 ID가 나온다. 변경 자체를 보호 위반으로 보지 않는다. 이전 보고서와 출력 경로는 다르게 지정한다.
+- 탐색량 변화: 같은 기준으로 `exploration_warnings`에서 모델의 상태 수·깊이와 생성 검사의 실제 최대 길이·분류별 도달량이 절반 이하로 줄었는지 확인한다. 전체 사례 수와 설정 한도가 같아도 실제로 긴 입력이나 중복 요청이 줄 수 있다. 측정이 빠진 경우는 `exploration_skipped`에서 구분한다.
 - 이전 규칙 목록과 비교: `uv run --script scripts/formal_coverage.py --baseline previous.json`. `comparison`에서 규칙과 경계조건별 추가·삭제 ID, 공통 ID의 변경 전후 필드를 확인한다. 검사 범위가 줄었는지는 변경 내용과 실제 설정을 대조한다.
 - 외부 CI 결과 확인: `just formal-coverage --results .work/reports/results.json --expected-runs .work/reports/expected.json --strict`. 기본은 보고서 생성 성공 시 `0`이다. `--strict`는 연결된 설계·구현 검사가 합쳐서 0건이거나 실패·미실행이 있으면 보고서 생성 후 `1`을 반환한다. `--scenario-results`를 함께 지정하면 일반 테스트도 0건·실패·미실행이면 `1`이다. 미연결 규칙이나 낮은 대응률 자체는 실패 조건이 아니다.
 - 다른 목록은 위치 인수로, 다른 보고서 경로는 `--output`으로 지정한다. `--strict`에는 `--results` 또는 `--current` 중 하나가 필요하다. `--current`는 작업 트리의 기본 목록에만 쓴다. 지정한 입력 누락, 중복 ID, 알 수 없는 검사 결과, 버전 불일치, 입력 오류는 `2`다. 이때 이전 보고서를 이번 결과로 사용하지 않는다.

@@ -47,8 +47,8 @@ fn repeated_insert() {
         }
         if !valid {
             shrinking.set(true);
-            return Err(TestCaseError::fail("insertion disagrees with prefix"));
         }
+        proptest::prop_assert!(valid);
         Ok(())
     });
     if let Some(dir) = env::var_os("FORMAL_PARTS") {
@@ -69,5 +69,8 @@ fn repeated_insert() {
             return; // The adapter reports not_run, not a property violation.
         }
     }
-    outcome.unwrap();
+    if let Err(error) = outcome {
+        // Preserve proptest's distinction between a failed assertion and a generator panic.
+        panic!("{error}");
+    }
 }

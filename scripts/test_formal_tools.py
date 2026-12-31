@@ -48,7 +48,7 @@ def java():
     return tool('java')
 
 
-class Deployment(unittest.TestCase):
+class DeploymentCase(unittest.TestCase):
     """One product repository holding only the files that its language needs."""
 
     def setUp(self):
@@ -58,6 +58,7 @@ class Deployment(unittest.TestCase):
         self.root = self.temp / 'project'
         self.root.mkdir()
         self.env = dict(os.environ, PYTHONUTF8='1', PYTHONDONTWRITEBYTECODE='1')
+        self.env.pop('FORMAL_CI_JOB_ID', None)
         self.command([tool('git'), 'init', '-q'])
         for name in RUNNER:
             self.copy(SCRIPTS / f'{name}.py', f'scripts/{name}.py')
@@ -124,6 +125,8 @@ class Deployment(unittest.TestCase):
         self.assertGreater(workload['max_sequence'], 1)
         return workload
 
+
+class Deployment(DeploymentCase):
     def test_python_hypothesis(self):
         for name in ('ledger.py', 'hypothesis_sequence.py'):
             self.copy(NATIVE / name, f'tests/native/{name}')
@@ -235,12 +238,24 @@ serde_json = "={SERDE_JSON}"
             'formal', ['python', 'tests/native/tlc_check.py', 'tests/native/Refund.tla', 'tests/native/Refund.cfg',
                        '--reach', 'reply-lost=reply = "lost"'],
             ['tests/native/Refund.tla', 'tests/native/Refund.cfg', 'tests/native/tlc_check.py'],
-            {'kind': 'model', 'required_states': {'reply-lost': 1}}, env=['TLA2TOOLS', 'JAVA'], tools=['java'])
+            {'kind': 'model', 'required_states': {'reply-lost': 1},
+             'required_predicates': ['AtMostOnce', 'DoneMeansRefunded']}, env=['TLA2TOOLS', 'JAVA'], tools=['java'])
         item, _ = self.verify('passed')
         workload = item['run']['workload']
         # MaxSends = 3: the start, three states per attempt that ends in a lost reply, and one per delivery.
         self.assertEqual((workload['states'], workload['state_hits']), (13, {'reply-lost': 3}))
         self.assertIn('MaxSends = 3', workload['bounds'])
+        self.assertEqual(workload['checked_predicates'], ['AtMostOnce', 'DoneMeansRefunded'])
+
+        # Same graph and reach count, but a commented-out invariant is no longer checked.
+        undo = self.mutate('tests/native/Refund.cfg', 'AtMostOnce DoneMeansRefunded', r'DoneMeansRefunded \* AtMostOnce')
+        item, log = self.verify('not_run')
+        self.assertIn('No error has been found', log)
+        self.assertIn('AtMostOnce', item['reason'])
+        measured = item['run']['workload']
+        self.assertEqual((measured['states'], measured['state_hits']), (13, {'reply-lost': 3}))
+        self.assertEqual(measured['checked_predicates'], ['DoneMeansRefunded'])
+        undo()
 
         undo = self.mutate('tests/native/Refund.cfg', 'Dedupe = TRUE', 'Dedupe = FALSE')
         item, _ = self.verify('failed')

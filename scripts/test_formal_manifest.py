@@ -36,7 +36,7 @@ class GenerationTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.enterContext(chdir(tmp.name))
-        env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_') and k != 'FORMAL_CI_JOB_ID'}
         env.update(PYTHONUTF8='1', LIMIT='4')
         self.enterContext(patch.dict(os.environ, env, clear=True))
         subprocess.run(['git', 'init', '-q'], check=True)
@@ -110,6 +110,38 @@ class Cases(unittest.TestCase):
             self.assertEqual(receipt['properties']['order/limit']['status'], 'passed')
         self.generate(EXTRA, '--check', '--observe')
 
+    def test_extension_must_reuse_local_base_id_before_generation_or_observation(self):
+        self.generate(BASE, '--add', 'limit', sys.executable, PYTHON, ENTRY)
+        argv = (sys.executable, '-c', 'open("unexpected", "w").close()')
+        self.generate(EXTRA, '--add', 'long', *argv)
+        before = Path(EXTRA).read_bytes()
+        policy = {'limit': {'kind': 'generated'}}
+        rule = {'id': 'amount', 'description': 'amount', 'source': 'orders', 'scenarios': [], 'basis': 'contract',
+                'coverage': 'none', 'note': 'no model', 'properties': {'coverage': 'direct', 'checks': ['limit']}}
+        formal.INVENTORY.write_text(json.dumps({'revision': 'v1', 'check_policy': policy, 'rules': [rule]}))
+        for options in ([], ['--check'], ['--observe'], ['--observe-partial']):
+            with self.subTest(options=options):
+                self.assertIn('long', self.generate(EXTRA, *options, expected=2))
+                self.assertFalse(Path('unexpected').exists())
+                self.assertEqual(Path(EXTRA).read_bytes(), before)
+        Path(EXTRA).unlink()
+        Path('limit.py').write_text('import unittest\nfrom rule import limit\nclass Limit(unittest.TestCase):\n'
+                                    '    def test_limit(self): self.assertLessEqual(3, limit)\n')
+        self.assertIn('cases', self.generate(EXTRA, '--observe', '--add', 'limit', sys.executable, PYTHON,
+                                             'limit.py', expected=2))
+        self.assertFalse(Path(EXTRA).exists())
+
+    def test_no_reuse_keeps_entry_and_arguments_but_cannot_claim_complete_observation(self):
+        args = ('--add', 'limit', sys.executable, PYTHON, '--no-reuse')
+        self.generate(BASE, *args, expected=2)
+        self.generate(BASE, *args, 'missing.py', expected=2)
+        Path('model.py').write_text('import sys\nassert sys.argv[1:] == ["region"]\n')
+        self.generate(MODEL, *args, 'model.py', 'region')
+        self.assertIn('model.py', formal.read(Path(MODEL))['inputs'])
+        self.assertIn('입력 관찰 불완전', self.generate(MODEL, '--observe', expected=2))
+        self.invoke(formal.main)
+        self.assertIn('입력 관찰 불완전', self.invoke(formal.main, '--plan'))
+
     def test_import_does_not_silently_remove_existing_checks(self):
         self.generate(MODEL, '--input', 'order.txt', '--tool', 'python', '--env', 'LIMIT',
                       '--add', 'first', sys.executable, PYTHON, ENTRY)
@@ -133,9 +165,13 @@ class Cases(unittest.TestCase):
                       sys.executable, '-c', 'open("unexpected", "w").close()')
         Path('ignored.txt').write_text('not an input')
         measured = formal_bench.measure(Path.cwd(), ['rule.py', 'order.txt', ENTRY])
-        self.assertEqual(measured['base_inputs'], {'groups': 2, 'commands': 2, 'owners': {
-            'rule.py': {'groups': 2, 'commands': 2}, 'order.txt': {'groups': 1, 'commands': 1},
-            ENTRY: {'groups': 1, 'commands': 1}}})
+        base = measured['base_inputs']
+        shared = {'groups': 2, 'group_percent': 100.0, 'commands': 2, 'command_percent': 100.0}
+        private = {'groups': 1, 'group_percent': 50.0, 'commands': 1, 'command_percent': 50.0}
+        self.assertEqual((base['groups'], base['commands']), (2, 2))
+        self.assertEqual(base['owners'], {'rule.py': shared, 'order.txt': private, ENTRY: private})
+        top = formal_bench.measure(Path.cwd(), [], top=1)['base_inputs']['top']
+        self.assertEqual([(row['groups'], row['commands']) for row in top], [(2, 2)])
         self.assertFalse(Path('unexpected').exists())
         self.assertFalse(formal.OUTPUT.exists())
         self.assertEqual(measured['initial']['hashed_bytes'], measured['repeat']['hashed_bytes'])
@@ -150,18 +186,99 @@ class Cases(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'ignored.txt'):
             formal_bench.measure(Path.cwd(), ['ignored.txt'])
 
+    def test_benchmark_attributes_only_matching_measured_checks_from_one_report(self):
+        Path('tests').mkdir()
+        Path('refund.txt').write_text('1')
+        for name in ('order', 'refund'):
+            Path(f'tests/{name}.py').write_text(f'''import unittest
+from pathlib import Path
+from rule import limit
+class Cases(unittest.TestCase):
+    def test_amount(self):
+        self.assertLessEqual(int(Path("{name}.txt").read_text()), limit)
+''')
+        self.generate(MODEL, '--observe', '--add', 'design', sys.executable, PYTHON, ENTRY)
+        for name in ('order', 'refund'):
+            self.generate(f'tests/properties/{name}/manifest.json', '--observe',
+                          '--add', name, sys.executable, PYTHON, f'tests/{name}.py')
+        self.invoke(formal.main, '--scope', 'properties')
+        report = formal.OUTPUT / 'properties.json'
+        first = Path('.work/first.json')
+        first.write_bytes(report.read_bytes())
+        ms = {check: item['run']['duration_ms'] for check, item in formal.read(first)['properties'].items()}
+        written = {path: path.read_bytes() for path in Path('.work').rglob('*') if path.is_file()}
+
+        def analyze(source):
+            return formal_bench.measure(Path.cwd(), ['rule.py', 'order.txt', 'refund.txt'],
+                                        report=source)['base_inputs']
+
+        def cost(**counts):
+            return dict(dict(measured=0, ms=None, reused=0, unmatched=0, excluded=0, absent=0), **counts)
+
+        base = analyze(report)
+        total = round(ms['order'] + ms['refund'], 3)
+        self.assertEqual((base['cost']['measured_ms'], base['cost']['matched']), (total, {'checks': 2, 'ms': total}))
+        # The model also reads rule.py and order.txt, but an implementation batch never measured it.
+        self.assertEqual(base['owners']['rule.py']['cost'], cost(measured=2, ms=total, absent=1))
+        self.assertEqual(base['owners']['order.txt']['cost'], cost(measured=1, ms=ms['order'], absent=1))
+        self.assertEqual(base['owners']['refund.txt']['cost'], cost(measured=1, ms=ms['refund']))
+        self.assertEqual(written, {path: path.read_bytes() for path in Path('.work').rglob('*') if path.is_file()})
+
+        Path('refund.txt').write_text('2')
+        self.invoke(formal.main, '--scope', 'properties', '--changed')
+        base = analyze(report)
+        batch = base['cost']
+        self.assertEqual((batch['executed'], batch['reused'], batch['excluded']), (1, 0, 1))
+        self.assertEqual((batch['target'], batch['selection_percent'], batch['reuse_percent']), (None, 50, None))
+        self.assertEqual(batch['elapsed_ms'], formal.read(report)['metrics']['elapsed_ms'])
+        self.assertEqual(base['owners']['order.txt']['cost'], cost(excluded=1, absent=1))
+        self.assertEqual(base['owners']['rule.py']['cost']['measured'], 1)
+        # The older report still describes order, but refund has run again since.
+        base = analyze(first)
+        self.assertEqual(set(base['cost']['unmatched']), {'refund'})
+        self.assertEqual(base['cost']['matched'], {'checks': 1, 'ms': ms['order']})
+        self.assertEqual(base['owners']['refund.txt']['cost'], cost(unmatched=1))
+        Path('order.txt').write_text('2')
+        base = analyze(first)
+        self.assertEqual(set(base['cost']['unmatched']), {'order', 'refund'})
+        self.assertEqual((base['cost']['measured_ms'], base['cost']['matched']), (total, {'checks': 0, 'ms': None}))
+
+        self.invoke(formal.main)
+        self.invoke(formal.main)
+        base = analyze(formal.OUTPUT / 'formal.json')
+        self.assertEqual((base['cost']['reused'], base['cost']['measured_ms']), (1, None))
+        self.assertEqual((base['cost']['selection_percent'], base['cost']['reuse_percent']), (0, 100))
+        self.assertEqual(base['owners']['order.txt']['cost'], cost(reused=1, absent=1))
+
+        with self.assertRaisesRegex(ValueError, 'sample'):
+            formal_bench.measure(Path.cwd(), [], sample=1, report=first)
+        with self.assertRaisesRegex(ValueError, 'top'):
+            formal_bench.measure(Path.cwd(), [], top=0)
+        broken = formal.read(first)
+        for change in ({'metrics': dict(broken['metrics'], executed=1)}, {'results': broken['properties']},
+                       {'properties': {'order': {}}}):
+            with self.subTest(change=list(change)):
+                Path('.work/broken.json').write_text(json.dumps(dict(broken, **change)))
+                with self.assertRaises(ValueError):
+                    analyze('.work/broken.json')
+        del broken['metrics']
+        Path('.work/broken.json').write_text(json.dumps(broken))
+        with self.assertRaisesRegex(ValueError, 'metrics'):
+            analyze('.work/broken.json')
+
     def test_native_commands_preserve_arguments_and_infer_tools_without_execution(self):
         Path('tests').mkdir()
         Path('tests/order test.mjs').write_text('')
         commands = {'node': ['python', NATIVE, 'node', '--', 'node', '--test', 'tests/order test.mjs'],
                     'rust': ['python', NATIVE, 'rust', '--', 'cargo', 'test', '--test', 'orders'],
+                    'go': ['python', NATIVE, 'go', '--', 'go', 'test', './...'],
                     'xml': ['python', NATIVE, 'junit', '--', 'pytest', '--junitxml={report}']}
         Path('export.json').write_text(json.dumps(commands))
         args = (BASE, '--commands', 'export.json', '--input', 'tests')
         self.generate(*args)
         data = formal.read(Path(BASE))
         self.assertEqual(data['commands'], commands)
-        self.assertEqual(set(data['tools']), {'node', 'cargo', 'pytest'})
+        self.assertEqual(set(data['tools']), {'node', 'cargo', 'pytest', 'go'})
         self.assertEqual(set(data['inputs']), {'tests', NATIVE})
         self.generate(*args, '--check')
         self.assertFalse(Path('.work').exists())
@@ -201,8 +318,9 @@ test('amount', () => {
         run = formal.read(formal.OUTPUT / 'properties.json')['properties']['limit']['run']
         self.assertEqual(run['workload'], {'cases': 3, 'class_hits': {'zero': 1}})
         self.assertFalse(run['observed'])
-        self.assertEqual(formal.current_results('v1')['properties'], {})
-        self.assertEqual(formal.current_results('v1', explicit=True)['properties']['limit']['status'], 'passed')
+        identity = ('v1', formal.file_hash(formal.INVENTORY))
+        self.assertEqual(formal.current_results(*identity)['properties'], {})
+        self.assertEqual(formal.current_results(*identity, explicit=True)['properties']['limit']['status'], 'passed')
         Path('order.txt').write_text('2')
         self.assertIn('cases', self.invoke(formal.main, '--scope', 'properties', expected=2))
         self.generate(BASE, '--observe-partial', expected=2)
@@ -215,6 +333,62 @@ test('amount', () => {
         self.assertIn('미등록 입력', message)
         self.assertIn('테스트 1개 실패', message)
         self.assertFalse((formal.OUTPUT / 'properties.json').exists())
+        path, = (formal.OUTPUT / 'diagnostics').glob('*/counterexamples.json')
+        item = formal.read(path)['counterexamples']['limit']
+        self.assertEqual(item['status'], 'failed')
+        self.assertIn('node --test amount.mjs', item['replay'])
+        self.assertIn('ignored.txt', item['reason'])
+        self.assertEqual(formal.file_hash(Path(item['evidence'])), item['run']['log_hash'])
+
+    @unittest.skipUnless(shutil.which('node'), 'node 없음')
+    def test_changed_selection_needs_reviewed_native_mode_and_live_module_evidence(self):
+        shutil.rmtree(Path(ENTRY).parent)
+        Path('limit.mjs').write_text('export const limit = 4;')
+        Path('amount.test.mjs').write_text('''
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {writeFileSync} from 'node:fs';
+import {limit} from './limit.mjs';
+test('amount', () => {
+    writeFileSync(process.env.FORMAL_READS,
+                  JSON.stringify({files:['limit.mjs','amount.test.mjs'],complete:true}));
+    assert.ok(limit >= 3);
+});
+''')
+        rule = {'id': 'amount', 'description': 'amount', 'source': 'orders', 'scenarios': [], 'basis': 'contract',
+                'coverage': 'not_applicable', 'note': 'implementation', 'properties': {'coverage': 'direct', 'checks': ['limit']}}
+        policy = {'kind': 'test'}
+        catalog = {'revision': 'v1', 'rules': [rule], 'check_policy': {'limit': policy}}
+        formal.INVENTORY.write_text(json.dumps(catalog))
+        os.environ['FORMAL_NATIVE_INPUTS'] = 'node'
+        self.generate(BASE, '--env', 'FORMAL_NATIVE_INPUTS', '--input', 'limit.mjs',
+                      '--add', 'limit', sys.executable, NATIVE, 'node', '--', 'node', '--test', 'amount.test.mjs')
+        args = ('--scope', 'properties', '--changed')
+        self.invoke(formal.main, *args)
+        self.assertIn('입력 관찰 불완전', self.invoke(formal.main, *args, '--plan'))
+        policy['native_inputs'] = 'rust'
+        formal.INVENTORY.write_text(json.dumps(catalog))
+        self.assertIn('native_inputs', self.invoke(formal.main, *args, '--plan', expected=2))
+        policy['native_inputs'] = 'node'
+        formal.INVENTORY.write_text(json.dumps(catalog))
+        self.invoke(formal.main, *args)
+        self.assertIn('변경 없음', self.invoke(formal.main, *args))
+        self.invoke(formal.main, '--scope', 'required')
+        receipt = formal.read(formal.OUTPUT / 'properties.json')
+        self.assertEqual(receipt['properties']['limit']['run']['origin'], 'executed')
+        Path('limit.mjs').write_text('export const limit = 2;')
+        self.invoke(formal.main, *args, expected=1)
+        self.assertEqual(formal.read(formal.OUTPUT / 'properties.json')['properties']['limit']['status'], 'failed')
+
+    def test_observation_respects_the_timeout_without_publishing_a_manifest(self):
+        rule = {'id': 'amount', 'description': 'amount', 'source': 'orders', 'scenarios': [], 'basis': 'contract',
+                'coverage': 'direct', 'checks': ['limit']}
+        formal.INVENTORY.write_text(json.dumps({'revision': 'v1', 'rules': [rule],
+                                                'check_policy': {'limit': {'kind': 'model', 'timeout_seconds': 1}}}))
+        output = self.generate(MODEL, '--observe', '--add', 'limit', sys.executable, '-c',
+                               'import threading; threading.Event().wait(30)', expected=2)
+        self.assertIn('제한 시간', output)
+        self.assertFalse(Path(MODEL).exists())
 
     def test_invalid_inputs_and_ambiguous_checks_leave_no_manifest(self):
         self.generate(MODEL, '--add', 'limit', sys.executable, PYTHON, ENTRY)

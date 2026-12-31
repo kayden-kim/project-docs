@@ -12,6 +12,8 @@ import subprocess
 import tempfile
 import unittest
 
+from test_formal_workspace import ci_checkout
+
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ('formal', 'formal_workspace', 'formal_contract', 'formal_python')
@@ -23,7 +25,8 @@ class CopyTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_') and k != 'PYTHONPATH'}
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith('GIT_') and k not in ('PYTHONPATH', 'FORMAL_CI_JOB_ID')}
         self.env['PYTHONUTF8'] = '1'
         (self.root / 'scripts').mkdir()
         self.write('.gitignore', '/.work/\n')
@@ -46,7 +49,7 @@ class CopyTest(unittest.TestCase):
         # Import only the requested real recipes, not the template's verify or its other tools.
         blocks = (ROOT / 'justfile').read_text(encoding='utf-8').split('\n\n')
         selected = [block for block in blocks if any(line.startswith(('set windows-shell ', 'formal_python := '))
-                    or line.split(' ', 1)[0] in recipes for line in block.splitlines())]
+                    or line.split(' ', 1)[0].rstrip(':') in recipes for line in block.splitlines())]
         self.write('justfile', '\n\n'.join(selected) + '\n')
 
     def just(self, *args, expected=0):
@@ -94,15 +97,113 @@ class Amount(unittest.TestCase):
         receipt = '.work/reports/formal/properties.json'
         item = json.loads((self.root / receipt).read_bytes())['properties']['refund']
         self.assertEqual(item['test_ids'], ['Amount.test_refund'])
-        self.install(COVERAGE, 'properties', 'formal-coverage')
-        self.just('formal_inventory=--require-inventory', 'properties')
+        self.install((*COVERAGE, 'formal_verify'), 'properties', 'formal-coverage', 'formal-verify')
+        with (self.root / 'justfile').open('a', encoding='utf-8') as justfile:
+            justfile.write('\nverify: formal-verify\n')
+        self.just('formal_inventory=--require-inventory', 'verify')
+        passed = json.loads((self.root / '.work/reports/formal-coverage/summary.json').read_bytes())
+        self.assertEqual(passed['properties']['rules']['once']['status'], 'passed')
         self.just('formal-coverage', '--current', '--strict')
         self.just('formal-coverage', '--results', receipt, '--strict', '--check')
+        self.write('orders.py', 'def refund(balance, amount): return balance + (-amount)')
+        self.just('properties', '--changed')
+        self.assertIn('전체 기본 구현', self.just('formal-coverage', '--complete', expected=2))
         (self.root / 'formal-coverage.json').unlink()
         self.assertIn('formal-coverage.json', self.just('formal_inventory=--require-inventory', 'properties', expected=2))
         self.assertFalse((self.root / receipt).exists())
         self.assertIn('formal-coverage.json', self.just('properties', '--require-inventory', '--plan', expected=2))
         self.just('properties', '--plan')  # A project that never adopted the catalog still works.
+
+    def test_product_verify_requires_fresh_scenarios_and_detected_mutations(self):
+        self.install((*RUNNER, *COVERAGE, 'formal_verify'), 'formal-coverage', 'formal-verify')
+        justfile = self.root / 'justfile'
+        configured = justfile.read_text(encoding='utf-8').replace(
+            "formal_evidence := ''", "formal_evidence := '--guard .work/before.json "
+            "--scenario-target acceptance --mutation-target mutate'")
+        self.write('justfile', configured + '''
+verify: formal-verify
+
+acceptance output:
+    @{{formal_python}} -B evidence.py scenario {{output}}
+
+mutate output:
+    @{{formal_python}} -B evidence.py mutant {{output}}
+''')
+        self.write('docs/specs/orders.md', '''| 항목 | 값 |
+| --- | --- |
+| 상태 | Accepted |
+
+| 시나리오 ID | 요구사항 ID | 기대 결과 |
+| --- | --- | --- |
+| SCN-1 | FR-1 | 환불 후 잔액 |
+''')
+        self.write('orders.py', 'def refund(balance, amount): return balance - amount')
+        self.write('amount.py', '''import unittest
+from orders import refund
+class Amount(unittest.TestCase):
+    def test_balance(self):
+        self.assertEqual(refund(10, 3), 7, 'wrong-balance')
+if __name__ == '__main__':
+    unittest.main()
+''')
+        self.write('tests/properties/manifest.json', {
+            'schema_version': 1, 'inputs': ['scripts/formal_python.py', 'amount.py', 'orders.py'],
+            'commands': {'refund': ['python', 'scripts/formal_python.py', 'amount.py']}})
+        self.write('formal-coverage.json', {
+            'revision': 'r1', 'check_policy': {'refund': {'kind': 'test'}},
+            'rules': [{'id': 'balance', 'source': 'orders', 'description': 'refund',
+                       'scenarios': ['orders.md:SCN-1'], 'coverage': 'not_applicable', 'note': 'no model',
+                       'properties': {'coverage': 'direct', 'checks': ['refund']}}],
+            'protection': {'rules': ['balance'], 'scenarios': ['orders.md:SCN-1'], 'mutations': ['add']},
+            'mutations': {'add': {'target': 'balance', 'axis': 'properties', 'check': 'refund',
+                                  'description': 'add instead of subtract', 'expected': 'wrong-balance'}}})
+        self.write('evidence.py', '''import hashlib, json, shutil, subprocess, sys
+from pathlib import Path
+from orders import refund
+
+kind, output = sys.argv[1], Path(sys.argv[2])
+log = output.with_suffix('.log')
+normal = json.loads(Path('.work/reports/formal/properties.json').read_bytes())['properties']['refund']
+if kind == 'scenario':
+    if Path('.work/omit').exists():
+        sys.exit(0)
+    if Path('.work/error').exists():
+        sys.exit(3)
+    balance = refund(20, 5)
+    log.write_text(str(balance))
+    results = {'tests': {'balance': {'scenarios': ['orders.md:SCN-1'], 'evidence': str(log),
+                                      'status': 'passed' if balance == 15 else 'failed'}}}
+    if Path('.work/empty').exists():
+        results['tests'].clear()
+else:
+    folder = output.parent
+    shutil.copy('amount.py', folder)
+    (folder / 'orders.py').write_text(Path('orders.py').read_text().replace(' - ', ' + '))
+    run = subprocess.run([sys.executable, '-B', 'amount.py'], cwd=folder, capture_output=True)
+    log.write_bytes(run.stderr)
+    assert run.returncode == 1 and b'wrong-balance' in run.stderr
+    results = {'mutations': {'add': {'baseline_run': normal['run']['id'], 'status': 'failed',
+        'failure': 'wrong-balance', 'evidence': str(log), 'log_hash': hashlib.sha256(run.stderr).hexdigest()}}}
+output.write_text(json.dumps(dict(results, revision='r1')))
+''')
+        self.just('formal-coverage')
+        summary = self.root / '.work/reports/formal-coverage/summary.json'
+        summary.rename(self.root / '.work/before.json')
+        self.just('verify')
+        result = json.loads(summary.read_bytes())
+        self.assertEqual(result['scenarios']['orders.md:SCN-1']['test_status'], 'passed')
+        self.assertEqual(result['mutations']['items']['add']['verdict'], 'detected')
+        # Start from an accepted baseline that also requires the actual ordinary test.
+        self.write('.work/before.json', result)
+        omitted = self.write('.work/omit', '')
+        self.assertIn('이번 실행 결과 확인 불가', self.just('verify', expected=2))
+        omitted.unlink()
+        empty = self.write('.work/empty', '')
+        self.just('verify', expected=1)
+        self.assertIn('사라졌습니다: balance', ' '.join(json.loads(summary.read_bytes())['regressions']))
+        empty.unlink()
+        self.write('.work/error', '')
+        self.assertIn('acceptance 실패', self.just('verify', expected=3))
 
     def test_report_only_then_remote_receipts_without_local_runner(self):
         self.install(COVERAGE, 'formal-coverage')
@@ -127,14 +228,17 @@ class Amount(unittest.TestCase):
         self.assertEqual(json.loads(summary.read_bytes())['rules']['once']['status'], 'not_run')
         summary.rename(self.root / '.work/before.json')
         self.install(('formal_workspace',), 'formal-coverage')
+        ci = ci_checkout(self.root, self.env)
         log = self.write('.work/refund.log', 'RefundOnce: 2 states')
         identity = {'id': 'run1', 'input_hash': hashlib.sha256(b'orders').hexdigest(),
                     'log_hash': hashlib.sha256(log.read_bytes()).hexdigest()}
-        receipt = self.write('.work/run.json', {'revision': 'r1', 'results': {'refund': {
+        inventory = self.root / 'formal-coverage.json'
+        pin = hashlib.sha256(inventory.read_bytes()).hexdigest()
+        receipt = self.write('.work/run.json', {'ci': ci, 'revision': 'r1', 'inventory_hash': pin, 'results': {'refund': {
             'status': 'passed', 'collected': 1, 'executed': 1, 'skipped': 0, 'evidence': '.work/refund.log',
             'run': dict(identity, scope='formal', at='2026-01-02T00:00:00Z', origin='executed',
                         observed=True, revision='r1', workload={'states': 2})}}})
-        self.write('.work/expected.json', {'revision': 'r1', 'checks': {'refund': identity},
+        self.write('.work/expected.json', {'ci': ci, 'revision': 'r1', 'checks': {'refund': identity}, 'inventory_hash': pin,
                                           'result_hashes': [hashlib.sha256(receipt.read_bytes()).hexdigest()]})
         args = ('formal-coverage', '--results', '.work/run.json', '--expected-runs', '.work/expected.json',
                 '--strict', '--guard', '.work/before.json')
@@ -156,10 +260,15 @@ class Amount(unittest.TestCase):
         data = json.loads((self.root / 'formal-coverage.json').read_bytes())
         data['protection']['mutations'] = ['repeat']
         self.write('formal-coverage.json', data)
-        self.just(*args, expected=1)
+        self.assertIn('inventory_hash', self.just(*args, expected=2))
+        pin = hashlib.sha256(inventory.read_bytes()).hexdigest()
+        self.write('.work/run.json', dict(json.loads(receipt.read_bytes()), inventory_hash=pin))
+        self.write('.work/expected.json', {'ci': ci, 'revision': 'r1', 'checks': {'refund': identity}, 'inventory_hash': pin,
+                                          'result_hashes': [hashlib.sha256(receipt.read_bytes()).hexdigest()]})
+        self.just(*args, '--complete', expected=1)
         self.assertEqual(json.loads(summary.read_bytes())['mutations']['unmet'], ['repeat'])
         self.assertIn('필수 결함 검출 누락', self.just(*args[:-2], expected=1))
-        mutation = self.write('.work/mutant.json', {'revision': 'r1', 'mutations': {'repeat': {
+        mutation = self.write('.work/mutant.json', {'ci': ci, 'revision': 'r1', 'mutations': {'repeat': {
             'baseline_run': 'run1', 'status': 'failed', 'failure': 'RefundOnce', 'evidence': '.work/mutant.log',
             'log_hash': hashlib.sha256(b'RefundOnce').hexdigest()}}})
         self.write('.work/mutant.log', 'RefundOnce')
@@ -168,7 +277,7 @@ class Amount(unittest.TestCase):
         expectation = json.loads((self.root / '.work/expected.json').read_bytes())
         expectation['mutations_hash'] = hashlib.sha256(mutation.read_bytes()).hexdigest()
         self.write('.work/expected.json', expectation)
-        self.just(*with_mutant)
+        self.just(*with_mutant, '--complete')
         self.assertEqual(json.loads(summary.read_bytes())['mutations']['unmet'], [])
         mutation.write_bytes(mutation.read_bytes() + b' ')
         self.assertIn('지문 불일치', self.just(*with_mutant, expected=2))

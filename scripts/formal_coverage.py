@@ -16,11 +16,11 @@ if __name__ == '__main__':
     sys.dont_write_bytecode = True
 
 if __package__:
-    from .formal_contract import (LEVELS, STATUSES, catalog, fields, inventory, read, text,
-                                  unique_ids, validate_evidence, validate_workload)
+    from .formal_contract import (LEVELS, STATUSES, catalog, fields, inventory, read, read_inventory,
+                                  text, unique_ids, validate_evidence, validate_workload)
 else:
-    from formal_contract import (LEVELS, STATUSES, catalog, fields, inventory, read, text,
-                                 unique_ids, validate_evidence, validate_workload)
+    from formal_contract import (LEVELS, STATUSES, catalog, fields, inventory, read, read_inventory,
+                                 text, unique_ids, validate_evidence, validate_workload)
 
 
 DEFAULT_OUTPUT = Path('.work/reports/formal-coverage/summary.json')
@@ -31,11 +31,13 @@ def adopted_scenarios(root):
     specs = root / 'docs/specs'
     if not specs.is_dir():
         return {}
-    from docs_check import collect_traces, is_project_doc, project_files
+    from docs_check import collect_traces, is_project_doc, parse, project_files
 
     def invalid(path, line, message):
         raise ValueError(f'{path.relative_to(root).as_posix()}:{line}: {message}')
 
+    # docs_check caches tokens by path, but a new report may follow a spec edit.
+    parse.cache_clear()
     entries = {}
     markdown, _ = project_files(root)
     for path in markdown:
@@ -48,16 +50,20 @@ def adopted_scenarios(root):
     }
 
 
-def merge_results(parts, revision):
+def merge_results(parts, revision, inventory_hash, *, complete):
     merged = {'revision': revision, 'results': {}, 'properties': {}}
     for part in parts:
-        fields(part, {'revision', 'results'}, {'properties', 'selection', 'metrics'}, '실행 결과')
+        fields(part, {'revision', 'inventory_hash', 'results'}, {'properties', 'selection', 'metrics', 'ci'}, '실행 결과')
+        if part['inventory_hash'] != inventory_hash:
+            raise ValueError('실행 결과와 규칙 목록의 inventory_hash가 다릅니다')
         if 'selection' in part:
             selection = part['selection']
             fields(selection, {'mode', 'groups'}, set(), 'selection')
             groups = unique_ids(selection['groups'], 'selection.groups')
             if selection['mode'] not in ('all', 'subsystem', 'changed', 'no_changes'):
                 raise ValueError('알 수 없는 실행 범위입니다')
+            if complete and selection['mode'] != 'all':
+                raise ValueError('완료 검사에는 전체 기본 구현 검사 결과가 필요합니다')
             if selection['mode'] == 'no_changes':
                 if groups or part['results'] or part.get('properties'):
                     raise ValueError('변경 없음 기록에 실행 결과가 있습니다')
@@ -75,17 +81,39 @@ def merge_results(parts, revision):
     return merged
 
 
-def read_receipts(paths, expected):
+def read_receipts(paths, expected, inventory_hash):
     if expected is None:
         return [read(path) for path in paths]
-    fields(expected, {'revision', 'checks', 'result_hashes'},
+    from formal_workspace import ci_identity
+    fields(expected, {'revision', 'inventory_hash', 'checks', 'result_hashes', 'ci'},
            {'mutations_hash', 'scenario_hash', 'scenario_run'}, '기대 실행')
+    ci = ci_identity()
+    if not ci or expected['ci'] != ci:
+        raise ValueError('기대 실행의 ci가 대상 커밋 또는 FORMAL_CI_JOB_ID와 다릅니다')
+    if expected['inventory_hash'] != inventory_hash:
+        raise ValueError('기대 실행과 규칙 목록의 inventory_hash가 다릅니다')
     hashes = expected['result_hashes']
     if not isinstance(hashes, list) or len(hashes) != len(paths) or not all(
             isinstance(value, str) and re.fullmatch('[0-9a-f]{64}', value) for value in hashes):
         raise ValueError('result_hashes: --results 순서대로 원본 파일별 SHA-256 지문이 필요합니다')
     # Parse exactly the bytes checked against the independent CI record, before merging.
-    return [read(path, expected_hash=value) for path, value in zip(paths, hashes, strict=True)]
+    parts = []
+    for path, value in zip(paths, hashes, strict=True):
+        part = read(path, expected_hash=value)
+        if not isinstance(part, dict) or part.get('ci') != ci:
+            raise ValueError(f'{path}: 대상 커밋 또는 CI 작업 불일치')
+        parts.append(part)
+    return parts
+
+
+def read_supplement(path, expected, checksum):
+    data = read(path, expected_hash=checksum)
+    if not isinstance(data, dict):
+        raise ValueError(f'{path}: 결과 객체가 필요합니다')
+    # CI metadata belongs to the transport, not the local scenario or mutation schema.
+    if expected is not None and data.pop('ci', None) != expected['ci']:
+        raise ValueError(f'{path}: 대상 커밋 또는 CI 작업 불일치')
+    return data
 
 
 def read_scenario_results(path, expected):
@@ -98,10 +126,8 @@ def read_scenario_results(path, expected):
     if expected is not None:
         checksum = text(expected.get('scenario_hash'), 'scenario_hash')
         run_id = text(expected.get('scenario_run'), 'scenario_run')
-    tests = read(path, expected_hash=checksum)
-    if tests is None:
-        raise ValueError('입력 파일은 null일 수 없습니다')
-    if expected is not None and (not isinstance(tests, dict) or tests.get('run_id') != run_id):
+    tests = read_supplement(path, expected, checksum)
+    if expected is not None and tests.get('run_id') != run_id:
         raise ValueError('scenario_run: 기대한 실행 ID와 시나리오 결과의 run_id가 다릅니다')
     return tests
 
@@ -150,14 +176,14 @@ def verify_evidence_files(result, mutations, output):
         taken.add(identity)
 
 
-def verify_receipts(run, expected):
+def verify_receipts(run, expected, inventory_hash):
     """Local receipts have a current original. Remote receipts need an independent CI record."""
     checks = run['results'].keys() | run['properties'].keys()
     if expected is None:
         if not checks:
             return
         from formal import current_results
-        current = current_results(run['revision'], explicit=True)
+        current = current_results(run['revision'], inventory_hash, explicit=True)
         for axis in ('results', 'properties'):
             for check, item in run[axis].items():
                 if item != current[axis].get(check):
@@ -184,7 +210,7 @@ def verify_receipts(run, expected):
                 raise ValueError(f'{check}: 실행 로그 지문 불일치')
 
 
-def outcomes(data, revision, checks, axis, policy, minimums):
+def outcomes(data, revision, checks, axis, contracts):
     if data is None:
         return {}
     fields(data, {'revision', 'results'}, {'properties'}, '실행 결과')
@@ -196,7 +222,7 @@ def outcomes(data, revision, checks, axis, policy, minimums):
     for key, result in results.items():
         if key not in checks:
             raise ValueError(f'목록에 없는 검사: {key}')
-        validate_evidence(result, key, revision, axis, policy[key], minimums.get(key, {}))
+        validate_evidence(result, key, revision, axis, contracts[key])
     return results
 
 
@@ -233,10 +259,9 @@ def verdict(states):
     return 'passed' if states else 'unmapped'
 
 
-def axis_report(data, results, baseline, scope, groups, checks):
+def axis_report(data, results, baseline, scope, groups, checks, contracts):
     implementation = scope == 'properties'
-    evidence = outcomes(results, data['revision'], checks, 'properties' if implementation else 'results',
-                        data['check_policy'], data.get('minimums', {}))
+    evidence = outcomes(results, data['revision'], checks, 'properties' if implementation else 'results', contracts)
     # Keep historical evidence visible without counting an unselected pass as a fresh verdict.
     current = {key: item['status'] for key, item in evidence.items()
                if item['run']['origin'] != 'previous' or item['status'] == 'failed'}
@@ -343,59 +368,68 @@ def scenario_changes(previous, current):
     return changes
 
 
+def _measurements(kind, before, after):
+    if kind == 'model':
+        for name in ('states', 'depth'):
+            yield name, before.get(name), after.get(name)
+    else:
+        yield 'max_sequence', before.get('max_sequence'), after.get('max_sequence')
+        old, new = before.get('class_hits', {}), after.get('class_hits', {})
+        for name in sorted(old.keys() | new.keys()):
+            yield f'class_hits.{name}', old.get(name), new.get(name)
+
+
 def compare_exploration(previous, current):
-    """A smaller search may be intentional. Compare successful measurements, not configured limits."""
-    warnings = []
-    skipped = []
+    """Compare successful measurements, not configured limits or method counts."""
+    warnings, skipped = [], []
     policies = previous.get('check_policy', {})
-    results = previous.get('results', {})
-    if not isinstance(policies, dict) or not isinstance(results, dict):
-        raise ValueError('이전 보고서의 검사 정책 또는 결과가 올바르지 않습니다')
-    for check, item in current['results'].items():
-        if current['check_policy'][check]['kind'] != 'model' or check not in results:
-            continue
-        policy = policies.get(check, {})
-        if not isinstance(policy, dict):
-            raise ValueError(f'{check}: 이전 보고서의 검사 종류가 올바르지 않습니다')
-        if policy.get('kind') != 'model' or item['status'] != 'passed' or item['run']['origin'] == 'previous':
-            continue
-        old = results[check]
-        if not isinstance(old, dict) or not isinstance(old.get('run'), dict):
-            raise ValueError(f'{check}: 이전 보고서의 실행 근거가 없습니다')
-        if old.get('status') != 'passed' or old['run'].get('origin') not in ('executed', 'reused'):
-            continue
-        # Older reports could omit workload. Never relax validation of the current receipt.
-        measured = validate_workload(old['run']['workload'], check) if 'workload' in old['run'] else {}
-        for metric in ('states', 'depth'):
-            before, after = measured.get(metric), item['run']['workload'].get(metric)
-            if before is None or after is None:
-                if before != after:
-                    skipped.append({'check': check, 'metric': metric,
-                                    'missing': 'previous' if before is None else 'current'})
-            elif before and after * 2 <= before:
-                warnings.append({'check': check, 'metric': metric, 'before': before, 'after': after})
+    for kind in ('model', 'generated'):
+        source = previous if kind == 'model' else previous.get('properties', {})
+        results = source.get('results', {}) if isinstance(source, dict) else None
+        if not isinstance(policies, dict) or not isinstance(results, dict):
+            raise ValueError('이전 보고서의 검사 정책 또는 결과가 올바르지 않습니다')
+        axis = current if kind == 'model' else current['properties']
+        for check, item in axis['results'].items():
+            if current['check_policy'][check]['kind'] != kind or check not in results:
+                continue
+            policy = policies.get(check, {})
+            if not isinstance(policy, dict):
+                raise ValueError(f'{check}: 이전 보고서의 검사 종류가 올바르지 않습니다')
+            if policy.get('kind') != kind or item['status'] != 'passed' or item['run']['origin'] == 'previous':
+                continue
+            old = results[check]
+            if not isinstance(old, dict) or not isinstance(old.get('run'), dict):
+                raise ValueError(f'{check}: 이전 보고서의 실행 근거가 없습니다')
+            if old.get('status') != 'passed' or old['run'].get('origin') not in ('executed', 'reused'):
+                continue
+            # Older reports could omit workload. Never relax validation of the current receipt.
+            measured = validate_workload(old['run']['workload'], check) if 'workload' in old['run'] else {}
+            for metric, before, after in _measurements(kind, measured, item['run']['workload']):
+                if before is None or after is None:
+                    if before != after:
+                        skipped.append({'check': check, 'metric': metric,
+                                        'missing': 'previous' if before is None else 'current'})
+                elif before and after * 2 <= before:
+                    warnings.append({'check': check, 'metric': metric, 'before': before, 'after': after})
     return {'exploration_warnings': warnings, 'exploration_skipped': skipped}
 
 
 def report(data, results=None, baseline=None, *, adopted, tests=None, previous_report=None, mutations=None):
-    groups, checks = catalog(data)
-    design = axis_report(data, results, baseline, 'formal', groups['formal'], checks['formal'])
-    properties = axis_report(data, results, baseline, 'properties', groups['properties'], checks['properties'])
+    groups, checks, contracts = catalog(data)
+    design = axis_report(data, results, baseline, 'formal', groups['formal'], checks['formal'], contracts)
+    properties = axis_report(data, results, baseline, 'properties', groups['properties'], checks['properties'], contracts)
     design['check_policy'] = data['check_policy']
     design['minimums'] = data.get('minimums', {})
     design.update(scenario_report(data, {'design': design, 'properties': properties}, adopted, tests))
     protection = data.get('protection', {'rules': [], 'scenarios': []})
-    fields(protection, {'rules', 'scenarios'}, {'mutations'}, 'protection')
-    design['protection'] = {}
-    for group in ('rules', 'scenarios'):
-        ids = unique_ids(protection[group], f'protection.{group}')
-        if missing := set(ids) - design[group].keys():
-            raise ValueError(f'protection.{group}: 현재 목록에 없는 보호 대상: {sorted(missing)}')
-        design['protection'][group] = ids
+    scenarios = unique_ids(protection['scenarios'], 'protection.scenarios')
+    if missing := set(scenarios) - design['scenarios'].keys():
+        raise ValueError(f'protection.scenarios: 현재 목록에 없는 보호 대상: {sorted(missing)}')
+    design['protection'] = {'rules': sorted(protection['rules']), 'scenarios': scenarios}
+    design['properties'] = properties
     if previous_report is not None:
         design['scenario_changes'] = scenario_changes(previous_report, design['scenarios'])
         design.update(compare_exploration(previous_report, design))
-    design['properties'] = properties
     if 'mutations' in data or mutations is not None:
         if __package__:
             from .formal_mutations import summarize as mutation_summary
@@ -430,11 +464,13 @@ def main(argv=None):
     sources.add_argument('--results', type=Path, action='append', help='이번 실행 결과 JSON (여러 파일은 옵션 반복)')
     sources.add_argument('--current', action='store_true', help='현재 입력과 일치하는 스킬별 실행 근거만 반영')
     parser.add_argument('--expected-runs', type=Path,
-                        help='외부 CI의 결과·시나리오·변형 원본 지문과 검사별 실행 ID·입력·로그 지문')
+                        help='외부 CI의 규칙 목록·결과·시나리오·변형 원본 지문과 검사별 실행 ID·입력·로그 지문')
+    parser.add_argument('--complete', action='store_true',
+                        help='필수 실행 결과와 시나리오 검토를 확인하고 보호 대상이 있으면 기준 보고서를 요구')
     parser.add_argument('--check', action='store_true', help='파일을 쓰지 않고 기존 보고서와 대조')
     parser.add_argument('--baseline', type=Path, help='비교할 이전 규칙 목록 JSON')
     parser.add_argument('--scenario-baseline', type=Path, help='시나리오 변경을 대조할 이전 집계 보고서')
-    parser.add_argument('--guard', type=Path, help='이전 집계 보고서와 보호 규칙·필수 시나리오의 검증 범위 대조')
+    parser.add_argument('--guard', type=Path, help='보호 범위를 대조하고 --scenario-baseline이 없으면 시나리오·탐색 변경도 비교')
     parser.add_argument('--mutations', type=Path, help='격리한 결함 주입 결과를 정상 검사와 별도로 집계')
     parser.add_argument('--scenario-results', type=Path, help='시나리오 태그가 있는 일반 테스트 결과')
     parser.add_argument('--require-reviewed', action='store_true', help='미검토 시나리오가 있으면 종료 코드 1')
@@ -442,33 +478,42 @@ def main(argv=None):
     parser.add_argument('--strict', action='store_true', help='검사 0건, 실패·미실행 또는 필수 결함 미검출이면 종료 코드 1')
     args = parser.parse_args(argv)
     results = args.results
-    if (args.strict or args.guard) and not (results or args.current):
+    if args.complete:
+        if args.current or args.inventory:
+            parser.error('--complete는 기본 규칙 목록과 이번 실행 원본을 사용합니다')
+        args.strict = args.require_reviewed = True
+    if (args.strict or args.guard) and not (results or args.current or args.complete):
         parser.error('--strict와 --guard에는 --results 또는 --current가 필요합니다')
     if args.current and args.inventory:
         parser.error('--current는 작업 트리의 formal-coverage.json에만 쓸 수 있습니다')
     if args.expected_runs and not results:
         parser.error('--expected-runs에는 --results가 필요합니다')
     try:
-        inputs = (args.inventory or Path('formal-coverage.json'), args.baseline,
-                  args.scenario_baseline, args.guard, args.expected_runs)
-        sources_to_keep = (*inputs, args.scenario_results, args.mutations, *(results or []))
+        source = args.inventory or Path('formal-coverage.json')
+        data, inventory_hash = read_inventory(source)
+        if args.complete and not results:
+            from formal import OUTPUT
+            _, required, _ = catalog(data)
+            results = [OUTPUT / f'{scope}.json' for scope, checks in required.items() if checks]
+        inputs = (args.baseline, args.scenario_baseline, args.guard, args.expected_runs)
+        sources_to_keep = (source, *inputs, args.scenario_results, args.mutations, *(results or []))
         output_id = file_identity(args.output)
         if output_id and any(path and file_identity(path) == output_id for path in sources_to_keep):
             raise ValueError('입력 파일을 보고서로 덮어쓸 수 없습니다')
         values = [read(path) if path else None for path in inputs]
         if any(path and value is None for path, value in zip(inputs, values)):
             raise ValueError('입력 파일은 null일 수 없습니다')
-        data, previous, previous_report, guard, expected = values
-        parts = read_receipts(results or [], expected)
+        previous, previous_report, guard, expected = values
+        if previous_report is None:
+            previous_report = guard
+        parts = read_receipts(results or [], expected, inventory_hash)
         tests = read_scenario_results(args.scenario_results, expected)
         mutations = None
         if args.mutations:
             checksum = None
             if expected is not None:
                 checksum = text(expected.get('mutations_hash'), 'mutations_hash')
-            mutations = read(args.mutations, expected_hash=checksum)
-            if mutations is None:
-                raise ValueError('변형 실행 결과는 null일 수 없습니다')
+            mutations = read_supplement(args.mutations, expected, checksum)
         elif expected is not None and 'mutations_hash' in expected:
             raise ValueError('기대 실행에 등록된 변형 결과가 누락되었습니다')
         adopted = adopted_scenarios(Path.cwd())
@@ -477,19 +522,22 @@ def main(argv=None):
             inventory(data)
             if args.current:
                 from formal import current_results
-                run = current_results(data['revision'])
+                run = current_results(data['revision'], inventory_hash)
             else:
-                run = merge_results(parts, data['revision'])
+                run = merge_results(parts, data['revision'], inventory_hash, complete=args.complete)
         result = report(data, run, previous, adopted=adopted, tests=tests,
                         previous_report=previous_report, mutations=mutations)
+        result['inventory_hash'] = inventory_hash
+        if expected is not None:
+            result['ci'] = expected['ci']
+        if args.complete and guard is None and any(result['protection'].values()):
+            raise ValueError('보호 대상이 있는 완료 검사에는 --guard 기준 보고서가 필요합니다')
         if parts:
-            verify_receipts(run, expected)
+            verify_receipts(run, expected, inventory_hash)
         verify_evidence_files(result, mutations, args.output)
         if guard is not None:
             from formal_guard import regressions
             result['regressions'] = regressions(guard, result)
-            if previous_report is None:
-                result.update(compare_exploration(guard, result))
         if args.check:
             if not args.output.is_file() or read(args.output) != result:
                 print(f'formal-coverage: 보고서 누락 또는 불일치: {args.output}', file=sys.stderr)

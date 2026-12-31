@@ -181,8 +181,9 @@ def regressions(previous, current):
             after = mapping(new_policy[check], check)
             if before.get('kind') != after.get('kind'):
                 found.append(f'{check}: 검사 종류 변경 ({before.get("kind")} → {after.get("kind")})')
-            if lost := ids(before.get('test_ids', []), check) - ids(after.get('test_ids', []), check):
-                found.append(f'{check}: 필수 시험 삭제: {", ".join(sorted(lost))}')
+            for field, label in (('test_ids', '시험'), ('required_predicates', '명제')):
+                if lost := ids(before.get(field, []), check) - ids(after.get(field, []), check):
+                    found.append(f'{check}: 필수 {label} 삭제: {", ".join(sorted(lost))}')
             for field, _ in HIT_FIELDS.values():
                 if field not in before:
                     continue

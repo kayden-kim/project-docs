@@ -4,12 +4,14 @@
 # ///
 """Exercise skill selection and current coverage in an isolated Git work tree."""
 
-from contextlib import chdir, redirect_stderr, redirect_stdout
+from contextlib import chdir, closing, redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import os
 from pathlib import Path
+import py_compile
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -20,6 +22,7 @@ from unittest.mock import patch
 sys.dont_write_bytecode = True
 import formal
 import formal_coverage
+from test_formal_workspace import ci_checkout
 
 
 SOURCE = Path(__file__).resolve().parent
@@ -100,7 +103,7 @@ class FormalTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_') and k != 'FORMAL_CI_JOB_ID'}
         self.env.update(PYTHONUTF8='1', FORMAL_REGION='us')
         self.cmd('git', 'init', '-q')
         (self.root / 'scripts').mkdir()
@@ -108,7 +111,7 @@ class FormalTest(unittest.TestCase):
         schema.parent.mkdir(parents=True)
         shutil.copyfile(SOURCE.parent / formal.MANIFEST_SCHEMA, schema)
         for file in ('formal.py', 'formal_workspace.py', 'formal_contract.py', 'formal_coverage.py', 'formal_python.py',
-                     'formal_guard.py', 'formal_mutations.py', 'docs_check.py'):
+                     'formal_guard.py', 'formal_mutations.py', 'formal_verify.py', 'docs_check.py'):
             shutil.copyfile(SOURCE / file, self.root / 'scripts' / file)
         self.put('product.py', 'from rules import limit')
         self.put('rules.py', 'limit = 4')
@@ -280,6 +283,50 @@ class FormalTest(unittest.TestCase):
         self.runs(A)
         self.coverage('--strict', expected=1)
 
+    def test_invalid_traces_keep_parallel_failures_only_as_diagnostics(self):
+        for name, other in ((A, B), (B, A)):
+            self.put(f'config/{name}.txt', '9')
+            self.put(self.file(name, 'check.py'), CHECK.replace('print(value)', f'''
+Path("config/{other}.txt").read_text()
+print(name, value, limit)'''))
+        self.formal('--jobs', '2', expected=2)
+        self.runs(A, B)
+        root = self.root / formal.OUTPUT
+        self.assertFalse((root / 'formal.json').exists())
+        path, = (root / 'diagnostics').glob('*/counterexamples.json')
+        report = formal.read(path)
+        self.assertEqual(report['inventory_hash'], formal.file_hash(self.root / formal.INVENTORY))
+        self.assertEqual(set(report['counterexamples']), {A, B})
+        for name in (A, B):
+            self.assertFalse((root / name / 'last.json').exists())
+            item = report['counterexamples'][name]
+            self.assertEqual((item['status'], item['run']['origin']), ('failed', 'diagnostic'))
+            self.assertIn('미등록 입력', item['reason'])
+            self.assertEqual(item['run']['id'], path.parent.name)
+            self.put(self.file(name, 'check.py'), CHECK)
+            self.put(f'config/{name}.txt', '3')
+        self.invoke(formal_coverage.main, ['--results', str(path)], 2)
+        self.coverage('--strict', expected=1)
+        self.assertFalse(formal.read(self.root / formal_coverage.DEFAULT_OUTPUT)['results'])
+        self.formal()
+        self.runs(A, B)
+        for name, item in report['counterexamples'].items():
+            log = self.root / item['evidence']
+            self.assertEqual(formal.file_hash(log), item['run']['log_hash'])
+            self.assertIn(f'{name} 9 4', log.read_text())
+
+    def test_changed_input_during_a_counterexample_cannot_publish_evidence(self):
+        self.put(f'config/{A}.txt', '9')
+        self.put(self.file(A, 'check.py'), CHECK.replace('print(value)', f'Path("config/{A}.txt").write_text("3")'))
+        self.formal('--skill', A, expected=2)
+        root = self.root / formal.OUTPUT
+        path, = (root / 'diagnostics').glob('*/counterexamples.json')
+        report = formal.read(path)
+        self.assertIn('입력이 바뀌었습니다', report['errors']['recheck'])
+        self.assertEqual(report['counterexamples'][A]['status'], 'failed')
+        self.assertFalse((root / 'formal.json').exists())
+        self.assertFalse((root / A / 'last.json').exists())
+
     def test_unobserved_execution_and_damaged_evidence_are_not_reused(self):
         path = self.root / self.file(A, 'manifest.json')
         data = json.loads(path.read_text())
@@ -294,6 +341,68 @@ class FormalTest(unittest.TestCase):
         self.put(f'.work/reports/formal/{B}/last.json', '{')
         self.formal(expected=2)
         self.runs(B)
+
+    def test_directory_queries_rerun_only_the_model_that_lists_inputs(self):
+        self.formal()
+        self.runs(A, B)
+        for query in ('os.listdir("config")', '[entry.name for entry in os.scandir("config")]'):
+            with self.subTest(query=query):
+                self.put(self.file(A, 'check.py'), CHECK + f'\nassert name + ".txt" in {query}\n')
+                self.formal()
+                self.runs(A)
+                self.assertIn('입력 관찰 불완전', self.formal())
+                self.runs(A)
+                self.coverage('--strict', expected=1)
+                self.invoke(formal_coverage.main, ('--strict', '--results', '.work/reports/formal/formal.json'), 0)
+
+    def test_no_reuse_rechecks_existence_and_still_rejects_undeclared_reads(self):
+        self.property_suite()
+        path = 'tests/properties/manifest.json'
+        data = formal.read(self.root / path)
+        data['commands']['orders/limit'].insert(2, '--no-reuse')
+        self.put(path, data)
+        source = 'tests/properties/check.py'
+        self.put(source, PROPERTY_CHECK + '        self.assertTrue(Path("README.md").exists())\n')
+        self.formal('--scope', 'properties')
+        self.runs('native')
+        # README is not a declared or unclassified input. The command must still run.
+        (self.root / 'README.md').unlink()
+        self.formal('--scope', 'properties', '--changed', expected=1)
+        self.runs('native')
+        self.put(source, PROPERTY_CHECK + '        Path("rules.py").read_text()\n')
+        self.assertIn('미등록 입력: rules.py', self.formal('--scope', 'properties', expected=2))
+
+    def test_timestamp_valid_bytecode_cannot_hide_a_changed_limit(self):
+        self.property_suite()
+        self.put('.gitignore', '/.work/\n__pycache__/\n')
+        self.put(self.file(A, 'check.py'), CHECK.replace('print(value)', 'print(f"requested={value} limit={limit}")'))
+        for name in ('rules', 'implementation'):
+            source = self.root / f'{name}.py'
+            cache = self.root / '__pycache__' / f'{name}.{sys.implementation.cache_tag}.pyc'
+            stamp = source.stat().st_mtime_ns
+            py_compile.compile(str(source), cfile=str(cache), doraise=True, optimize=0,
+                               invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+            source.write_text('limit = 2', encoding='utf-8')  # same length as cached limit = 4
+            os.utime(source, ns=(stamp, stamp))
+        self.formal('--jobs', '2', expected=1)
+        self.formal('--scope', 'properties', expected=1)
+        self.coverage('--strict', expected=1)
+        summary = formal.read(self.root / formal_coverage.DEFAULT_OUTPUT)
+        for axis in (summary, summary['properties']):
+            self.assertEqual(axis['rules']['limit']['status'], 'failed')
+        model = summary['results'][A]
+        native = summary['properties']['results']['orders/limit']
+        self.assertIn('requested=3 limit=2', (self.root / model['evidence']).read_text())
+        self.assertIn('3 not less than or equal to 2', (self.root / native['evidence']).read_text())
+        self.runs(A, B, 'native')
+
+    def test_mid_run_catalog_edit_invalidates_receipt_even_with_identical_policy(self):
+        self.put(self.file(A, 'check.py'), CHECK + """
+with Path('formal-coverage.json').open('a') as output:
+    output.write(' ')
+""")
+        self.assertIn('입력이 바뀌었습니다', self.formal(expected=2))
+        self.assertFalse((self.root / formal.OUTPUT / 'formal.json').exists())
 
     def test_mid_run_edit_invalidates_results(self):
         self.put(self.file(A, 'check.py'), CHECK + "\nPath('rules.py').write_text('limit = 8')")
@@ -414,6 +523,30 @@ class FormalTest(unittest.TestCase):
         self.formal('--scope', 'properties-extended')
         self.runs('extended')
 
+    def test_adopted_extension_cannot_borrow_another_groups_policy_or_skip_measurement(self):
+        self.property_suite()
+        path = 'tests/properties/extended.json'
+        extra = formal.read(self.root / path)
+        argv = extra['commands']['orders/limit']
+        self.put('config/extended.txt', '3')
+        other = formal.read(self.root / 'tests/properties/manifest.json')
+        other['commands'] = {'other/limit': [*argv[:-1], 'native', 'other']}
+        self.put('tests/properties/other/manifest.json', other)
+        data = formal.read(self.root / formal.INVENTORY)
+        data['rules'][0]['properties']['checks'].append('other/limit')
+        data['check_policy'].update({'orders/limit': {'kind': 'generated'}, 'other/limit': {'kind': 'test'}})
+        self.put(formal.INVENTORY, data)
+        args = ('--scope', 'properties-extended')
+        for key in ('orders/limit-long', 'other/limit'):
+            with self.subTest(key=key):
+                self.put(path, dict(extra, commands={key: argv}))
+                self.assertIn(key, self.formal(*args, '--plan', expected=2))
+                self.assertIn(key, self.formal(*args, expected=2))
+                self.runs()
+        self.put(path, extra)
+        self.assertIn('cases', self.formal(*args, expected=2))
+        self.runs('extended')
+
     def test_missing_and_duplicate_property_commands_cannot_pass(self):
         self.formal('--scope', 'properties', expected=2)
         self.property_suite()
@@ -424,6 +557,18 @@ class FormalTest(unittest.TestCase):
         self.formal('--scope', 'properties', expected=2)
         self.coverage(expected=2)
         self.runs()
+
+    def test_runner_binds_batches_to_the_actual_checkout_and_ci_attempt(self):
+        ci = ci_checkout(self.root, self.env)
+        self.formal()
+        receipt = self.root / formal.OUTPUT / 'formal.json'
+        self.assertEqual(formal.read(receipt)['ci'], ci)
+        self.coverage('--strict')
+        self.env['FORMAL_CI_JOB_ID'] = 'next-attempt'
+        self.assertIn('CI 작업', self.coverage('--strict', expected=2))
+        self.formal()
+        self.coverage('--strict')
+        self.assertEqual(formal.read(receipt)['ci']['job_id'], 'next-attempt')
 
     def test_receipts_preserve_revision_and_distinguish_execution_reuse_and_previous(self):
         self.formal()
@@ -499,9 +644,14 @@ class FormalTest(unittest.TestCase):
         data['rules'][1]['description'] = 'retry twice'
         self.put(formal.INVENTORY, data)
         self.coverage('--strict', expected=1)
-        self.assertEqual(formal.read(self.root / formal_coverage.DEFAULT_OUTPUT)['missing_results'], ['retry'])
+        stale = formal.read(self.root / formal_coverage.DEFAULT_OUTPUT)
+        self.assertCountEqual(stale['missing_results'], [A, B, 'retry'])
+        self.assertEqual(stale['properties']['missing_results'], ['orders/limit'])
         self.formal()
         self.runs(A)
+        self.coverage('--strict', expected=1)
+        self.formal('--scope', 'properties')
+        self.runs('native')
         self.coverage('--strict')
         self.put(f'config/{A}.txt', '2')
         self.formal()
@@ -657,6 +807,30 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text(json.dumps(
         shutil.rmtree(self.root / formal.SKILLS / B)
         self.assertIn(f"누락 ['{B}']", self.formal('--plan', expected=2))
         self.runs()
+
+    def test_protecting_multiple_fixed_tests_requires_ids_before_they_can_pass(self):
+        self.property_suite()
+        key = 'orders/limit'
+        source = 'tests/properties/check.py'
+        self.put(source, PROPERTY_CHECK + '''
+    def test_edge(self):
+        self.assertEqual(limit, 4)
+''')
+        self.formal('--scope', 'properties')
+        data = formal.read(self.root / formal.INVENTORY)
+        data['protection'] = {'rules': ['limit'], 'scenarios': []}
+        self.put(formal.INVENTORY, data)
+        self.assertIn('test_ids', self.formal('--scope', 'properties', '--changed', expected=2))
+        self.put('config/native.txt', '5')
+        self.formal('--scope', 'properties', expected=1)
+        self.put('config/native.txt', '3')
+        data['check_policy'][key]['test_ids'] = ['Limit.test_limit', 'Limit.test_edge']
+        self.put(formal.INVENTORY, data)
+        self.formal('--scope', 'required')
+        self.coverage('--strict')
+        self.put(source, PROPERTY_CHECK)
+        self.assertIn('Limit.test_edge', self.formal('--scope', 'required', expected=2))
+        self.coverage('--strict', expected=1)
 
     def test_expected_method_ids_cannot_be_replaced_by_equal_counts(self):
         self.property_suite()
@@ -890,6 +1064,28 @@ subprocess.run([sys.executable, '-V'], check=True)
         self.assertTrue(items['orders/limit']['run']['observed'])
         self.invoke(formal_coverage.main, (*args, *args[-2:]), 2)
 
+    def test_receipts_cannot_be_relabelled_with_a_different_catalog_at_the_same_revision(self):
+        self.formal()
+        self.runs(A, B)
+        inventory = self.root / formal.INVENTORY
+        receipt = formal.OUTPUT / 'formal.json'
+        original = formal.read(self.root / receipt)
+        self.assertEqual(original['inventory_hash'], formal.file_hash(inventory))
+        copy = '.work/catalog.json'
+        self.put(copy, formal.read(inventory))
+        args = (copy, '--results', str(receipt), '--strict')
+        self.invoke(formal_coverage.main, args, 0)
+        other = formal.read(inventory)
+        other['rules'][0]['description'] = 'two independent limits'
+        self.put(copy, other)
+        self.assertIn('inventory_hash', self.invoke(formal_coverage.main, args, 2))
+        self.put('.work/relabelled.json', dict(original, inventory_hash=formal.file_hash(self.root / copy)))
+        self.assertIn('집계 목록', self.invoke(formal_coverage.main, (copy, '--results', '.work/relabelled.json'), 2))
+        self.put(formal.INVENTORY, other)
+        self.assertIn('inventory_hash', self.invoke(formal_coverage.main, ('--results', str(receipt)), 2))
+        self.coverage('--strict', expected=1)
+        self.runs()
+
     def test_explicit_results_must_match_latest_request_inputs_and_log(self):
         self.property_suite()
         self.formal('--scope', 'properties')
@@ -916,6 +1112,85 @@ subprocess.run([sys.executable, '-V'], check=True)
         self.put(item['evidence'], 'changed')
         self.invoke(formal_coverage.main, args, 2)
 
+    def test_completion_runs_both_axes_and_enforces_the_pinned_baseline(self):
+        shutil.copyfile(SOURCE.parent / 'justfile', self.root / 'justfile')
+        self.property_suite()
+        data = formal.read(self.root / formal.INVENTORY)
+        tag = 'limits.md:SCN-1'
+        data['protection'] = {'rules': ['limit'], 'scenarios': [tag]}
+        self.put(formal.INVENTORY, data)
+        case = {'scenarios': [tag], 'status': 'passed', 'evidence': 'ci/log'}
+        self.put('.work/tests.json', {'revision': 'v1', 'tests': {'a': case, 'b': case}})
+        self.cmd('just', 'formal-coverage', '--scenario-results', '.work/tests.json')
+        summary = self.root / formal_coverage.DEFAULT_OUTPUT
+        summary.rename(self.root / '.work/before.json')
+        self.assertIn('--guard', self.cmd('just', 'formal-verify', expected=2))
+        self.runs(A, B, 'native')
+        settings = 'formal_evidence=--guard .work/before.json'
+        self.cmd('just', settings, 'formal-verify', expected=1)
+        self.assertIn('not_reported', ' '.join(formal.read(summary)['regressions']))
+        self.runs('native')
+        collect = ('formal-coverage', '--complete', '--guard', '.work/before.json', '--scenario-results', '.work/tests.json')
+        self.cmd('just', *collect)
+        self.assertEqual(formal.read(summary)['scenarios'][tag]['test_status'], 'passed')
+        self.put('.work/tests.json', {'revision': 'v1', 'tests': {'a': case}})
+        self.cmd('just', *collect, expected=1)
+        self.assertIn('사라졌습니다: b', ' '.join(formal.read(summary)['regressions']))
+        self.runs()
+        del data['protection']
+        self.put(formal.INVENTORY, data)
+        self.cmd('just', settings, 'formal-verify', expected=1)
+        self.assertIn('protection.rules', ' '.join(formal.read(summary)['regressions']))
+        self.runs('native')
+        self.put('implementation.py', 'limit = 2')
+        self.cmd('just', settings, 'formal-verify', expected=1)
+        self.runs('native')
+        self.assertEqual(formal.read(self.root / formal.OUTPUT / 'properties.json')
+                         ['properties']['orders/limit']['status'], 'failed')
+
+    def test_completion_requires_review_and_cannot_skip_missing_axes(self):
+        shutil.copyfile(SOURCE.parent / 'justfile', self.root / 'justfile')
+        self.cmd('just', 'formal-verify')
+        self.runs(A, B)
+        spec = self.root / 'docs/specs/limits.md'
+        spec.write_text(spec.read_text(encoding='utf-8') + '| SCN-2 | FR-1 | 거절 |\n', encoding='utf-8')
+        self.assertIn('미검토: limits.md:SCN-2', self.cmd('just', 'formal-verify', expected=1))
+        self.property_suite()
+        (self.root / 'tests/properties/manifest.json').unlink()
+        self.cmd('just', 'formal-verify', expected=2)
+        self.put(formal.INVENTORY, {'revision': 'v1', 'rules': [], 'check_policy': {}})
+        self.assertIn('필수 검사가 없습니다', self.cmd('just', 'formal-verify', expected=2))
+        (self.root / formal.INVENTORY).unlink()
+        self.assertIn('formal-coverage.json', self.cmd('just', 'formal-verify', expected=2))
+
+    def test_guard_compares_scenario_meaning_unless_an_explicit_baseline_is_given(self):
+        self.property_suite()
+        data = formal.read(self.root / formal.INVENTORY)
+        data['protection'] = {'rules': ['limit'], 'scenarios': []}
+        self.put(formal.INVENTORY, data)
+        self.coverage()
+        summary = self.root / formal_coverage.DEFAULT_OUTPUT
+        before = self.root / '.work/before.json'
+        summary.rename(before)
+        spec = self.root / 'docs/specs/limits.md'
+        self.put(spec, spec.read_text(encoding='utf-8').replace('한도 내 허용', '한도 미만만 허용'))
+        self.formal('--scope', 'required')
+        args = ('--strict', '--guard', str(before))
+        self.assertIn('changed limits.md:SCN-1', self.coverage(*args))
+        self.assertEqual(formal.read(summary)['scenario_changes'], {
+            'limits.md:SCN-1': {'change': 'changed', 'rules': ['limit'],
+                                'design': sorted([A, B]), 'properties': ['orders/limit']}})
+        other = self.root / '.work/reviewed.json'
+        summary.rename(other)
+        # Comparing the new text to itself must not override the independent guard.
+        old = formal.read(before)
+        old['check_policy'][A]['required_predicates'] = ['LimitInclusive']
+        self.put(before, old)
+        self.coverage(*args, '--scenario-baseline', str(other), expected=1)
+        result = formal.read(summary)
+        self.assertEqual(result['scenario_changes'], {})
+        self.assertIn('LimitInclusive', ' '.join(result['regressions']))
+
     def test_guard_is_separate_from_strict_and_rejects_dropped_required_tests(self):
         shutil.copyfile(SOURCE.parent / 'justfile', self.root / 'justfile')
         self.property_suite()
@@ -940,6 +1215,48 @@ subprocess.run([sys.executable, '-V'], check=True)
         self.assertIn(tag, formal.read(summary)['regressions'][0])
         self.coverage('--guard', before, expected=1)
         self.coverage('--guard', 'formal-coverage.json', expected=2)
+
+    def test_timeout_stops_workers_and_keeps_partial_output_out_of_passes(self):
+        data = formal.read(self.root / formal.INVENTORY)
+        data['check_policy'][A]['timeout_seconds'] = 3
+        self.put(formal.INVENTORY, data)
+        # Only the grandchild owns this lock. Killing the adapter alone would leave it held.
+        child = '''import sqlite3, threading
+db = sqlite3.connect(".work/worker.db")
+db.execute("BEGIN IMMEDIATE")
+print("checkpoint", flush=True)
+threading.Event().wait(30)
+'''
+        self.put(self.file(A, 'check.py'), CHECK + f'''
+import subprocess
+subprocess.run([sys.executable, "-c", {child!r}])
+''')
+        self.assertIn('제한 시간', self.formal('--jobs', '2', expected=2))
+        batch = formal.read(self.root / formal.OUTPUT / 'formal.json')
+        item = batch['results'][A]
+        self.assertEqual(batch['results'][B]['status'], 'passed')
+        self.assertEqual(item['status'], 'not_run')
+        self.assertFalse(item['run']['observed'])
+        self.assertNotIn('workload', item['run'])
+        log = (self.root / item['evidence']).read_text(encoding='utf-8')
+        self.assertIn('checkpoint', log)
+        self.assertIn('{"states": 1}', log)
+        with closing(sqlite3.connect(self.root / '.work/worker.db', timeout=1)) as db:
+            db.execute('BEGIN IMMEDIATE')
+        self.assertIn(f'실행 {A}', self.formal('--plan'))
+        self.invoke(formal_coverage.main, ('--strict', '--results', '.work/reports/formal/formal.json'), 1)
+
+    def test_required_uses_one_boundary_but_rechecks_changes_after_implementation(self):
+        self.property_suite()
+        self.formal('--scope', 'required')
+        before = formal.read(self.root / formal.OUTPUT / 'properties.json')['metrics']
+        self.assertTrue(before['shared_snapshot'])
+        self.assertLess(before['hashed_files'], before['recheck_hashed_files'])
+        self.coverage('--strict')
+        self.put('tests/properties/check.py', PROPERTY_CHECK + '        Path("implementation.py").write_text("limit = 0")\n')
+        self.assertIn('입력이 바뀌었습니다', self.formal('--scope', 'required', expected=2))
+        self.assertFalse((self.root / formal.OUTPUT / 'properties.json').exists())
+        self.coverage('--strict', expected=1)
 
     def test_bounded_parallel_checks_have_isolated_output_and_ordered_barriers(self):
         # One manifest can contain several independent checks and a shared-resource check.
@@ -1035,6 +1352,9 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text('{"states": 8, "depth": 3, "bound
         first = formal.read(receipt)
         stats = first['metrics']
         self.assertEqual((stats['executed'], stats['reused'], stats['reuse_percent']), (2, 0, 0))
+        self.assertIsNone(stats['target'])
+        self.assertEqual(stats['selection_percent'], 100)
+        self.assertGreaterEqual(stats['elapsed_ms'], stats['execute_ms'])
         self.assertGreater(stats['hashed_bytes'], 0)
         self.assertGreaterEqual(stats['files'], stats['hashed_files'])
         for phase in ('collect_ms', 'plan_ms', 'execute_ms', 'recheck_ms'):
@@ -1047,12 +1367,15 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text('{"states": 8, "depth": 3, "bound
         self.formal()
         stats = formal.read(receipt)['metrics']
         self.assertEqual((stats['executed'], stats['reused'], stats['reuse_percent']), (0, 2, 100))
+        self.assertEqual(stats['selection_percent'], 0)
+        self.assertGreaterEqual(stats['elapsed_ms'], stats['collect_ms'])
         self.assertEqual((stats['execute_ms'], stats['recheck_ms']), (0, 0))
         self.put(f'config/{B}.txt', '2')
         self.formal()
         second = formal.read(receipt)
         stats = second['metrics']
         self.assertEqual((stats['executed'], stats['reused'], stats['reuse_percent']), (1, 1, 50))
+        self.assertEqual(stats['selection_percent'], 50)
         self.assertEqual(second['results'][A]['run'], dict(run, origin='reused'))
         self.assertIn(f'config/{B}.txt', stats['reasons'][B])
         self.coverage('--strict')
@@ -1060,6 +1383,10 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text('{"states": 8, "depth": 3, "bound
         self.formal()
         self.assertEqual(formal.read(receipt)['metrics']['unclassified_changes'], ['entry.py'])
         self.runs(A, B, B, A, B)
+        self.formal('--skill', A)
+        stats = formal.read(receipt)['metrics']
+        self.assertEqual((stats['target'], stats['selection_percent']), (A, 100))
+        self.runs(A)
 
     def test_shared_inputs_are_stored_once_and_damage_invalidates_reuse(self):
         self.property_suite()

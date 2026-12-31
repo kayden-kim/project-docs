@@ -116,6 +116,15 @@ class GuardTest(unittest.TestCase):
         current['check_policy']['native'] = {'kind': 'generated', 'test_ids': ['retry', 'once', 'lost_reply']}
         self.assertEqual(regressions(old, current), [])
 
+    def test_renaming_or_removing_a_protected_predicate_requires_review(self):
+        before = summary()
+        before['check_policy']['retry']['required_predicates'] = ['AtMostOnce', 'Refunded']
+        after = summary()
+        after['check_policy']['retry']['required_predicates'] = ['Refunded', 'Other']
+        self.assert_messages(regressions(before, after), ('retry', '필수 명제 삭제', 'AtMostOnce'))
+        after['check_policy']['retry']['required_predicates'].append('AtMostOnce')
+        self.assertEqual(regressions(before, after), [])
+
     def test_reduced_hit_requirements_and_removed_names_are_protected(self):
         before = summary()
         before['check_policy']['retry']['required_states'] = {'stored': 1}

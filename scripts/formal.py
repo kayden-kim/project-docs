@@ -25,8 +25,8 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError, ValidationError
 
 sys.dont_write_bytecode = True
-from formal_contract import catalog, fields, pass_problem, read, text, validate_counts, validate_workload
-from formal_workspace import Workspace, file_hash
+from formal_contract import catalog, fields, pass_problem, read, read_inventory, text, validate_counts, validate_workload
+from formal_workspace import Workspace, ci_identity, file_hash
 
 
 SKILLS = Path('.agents/skills')
@@ -178,6 +178,14 @@ def require_ids(expected, actual, where):
         raise ValueError(f'{where} 불일치: 누락 {sorted(expected - actual)}, 미등록 {sorted(actual - expected)}')
 
 
+def require_extension_ids(commands, base, required):
+    if not required:
+        return
+    unknown = sorted(key for key in commands if key not in base or key not in required['properties'])
+    if unknown:
+        raise ValueError(f'extended.json: 같은 폴더의 기본 명세와 규칙 목록에 모두 등록해야 하는 검사 ID: {unknown}')
+
+
 def _binary(tool):
     binary = shutil.which(tool)
     if not binary:
@@ -185,11 +193,18 @@ def _binary(tool):
     return binary
 
 
-def snapshot(scope='formal', target=None, *, require_inventory=False):
+def native_command(argv, policy):
+    mode = policy.get('native_inputs')
+    if mode and (len(argv) < 5 or argv[1:4] != ['scripts/formal_native.py', mode, '--']):
+        raise ValueError(f'native_inputs={mode}: scripts/formal_native.py {mode} -- 명령이 필요합니다')
+    return mode
+
+
+def snapshot(scope='formal', target=None, *, require_inventory=False, workspace=None):
     validator = manifest_validator()
-    revision, required, contracts = execution_policy(require_inventory=require_inventory)
+    identity, required, contracts = execution_policy(require_inventory=require_inventory)
     declared = {'formal': set(), 'properties': set()}
-    files = Workspace()
+    files = workspace if workspace is not None else Workspace()
     plans, errors, owners, tools = {}, {}, {}, {}
     models = [f for f in sorted(SKILLS.glob('verify-*')) if f.is_dir()]
     groups = property_folders()
@@ -197,7 +212,7 @@ def snapshot(scope='formal', target=None, *, require_inventory=False):
     native = scope.startswith('properties')
     # Reporting is downstream of execution. An actual check of these tools still declares them in inputs.
     unknown = files.names - {'README.md', INVENTORY.as_posix(), 'scripts/formal_coverage.py',
-                             'scripts/formal_guard.py', 'scripts/formal_mutations.py'}
+                             'scripts/formal_guard.py', 'scripts/formal_mutations.py', 'scripts/formal_verify.py'}
     unregistered = set(files.under(PROPERTIES.as_posix()))
     commands = {}
     for folder in [*models, *groups]:
@@ -220,6 +235,7 @@ def snapshot(scope='formal', target=None, *, require_inventory=False):
                     unknown.difference_update(extra_files)
                     unregistered.difference_update(extra_files)
                     if extended:
+                        require_extension_ids(extra['commands'], data['commands'], required)
                         selected.update(extra_files)
                         files.require_link_targets(selected)
                         for field in ('tools', 'env'):
@@ -233,6 +249,10 @@ def snapshot(scope='formal', target=None, *, require_inventory=False):
             if (implementation and scope == 'formal') or (not implementation and native) or (target and name != target):
                 continue
             env = environment(data)
+            for check, argv in data['commands'].items():
+                policy = contracts.get(check, {}).get('policy', {})
+                if native_command(argv, policy) and (argv[1] not in selected or argv[4] not in data.get('tools', [])):
+                    raise ValueError(f'{check}: native_inputs를 쓰려면 {argv[1]}을 inputs에, {argv[4]}을 tools에 등록하세요')
             versions = {}
             for tool in [*(argv[0] for argv in data['commands'].values()), *data.get('tools', [])]:
                 if tool not in tools:
@@ -260,7 +280,7 @@ def snapshot(scope='formal', target=None, *, require_inventory=False):
                 '미분류 경로': shared.ref, '실행기': runner, '환경': digest(env), '도구': versions,
                 'contracts': {key: contracts.get(key, {}) for key in data['commands']}}
         result[name] = (data['commands'], env, keys)
-    return result, errors, shared, revision
+    return result, errors, shared, identity
 
 
 def previous(name):
@@ -323,20 +343,26 @@ def evidence_problem(item, revision, *, explicit=False, selecting=False):
     return ''
 
 
-def current_results(revision, *, explicit=False):
-    plans, errors, shared, current_revision = snapshot('all')
-    if revision != current_revision:
-        raise ValueError('현재 규칙 목록과 집계 버전이 다릅니다')
+def current_results(revision, inventory_hash, *, explicit=False):
+    plans, errors, shared, identity = snapshot('all')
+    if identity != (revision, inventory_hash):
+        raise ValueError('현재 규칙 목록과 집계 목록의 버전 또는 지문이 다릅니다')
     if errors:
         raise ValueError(f'검증 범위 확인 불가: {errors}')
     result = {'revision': revision, 'results': {}, 'properties': {}}
     latest = {}
+    stale = set()
+    ci = ci_identity()
     for scope, axis in [('formal', 'results'), ('properties', 'properties')]:
         path = OUTPUT / f'{scope}.json'
         if path.is_file():
             batch = read(path)
-            fields(batch, {'revision', 'results', 'properties'}, {'selection', 'metrics'}, path)
-            if batch['revision'] != revision:
+            fields(batch, {'revision', 'inventory_hash', 'results', 'properties'}, {'selection', 'metrics', 'ci'}, path)
+            if batch.get('ci') != ci:
+                raise ValueError(f'{path}: 현재 커밋 또는 CI 작업과 다른 실행 결과입니다')
+            if (batch['revision'], batch['inventory_hash']) != identity:
+                print(f'미실행 {scope}: 규칙 목록 버전 또는 지문 변경', file=sys.stderr)
+                stale.add(axis)
                 continue
             if not isinstance(batch[axis], dict):
                 raise ValueError(f'{path}: 검사별 실행 기록이 필요합니다')
@@ -345,12 +371,14 @@ def current_results(revision, *, explicit=False):
                     raise ValueError(f'{path}: {check} 실행 근거 누락')
                 latest[check] = item
     for name, plan in plans.items():
+        axis = 'results' if name.startswith('verify-') else 'properties'
+        if axis in stale:
+            continue
         record = previous(name)
         why = reason(plan, record, shared)
         if why:
             print(f'미실행 {name}: {why}', file=sys.stderr)
             continue
-        axis = 'results' if name.startswith('verify-') else 'properties'
         for check, item in record['results'].items():
             if record['inputs']['contracts'][check] != plan[2]['contracts'][check]:
                 print(f'미실행 {check}: 검사 규칙 또는 조건 변경', file=sys.stderr)
@@ -404,23 +432,73 @@ def adapter_result(tmp, check, code, contract):
         item['reason'] = f'{item.get("reason", "반례 발견")}; 통계 수집 오류: {error}'
         return item, None
     if item['status'] == 'passed':
-        if problem := pass_problem(item, details or {}, contract.get('policy', {}), contract.get('minimums', {})):
+        if problem := pass_problem(item, details or {}, contract):
             item.update(status='not_run', reason=problem)
     return item, details
+
+
+def _stop_tree(proc):
+    # Native adapters and build tools may still have workers holding the temporary files.
+    if os.name == 'nt':
+        taskkill = Path(os.environ['SystemRoot']) / 'System32/taskkill.exe'
+        subprocess.run([taskkill, '/PID', str(proc.pid), '/T', '/F'], stdout=subprocess.DEVNULL)
+        if proc.poll() is None:
+            proc.kill()
+    else:
+        import signal
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    proc.wait()
 
 
 def invoke_command(argv, env, scope, check, tmp, stream, policy):
     # No process-wide environment changes: concurrent adapters own separate traces and scratch files.
     root = str(tmp)
-    child = dict(env, TMPDIR=root, TMP=root, TEMP=root, FORMAL_CHECK_ID=check, FORMAL_SCOPE=scope,
+    # PYTHONDONTWRITEBYTECODE alone still reads timestamp-valid caches beside the source.
+    child = dict(env, TMPDIR=root, TMP=root, TEMP=root, PYTHONPYCACHEPREFIX=str(tmp / 'pycache'),
+                 FORMAL_CHECK_ID=check, FORMAL_SCOPE=scope,
                  FORMAL_READS=str(tmp / 'reads.json'), FORMAL_RESULT=str(tmp / 'result.json'),
                  FORMAL_WORKLOAD=str(tmp / 'workload.json'))
     if 'test_ids' in policy:
         child['FORMAL_COLLECT_IDS'] = '1'
+    if 'required_predicates' in policy:
+        child['FORMAL_COLLECT_PREDICATES'] = '1'
+    child.pop('FORMAL_NATIVE_INPUTS', None)
+    if mode := native_command(argv, policy):
+        child['FORMAL_NATIVE_INPUTS'] = mode
+    timeout = policy.get('timeout_seconds')
+    if timeout:
+        child['PYTHONUNBUFFERED'] = '1'
     started = perf_counter_ns()
     # On Windows CreateProcess can otherwise prefer the parent's interpreter over PATH's venv.
-    proc = subprocess.run(argv, executable=_binary(argv[0]), env=child, stdout=stream, stderr=subprocess.STDOUT)
-    return proc.returncode, milliseconds(perf_counter_ns() - started)
+    with subprocess.Popen(argv, executable=_binary(argv[0]), env=child, stdout=stream, stderr=subprocess.STDOUT,
+                          start_new_session=bool(timeout) and os.name != 'nt') as proc:
+        try:
+            remaining = None if timeout is None else max(0, timeout - (perf_counter_ns() - started) / 1e9)
+            code = proc.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            _stop_tree(proc)
+            code = None
+    elapsed = milliseconds(perf_counter_ns() - started)
+    if timeout and elapsed > timeout * 1000 and code == 0:
+        code = None
+    return code, elapsed
+
+
+def _timeout_result(tmp, log, limit):
+    # Unfinished adapter output is diagnostic only, even if a worker wrote 'passed' before hanging.
+    reason = f'검사 제한 시간 {limit}초 초과'
+    with log.open('ab') as stream:
+        stream.write(f'\n{reason}\n'.encode())
+        for name in ('result.json', 'workload.json', 'reads.json'):
+            path = tmp / name
+            if path.is_file() and not path.is_symlink():
+                stream.write(f'\n--- {name} (부분 기록) ---\n'.encode())
+                with path.open('rb') as source:
+                    shutil.copyfileobj(source, stream)
+    return dict(status='not_run', collected=0, executed=0, skipped=0, reason=reason)
 
 
 def run_check(task, *, pending, fingerprints, scope, run_id, revision):
@@ -439,8 +517,12 @@ def run_check(task, *, pending, fingerprints, scope, run_id, revision):
             invalid = False
             item = details = None
             try:
-                item, details = adapter_result(tmp, check, code, contract)
-                complete = observed(tmp / 'reads.json', keys['files'])
+                if code is None:
+                    item = _timeout_result(tmp, log, contract['policy']['timeout_seconds'])
+                    complete = False
+                else:
+                    item, details = adapter_result(tmp, check, code, contract)
+                    complete = observed(tmp / 'reads.json', keys['files'])
             except (OSError, ValueError) as error:
                 invalid = True
                 complete = False
@@ -498,16 +580,35 @@ def execute(pending, scope, revision, workers, serial, errors, retained):
     return records
 
 
+def _save_counterexamples(records, inventory_hash, errors):
+    """Keep validated failures from a rejected batch out of the receipt and reuse paths."""
+    failures = {}
+    for name, record in records.items():
+        for check, item in record['results'].items():
+            if item['status'] != 'failed':
+                continue
+            run = item['run']
+            folder = OUTPUT / 'diagnostics' / run['id']
+            # The next run overwrites numbered logs. Keep the exact log that explains this failure.
+            log = folder / name / Path(item['evidence']).name
+            log.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(item['evidence'], log)
+            failures[check] = dict(item, evidence=log.as_posix(), run=dict(run, origin='diagnostic'))
+    if failures:
+        path = folder / 'counterexamples.json'
+        report = {'inventory_hash': inventory_hash, 'errors': errors, 'counterexamples': failures}
+        path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        print(f'반례 진단 기록 (집계·재사용 불가): {path}', file=sys.stderr, flush=True)
+
+
 def execution_policy(*, require_inventory=False):
     try:
-        data = read(INVENTORY)
+        data, inventory_hash = read_inventory(INVENTORY)
     except FileNotFoundError:
         if require_inventory:
             raise ValueError(f'필수 검증 규칙 목록 누락: {INVENTORY}') from None
-        return None, {}, {}
-    groups, required = catalog(data)
-    contracts = {check: {'policy': policy, 'minimums': data.get('minimums', {}).get(check, {}), 'links': {}}
-                 for check, policy in data['check_policy'].items()}
+        return (None, None), {}, {}
+    groups, required, contracts = catalog(data)
     # A boundary inherits the parent rule's meaning. Sibling checks and the other axis do not.
     semantics = {key: {k: v for k, v in row.items() if k not in ('checks', 'coverage', 'note')}
                  for rows in groups['formal'].values() for key, row in rows.items()}
@@ -520,17 +621,24 @@ def execution_policy(*, require_inventory=False):
                 meaning = digest((semantics[parent], semantics[key] if key != parent else None,
                                   row['coverage'], row.get('note')))
                 for check in row['checks']:
-                    contracts[check]['links'][key] = meaning
-    return data['revision'], required, contracts
+                    contracts[check].setdefault('links', {})[key] = meaning
+    # Bind the batch to the whole catalog, but keep reuse decisions local to each check.
+    return (data['revision'], inventory_hash), required, contracts
 
 
-def dispatch(args):
+def dispatch(args, *, workspace=None):
     receipt = OUTPUT / f'{args.scope}.json'
     if not args.plan:
         receipt.unlink(missing_ok=True)
     target = f'{args.scope}/{args.subsystem}' if args.subsystem else args.skill
     start = perf_counter_ns()
-    plans, errors, shared, revision = snapshot(args.scope, target, require_inventory=args.require_inventory)
+    previous_ns = workspace.elapsed_ns if workspace is not None else 0
+    previous_files = workspace.hashed if workspace is not None else 0
+    previous_bytes = workspace.bytes_hashed if workspace is not None else 0
+    ci = ci_identity()
+    plans, errors, shared, identity = snapshot(args.scope, target, require_inventory=args.require_inventory,
+                                              workspace=workspace)
+    revision, inventory_hash = identity
     if target and target not in plans and target not in errors:
         raise ValueError(f'알 수 없는 검증 대상: {target}')
     serial = set(args.serial)
@@ -539,7 +647,9 @@ def dispatch(args):
         if unknown:
             raise ValueError(f'선택 범위에 없는 단독 검사: {", ".join(sorted(unknown))}')
     axis = 'results' if args.scope == 'formal' else 'properties'
-    batch = {'revision': revision, 'results': {}, 'properties': {}}
+    batch = {'revision': revision, 'inventory_hash': inventory_hash, 'results': {}, 'properties': {}}
+    if ci:
+        batch['ci'] = ci
     for name, message in errors.items():
         print(f'실행 불가 {name}: {message}', file=sys.stderr)
     pending, reasons, retained = {}, {}, {}
@@ -585,17 +695,19 @@ def dispatch(args):
         print('변경 없음: 실행 대상 0개 · 검사 통과가 아닙니다', flush=True)
     planned = perf_counter_ns()
     files = shared.files
-    collect_ms = milliseconds(files.elapsed_ns)
-    plan_ms = milliseconds(planned - start - files.elapsed_ns)
+    collect_ns = files.elapsed_ns - previous_ns
+    collect_ms = milliseconds(collect_ns)
+    plan_ms = milliseconds(planned - start - collect_ns)
+    hashed = files.hashed - previous_files
     scheduled = sum(len(plan[0]) for plan in pending.values()) - len(retained)
     reused = len(batch[axis]) + len(retained)
     workers = min(args.jobs, scheduled)
-    print(f'입력 {collect_ms} ms ({files.hashed}/{len(files.names)}개 지문 계산), 선정 {plan_ms} ms · '
+    print(f'입력 {collect_ms} ms ({hashed}/{len(files.names)}개 지문 계산), 선정 {plan_ms} ms · '
           f'검사 예정 {scheduled}, 재사용 {reused}, 제외 {excluded}, 동시 실행 상한 {workers}', flush=True)
     if serial:
         print(f'단독 실행 지정: {", ".join(sorted(serial))}', flush=True)
     if args.plan:
-        return 2 if errors else 0
+        return (2 if errors else 0), None
     if args.scope != 'formal':
         mode = 'subsystem' if target else 'all'
         if args.changed:
@@ -607,31 +719,44 @@ def dispatch(args):
     finished = perf_counter_ns()
     checked = finished
     if pending:
-        after, issues, _, after_revision = snapshot(args.scope, target, require_inventory=args.require_inventory)
-        if plans != after or issues.keys() - errors.keys() or after_revision != revision:
-            raise ValueError('검증 중 입력이 바뀌었습니다. 결과를 저장하지 않습니다')
+        try:
+            after, issues, refreshed, after_identity = snapshot(args.scope, target,
+                                                               require_inventory=args.require_inventory)
+            if plans != after or issues.keys() - errors.keys() or after_identity != identity or ci_identity() != ci:
+                raise ValueError('검증 중 입력이 바뀌었습니다. 정상 실행 근거를 저장하지 않습니다')
+        except (OSError, ValueError) as error:
+            _save_counterexamples(records, inventory_hash, {**errors, 'recheck': str(error)})
+            raise
         checked = perf_counter_ns()
-        if records:
-            shared.save()
+        if errors:
+            _save_counterexamples(records, inventory_hash, errors)
+        shared.save()
         for name, record in records.items():
-            if name not in errors:
-                require_ids(pending[name][0].keys(), record['results'].keys(), f'{name} 명세와 수집 결과')
+            if name in errors:
+                continue
+            require_ids(pending[name][0].keys(), record['results'].keys(), f'{name} 명세와 수집 결과')
             path = OUTPUT / name / 'last.json'
             entry = {'record': record, 'digest': digest(record)}
             path.write_text(json.dumps(entry, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
             for check in pending[name][0]:
-                if check in record['results']:
-                    item = record['results'][check]
-                    batch[axis][check] = reused_result(item, revision) if check in retained else item
+                item = record['results'][check]
+                batch[axis][check] = reused_result(item, revision) if check in retained else item
     if errors:
-        return 2
-    rate = round(100 * reused / (scheduled + reused), 2) if axis == 'results' and scheduled + reused else None
+        return 2, None
+    total = scheduled + reused + excluded
+    rate = round(100 * reused / total, 2) if axis == 'results' and total else None
     execute_ms = milliseconds(finished - executing) if pending else 0
     recheck_ms = milliseconds(checked - finished)
     batch['metrics'] = {
         'collect_ms': collect_ms, 'plan_ms': plan_ms, 'execute_ms': execute_ms, 'recheck_ms': recheck_ms,
-        'files': len(files.names), 'hashed_files': files.hashed, 'hashed_bytes': files.bytes_hashed,
+        'files': len(files.names), 'hashed_files': hashed, 'hashed_bytes': files.bytes_hashed - previous_bytes,
+        'shared_snapshot': workspace is not None,
+        'recheck_collect_ms': milliseconds(refreshed.files.elapsed_ns) if pending else 0,
+        'recheck_hashed_files': refreshed.files.hashed if pending else 0,
+        'recheck_hashed_bytes': refreshed.files.bytes_hashed if pending else 0,
         'executed': scheduled, 'reused': reused, 'excluded': excluded, 'reuse_percent': rate,
+        'target': target, 'selection_percent': round(100 * scheduled / total, 2) if total else None,
+        'elapsed_ms': milliseconds(perf_counter_ns() - start),
         'jobs': workers, 'serial': sorted(serial),
         'reasons': reasons, 'unclassified_changes': sorted(shared.changed),
     }
@@ -639,7 +764,32 @@ def dispatch(args):
     label = '해당 없음' if rate is None else f'{rate}%'
     print(f'검사 실행 {execute_ms} ms, 입력 재대조 {recheck_ms} ms · 설계 재사용률 {label}', flush=True)
     statuses = {item['status'] for item in batch[axis].values()}
-    return 2 if 'not_run' in statuses else int('failed' in statuses)
+    status = 2 if 'not_run' in statuses else int('failed' in statuses)
+    return status, refreshed.files if pending else files
+
+
+def run_required(args):
+    """Run only adopted axes, always including the full basic implementation suite."""
+    data, inventory_hash = read_inventory(INVENTORY)
+    _, required, _ = catalog(data)
+    if not any(required.values()):
+        raise ValueError('규칙 목록에 연결한 필수 검사가 없습니다')
+    # Only the adjacent post-design / pre-implementation boundary has no intervening project command.
+    workspace = None
+    for scope, checks in required.items():
+        if not checks:
+            continue
+        print(f'{scope} 필수 검사 시작', flush=True)
+        options = argparse.Namespace(**vars(args))
+        options.scope, options.require_inventory = scope, True
+        status, workspace = dispatch(options, workspace=workspace)
+        if status:
+            print(f'{scope} 필수 검사 실패', flush=True)
+            return status
+        print(f'{scope} 필수 검사 통과', flush=True)
+    if file_hash(INVENTORY) != inventory_hash:
+        raise ValueError('필수 검사 중 규칙 목록이 바뀌었습니다')
+    return 0
 
 
 def main(argv=None):
@@ -653,7 +803,7 @@ def main(argv=None):
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--changed', action='store_true', help='영향받은 구현 서브시스템만 실행')
     selection.add_argument('--subsystem', help='지정한 구현 서브시스템만 실행')
-    parser.add_argument('--scope', choices=('formal', 'properties', 'properties-extended'), default='formal')
+    parser.add_argument('--scope', choices=('formal', 'properties', 'properties-extended', 'required'), default='formal')
     args = parser.parse_args(argv)
     if not 1 <= args.jobs <= 32:
         parser.error('--jobs는 1~32 사이 정수여야 합니다')
@@ -661,8 +811,10 @@ def main(argv=None):
         parser.error('속성 테스트에는 --subsystem 또는 --changed를 사용하세요')
     if args.scope == 'formal' and (args.changed or args.subsystem):
         parser.error('설계 검증에는 --skill 또는 --fresh를 사용하세요')
+    if args.scope == 'required' and (args.plan or args.changed or args.subsystem or args.serial):
+        parser.error('필수 검사에는 계획·부분 선택·종류별 단독 실행 옵션을 쓸 수 없습니다')
     try:
-        return dispatch(args)
+        return run_required(args) if args.scope == 'required' else dispatch(args)[0]
     except (OSError, ValueError) as error:
         print(f'formal: {error}', file=sys.stderr)
         return 2

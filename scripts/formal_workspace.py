@@ -28,6 +28,19 @@ def file_hash(path):
     return _hash(path)[0]
 
 
+def ci_identity():
+    """Identify one producer attempt independently of the downloaded report and pins."""
+    job = os.environ.get('FORMAL_CI_JOB_ID')
+    if job is None:
+        return None
+    if not job or job.strip() != job or not job.isprintable():
+        raise ValueError('FORMAL_CI_JOB_ID: 재시도를 구별하는 CI 작업 ID가 필요합니다')
+    head = subprocess.run(['git', 'rev-parse', '--verify', 'HEAD^{commit}'], capture_output=True)
+    if head.returncode:
+        raise ValueError('CI 대상 커밋을 현재 Git 작업 트리에서 확인할 수 없습니다')
+    return {'commit': head.stdout.decode('ascii').strip(), 'job_id': job}
+
+
 class Workspace:
     """Hashes are cached per instance only, so take a new instance to observe later changes.
 

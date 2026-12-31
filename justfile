@@ -13,10 +13,16 @@ docs-check:
 formal_python := 'uvx --python ">=3.11" --with jsonschema==4.25.1 --with markdown-it-py==4.0.0 --with mdurl==0.1.2 python'
 # 규칙 목록을 채택한 프로젝트는 '--require-inventory'로 고정한다.
 formal_inventory := ''
+# 이전 기준과 이번 결과를 생성할 프로젝트 타깃을 고정한다. 현재 목록에서 추론하지 않는다.
+formal_evidence := ''
 
 # 실행 명세 생성·대조. --observe 또는 --observe-partial을 지정할 때만 검사 명령을 실행한다.
 formal-manifest *args:
     @{{formal_python}} scripts/formal_manifest.py {{formal_inventory}} {{ if args =~ '^[A-Za-z0-9_./= -]*$' { args } else { error("경로와 옵션을 확인하세요. 복잡한 인수는 --commands 파일을 쓰세요.") } }}
+
+# 마지막 코드 대조 이후 검토 후보 조회. 변경 후보가 있으면 1, 확인 불가면 2.
+formal-sync *args:
+    @uv run --script scripts/formal_sync.py {{ if args =~ '^(--(json|skill verify-[A-Za-z0-9_-]+)( |$))*$' { args } else { error("옵션과 스킬 이름을 확인하세요.") } }}
 
 # 설계: 변경된 모델만 실행 (--plan, --fresh, --skill 이름)
 formal *args:
@@ -32,23 +38,41 @@ properties-extended *args:
 
 # 채택 시나리오·검증 규칙·경계조건 집계. 검증기를 실행하지 않는다.
 formal-coverage *args:
-    @{{formal_python}} scripts/formal_coverage.py {{ if args =~ '^(--(current|strict|check|require-reviewed|(guard|results|expected-runs|mutations|scenario-baseline|scenario-results) [[:alnum:]_./-]+)( |$))*$' { args } else { error("집계 옵션과 보고서 경로를 확인하세요.") } }}
+    @{{formal_python}} scripts/formal_coverage.py {{ if args =~ '^(--(complete|current|strict|check|require-reviewed|(guard|results|expected-runs|mutations|scenario-baseline|scenario-results) [[:alnum:]_./-]+)( |$))*$' { args } else { error("집계 옵션과 보고서 경로를 확인하세요.") } }}
+
+# 제품 verify에 연결한다. 정상 검사 → 일반 시험·결함 주입 → 완료 판정
+formal-verify:
+    @{{formal_python}} scripts/formal_verify.py {{ if formal_evidence =~ '^(--(guard [[:alnum:]_./-]+|(scenario|mutation)-target [A-Za-z_][A-Za-z0-9_-]*)( |$))*$' { formal_evidence } else { error("보호 기준 경로와 결과 생성 타깃 이름을 확인하세요.") } }}
 
 # 템플릿 자체 검사. 제품 저장소에서는 기존 verify에 필요한 검사만 병합한다.
-verify: docs-check properties
+verify: docs-check properties _verify-native
     @uv run --script scripts/test_formal_workspace.py
+    @uv run --script scripts/test_formal_sync.py
+    @uv run --script scripts/test_formal_bench.py
     @uv run --script scripts/test_formal_manifest.py
     @uv run --script scripts/test_formal_copy.py
     @uv run --script scripts/test_formal.py
     @uv run --script scripts/test_formal_coverage.py
     @uv run --script scripts/test_formal_guard.py
     @uv run --script scripts/test_formal_mutations.py
+
+_verify-native:
     @uv run --script scripts/test_formal_native.py
 
-# 템플릿 배포 전 실제 언어별 도구가 설치된 환경에서 실행
-verify-tools:
+# 실제 도구 통합 시험은 필수 도구가 없으면 실패한다.
+verify-tools: _verify-native
     @uv run --script scripts/test_formal_tools.py
-    @uv run --script scripts/test_formal_native.py --require-tools
+    @uv run --script scripts/test_formal_proof.py
+    @uv run --script scripts/test_formal_recovery.py
+
+# 추가 도구 체인을 사용하는 프로젝트 예제. 기본 제품 검사와 분리한다.
+verify-languages:
+    @uv run --script scripts/test_formal_typescript.py
+    @uv run --script scripts/test_formal_go.py
+    @uv run --script scripts/test_formal_jvm.py
+
+# 배포용 단일 실행. 공통 의존성인 어댑터 회귀 시험은 한 번만 실행한다.
+verify-release: verify verify-tools verify-languages
 
 # 이전 채택 커밋 또는 대상 브랜치와 현재 디자인 비교
 design-compare base:

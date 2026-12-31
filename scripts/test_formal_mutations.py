@@ -20,6 +20,7 @@ from formal_contract import read
 from formal_coverage import report
 from formal_guard import regressions
 from formal_mutations import summarize
+from test_formal_workspace import ci_checkout
 
 
 SCRIPT = Path(__file__).with_name('formal_coverage.py').resolve()
@@ -90,6 +91,7 @@ class MutationTest(unittest.TestCase):
                     item['test_ids'] = ['Refund.test_once']
                 else:
                     item['run']['workload']['state_hits'] = {'reply-lost': 1}
+                    item['run']['workload']['checked_predicates'] = ['RefundOnce']
                 results[axis][check] = item
         output = report(catalog, results, adopted=tags, mutations=runs)
         self.assertEqual(output['mutations']['summary']['design']['detected'], 1)
@@ -204,7 +206,7 @@ class MutationTest(unittest.TestCase):
 
             rule = {'id': 'refund', 'description': '중복 환불 금지', 'source': 'orders:cancel', 'scenarios': [],
                     'basis': 'contract', 'coverage': 'direct', 'checks': ['model']}
-            write('formal-coverage.json', {
+            inventory = write('formal-coverage.json', {
                 'revision': 'v2', 'check_policy': {'model': {'kind': 'model'}}, 'rules': [rule],
                 'mutations': {'m': mutant(), 'other': mutant()},
                 'protection': {'rules': [], 'scenarios': [], 'mutations': ['m']}})
@@ -216,18 +218,21 @@ class MutationTest(unittest.TestCase):
             passed = normal('model')
             passed.update(evidence='logs/model.log')
             passed['run'].update(identity)
-            run = write('results.json', {'revision': 'v2', 'results': {'model': passed}})
+            env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+            ci = ci_checkout(root, env)
+            binding = {'revision': 'v2', 'inventory_hash': digest(inventory), 'ci': ci}
+            run = write('results.json', {**binding, 'results': {'model': passed}})
             good = dict(record(), evidence='logs/m.log', log_hash=digest(log))
             other = dict(record(), evidence='ci/remote.log')
 
             def cli(expected, *args):
                 proc = subprocess.run([sys.executable, SCRIPT, '--results', run, '--expected-runs',
-                                       'expected.json', '--strict', *args], cwd=root, capture_output=True)
+                                       'expected.json', '--strict', *args], cwd=root, env=env, capture_output=True)
                 self.assertEqual(proc.returncode, expected, proc.stderr)
 
             def judge(expected, *args, **records):
-                mutations = write('mutations.json', runs(**records))
-                write('expected.json', {'revision': 'v2', 'checks': {'model': identity},
+                mutations = write('mutations.json', dict(runs(**records), ci=ci))
+                write('expected.json', {**binding, 'checks': {'model': identity},
                                         'result_hashes': [digest(run)], 'mutations_hash': digest(mutations)})
                 cli(expected, '--mutations', 'mutations.json', *args)
 
@@ -248,7 +253,7 @@ class MutationTest(unittest.TestCase):
             self.assertEqual((log.read_bytes(), model.read_bytes()), (b'Invariant NoDoubleRefund', b'2 states'))
 
             judge(1, m=dict(record('not_run'), evidence='logs/missing.log'))
-            write('expected.json', {'revision': 'v2', 'checks': {'model': identity}, 'result_hashes': [digest(run)]})
+            write('expected.json', {**binding, 'checks': {'model': identity}, 'result_hashes': [digest(run)]})
             cli(1)
             log.write_bytes(b'changed')
             judge(2, m=good)

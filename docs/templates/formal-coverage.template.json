@@ -2,7 +2,11 @@
   "revision": "orders-v2",
   "check_policy": {
     "cancel/concurrent/RefundOnce": {"kind": "model"},
-    "cancel/retry/RefundOnce": {"kind": "model", "required_states": {"reply-lost": 1}},
+    "cancel/retry/RefundOnce": {
+      "kind": "model",
+      "required_states": {"reply-lost": 1},
+      "required_predicates": ["RefundOnce"]
+    },
     "orders/refund-once": {
       "kind": "generated",
       "test_ids": ["Refund.test_once"],

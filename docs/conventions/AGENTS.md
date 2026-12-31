@@ -58,9 +58,11 @@
 | `just design-implementation [화면 이름...]` | 실제 코드의 토큰·공통 요소 사용과 덮어쓰기, 채택 버전의 시안·기준 이미지와 실제 화면의 차이를 검사한다. 대상·기준 누락이나 차이는 실패하며 기준을 자동 갱신하지 않는다. 화면 이름은 수정 중 일부만 다시 볼 때 쓴다. 완료 검증에서는 이름 없이 전체를 실행한다. | 기본 구현 검사를 채택한 프로젝트. 동등한 기존 검사도 사용 가능 |
 | `just scenarios-check`, `just report-scenarios`, `just coverage` | 각각 시나리오 연결 검사, 시나리오 보고서 생성, 코드 커버리지 측정에 쓴다. `coverage`는 시나리오 커버리지 보고에 쓰지 않는다. | 해당 검사나 보고가 있는 저장소 |
 | `just formal-manifest` | 설계·구현의 [실행 명세 생성과 대조](../how-to/AGENTS.md#실행-명세-자동-생성). `--check`는 명세를 쓰지 않는다. `--observe`를 지정할 때만 실제 검사를 실행해 입력을 모은다. | 실행 명세를 자동 생성하는 저장소 |
+| `just formal-sync` | [코드 대조](../how-to/AGENTS.md#형식-검증-선택-실행) 이후 검토 후보를 조회한다. `--skill <이름>`은 한 스킬만, `--json`은 대응 밖 변경까지 출력한다. 검증 통과 여부는 판정하지 않는다. | `coverage.json`으로 코드 대응을 관리하는 저장소 |
 | `just formal` | [입력이 바뀌었거나 통과 근거가 없는 스킬](../how-to/AGENTS.md#형식-검증-선택-실행)을 실행한다. `--plan`은 선정 이유만 표시하고, `--fresh`는 전체, `--skill <이름>`은 지정한 스킬만 강제 실행한다. 일부 실행으로 전체 완료를 판정하지 않는다. | 형식 검증 스킬이 있는 저장소 |
 | `just properties` | 실제 구현의 [기본 속성 테스트](../how-to/AGENTS.md#설계-검증과-구현-속성-테스트)를 실행한다. 기본은 전체, `--changed`는 영향받은 묶음, `--subsystem <이름>`은 지정한 묶음, `--plan`은 계획 조회다. 기존 전체 시험과 중복 호출하지 않는다. | 구현 속성 테스트가 있는 저장소 |
 | `just properties-extended` | `properties`와 같은 방식으로 선택하되 더 많은 사례나 긴 동작 시퀀스 등 별도 정의한 확장 범위만 실행한다. 기본 검사를 대체하지 않는다. | 확장 범위를 정한 저장소 |
+| `just formal-verify` | [필수 정상 검사와 완료 판정](../how-to/AGENTS.md#규칙-목록을-채택한-프로젝트의-완료-검사)을 실행한다. 제품의 `verify`에 연결한다. 기존 시험이 정상 검사를 이미 실행하면 중복 실행하지 않고 `formal-coverage --complete`로 같은 판정을 적용한다. | 규칙 목록과 기본 실행기·집계기를 함께 쓰는 저장소 |
 | `just formal-coverage` | 검증기 실행 없이 [채택 시나리오와 규칙·경계조건](../AGENTS.md#형식-검증-커버리지)을 대조한다. `--current` 또는 `--results`로 정상 검사, `--scenario-results`로 일반 테스트, `--mutations`로 [결함 주입 결과](../how-to/AGENTS.md#결함-주입-결과-집계)를 연결한다. `--scenario-baseline`은 변경 영향, `--require-reviewed`는 미검토, `--strict`는 정상 검사 결과, `--guard`는 [보호 범위 축소](../how-to/AGENTS.md#검증-범위-축소-검사)를 확인한다. `--check`는 기존 보고서를 쓰기 없이 대조한다. | 형식 검증 대응 목록을 관리하는 저장소 |
 | `just doctor`, `just setup`, `just dev`, `just build` | 각각 도구·환경 진단, 개발 의존성 설치, 로컬 실행, 빌드에 쓴다. `doctor`는 환경을 바꾸지 않는다. | 반복해서 쓰는 절차가 있는 저장소 |
 | `just smoke`, `just bench <대상>`, `just package`, `just verify-ci` | 각각 짧은 동작 확인, 성능 측정, 게시 없는 배포 묶음 생성, 별도 CI 검사 범위 실행에 쓴다. | 독립 실행할 절차가 있는 저장소 |

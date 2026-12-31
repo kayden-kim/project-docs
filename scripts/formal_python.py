@@ -31,6 +31,32 @@ def test_ids(suite):
             yield test.id().removeprefix('_formal_tests.')
 
 
+def cases(outcomes):
+    """Ids of the test methods behind unittest outcomes; class and module fixtures are not tests."""
+    found = (getattr(test, 'test_case', test) for test, _ in outcomes)
+    return {id(test) for test in found if isinstance(test, unittest.TestCase)}
+
+
+class VerdictResult(unittest.TextTestResult):
+    """unittest also calls addFailure for assertions in setup, teardown and cleanup."""
+
+    @staticmethod
+    def in_body(test, frames):
+        return any(frame.f_code.co_name == '_callTestMethod' and frame.f_locals.get('self') is test
+                   for frame, _ in frames)
+
+    def addFailure(self, test, err):
+        if not self.in_body(test, traceback.walk_tb(err[2])):
+            return self.addError(test, err)
+        super().addFailure(test, err)
+
+    def addSubTest(self, test, subtest, err):
+        # subTest catches the exception inside the method, before its frame unwinds.
+        if err is not None and not self.in_body(test, traceback.walk_stack(None)):
+            return self.addError(subtest, err)
+        super().addSubTest(test, subtest, err)
+
+
 def properties():
     spec = spec_from_file_location('_formal_tests', sys.argv[0])
     module = module_from_spec(spec)
@@ -39,17 +65,16 @@ def properties():
     suite = unittest.TestLoader().loadTestsFromModule(module)
     ids = list(test_ids(suite)) if os.environ.get('FORMAL_COLLECT_IDS') == '1' else None
     collected = len(ids) if ids is not None else suite.countTestCases()
-    result = unittest.TextTestRunner().run(suite)
-    # A skipped subtest must not cancel an assertion failure in the same method.
-    failed = {id(getattr(test, 'test_case', test)) for test, _ in result.failures}
-    skipped = {id(getattr(test, 'test_case', test)) for test, _ in result.skipped}
-    skipped.update(id(test) for test, _ in result.expectedFailures)
-    omitted = len(skipped - failed)
-    executed = max(len(failed), result.testsRun - omitted)
-    counts = dict(collected=collected, executed=executed, skipped=min(omitted, collected - executed))
+    result = unittest.TextTestRunner(resultclass=VerdictResult).run(suite)
+    # A skipped or broken subtest must not cancel an assertion failure in the same method.
+    failed = cases(result.failures)
+    skipped = (cases(result.skipped) | cases(result.expectedFailures)) - failed
+    unjudged = skipped | (cases(result.errors) - failed)
+    executed = max(len(failed), result.testsRun - len(unjudged))
+    counts = dict(collected=collected, executed=executed, skipped=min(len(skipped), collected - executed))
     if failed:
-        if skipped:
-            return dict(status='failed', reason='위반과 함께 건너뛴 시험 또는 하위 사례가 있습니다', **counts)
+        if result.errors or result.skipped or result.expectedFailures:
+            return dict(status='failed', reason='위반과 함께 실행 오류 또는 건너뛴 시험·하위 사례가 있습니다', **counts)
         return dict(status='failed', **counts)
     if result.errors or result.unexpectedSuccesses:
         return dict(status='not_run', reason='테스트 준비·실행 오류 또는 예상하지 않은 성공', **counts)
@@ -67,11 +92,20 @@ def main():
     check = os.environ.pop('FORMAL_CHECK_ID')
     scope = os.environ.pop('FORMAL_SCOPE')
     files = set()
-    complete = True
+    complete = sys.argv[1:2] != ['--no-reuse']
+    sys.argv = sys.argv[1:] if complete else sys.argv[2:]
+    if not sys.argv:
+        sys.exit('사용법: formal_python.py [--no-reuse] 검사파일 [인수 ...]')
 
     def observe(event, args):
         nonlocal complete
-        if event in ('subprocess.Popen', 'os.system', 'os.spawn', 'os.exec', 'os.fork'):
+        if event == 'os.listdir':
+            # Import path cache fills are not directory queries by the check. Module opens are traced below.
+            caller = sys._getframe(1)
+            if caller.f_globals.get('__name__') in ('importlib._bootstrap_external', '_frozen_importlib_external'):
+                return
+            complete = False
+        elif event in ('os.scandir', 'subprocess.Popen', 'os.system', 'os.spawn', 'os.exec', 'os.fork'):
             complete = False
         if event != 'open' or not isinstance(args[0], (str, bytes)) or args[2] & os.O_WRONLY:
             return
@@ -83,7 +117,6 @@ def main():
         if path.is_file():
             files.add(path.relative_to(root).as_posix())
 
-    sys.argv = sys.argv[1:]
     sys.path[:0] = [str(Path(sys.argv[0]).resolve().parent), str(root)]
     sys.addaudithook(observe)
     try:

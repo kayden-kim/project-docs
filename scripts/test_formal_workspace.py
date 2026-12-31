@@ -22,6 +22,19 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def ci_checkout(root, env):
+    """Give the isolated CI checkout a real HEAD independent of any receipt."""
+    def git(*args):
+        return subprocess.check_output(['git', *args], cwd=root, env=env, text=True).strip()
+
+    git('init', '-q')
+    commit = git('-c', 'user.name=CI', '-c', 'user.email=ci@example.invalid',
+                 'commit-tree', git('write-tree'), '-m', 'verification fixture')
+    git('update-ref', 'HEAD', commit)
+    env['FORMAL_CI_JOB_ID'] = 'pipeline-42.attempt-2'
+    return {'commit': commit, 'job_id': env['FORMAL_CI_JOB_ID']}
+
+
 class WorkspaceTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

@@ -38,10 +38,7 @@ def check_commands(path, data, validator):
     formal.register_commands(data, path, path.is_relative_to(formal.PROPERTIES), owners, commands)
 
 
-def observe(commands, env, scope, *, partial, require_inventory):
-    _, required, contracts = formal.execution_policy(require_inventory=require_inventory)
-    if required and scope != 'properties-extended' and (unknown := commands.keys() - required[scope]):
-        raise ValueError(f'{scope}: 규칙 목록에 없는 검사: {sorted(unknown)}')
+def observe(commands, env, scope, contracts, *, partial):
     parent = Path('.work/tmp')
     parent.mkdir(parents=True, exist_ok=True)
     for check, argv in commands.items():
@@ -50,6 +47,8 @@ def observe(commands, env, scope, *, partial, require_inventory):
             tmp = Path(directory).resolve()
             contract = contracts.get(check, {})
             code, _ = formal.invoke_command(argv, env, scope, check, tmp, None, contract.get('policy', {}))
+            if code is None:
+                raise ValueError(f'{check}: 관찰 검사 제한 시간 {contract["policy"]["timeout_seconds"]}초 초과')
             item, _ = formal.adapter_result(tmp, check, code, contract)
             if item['status'] != 'passed':
                 raise ValueError(f'{check}: 관찰 실행이 통과하지 않았습니다 ({item.get("reason", item["status"])})')
@@ -79,6 +78,13 @@ def generate(args, scope, old, validator):
     if removed:
         raise ValueError(f'기존 검사를 자동 삭제하지 않습니다. 원본과 대조하세요: {sorted(removed)}')
     check_commands(path, data, validator)
+    observing = args.observe or args.observe_partial
+    if base or observing:
+        _, required, contracts = formal.execution_policy(require_inventory=observing and args.require_inventory)
+        if base:
+            formal.require_extension_ids(commands, base['commands'], required)
+        elif required and (unknown := commands.keys() - required[scope]):
+            raise ValueError(f'{scope}: 규칙 목록에 없는 검사: {sorted(unknown)}')
 
     files = formal.Workspace()
     if path.as_posix() not in files.names:
@@ -93,11 +99,12 @@ def generate(args, scope, old, validator):
         if len(argv) > 1 and argv[1] in ('scripts/formal_python.py', 'scripts/formal_native.py'):
             candidates.add(argv[1])
             if argv[1] == 'scripts/formal_python.py':
-                if len(argv) < 3:
+                entry = 3 if argv[2:3] == ['--no-reuse'] else 2
+                if len(argv) <= entry:
                     raise ValueError('Python 검사 파일이 필요합니다')
-                candidates.add(Path(argv[2]).as_posix())
+                candidates.add(Path(argv[entry]).as_posix())
             else:
-                if len(argv) < 5 or argv[2] not in ('rust', 'node', 'junit') or argv[3] != '--':
+                if len(argv) < 5 or argv[2] not in ('rust', 'node', 'junit', 'go') or argv[3] != '--':
                     raise ValueError('네이티브 어댑터 종류와 -- 뒤의 도구 명령을 확인하세요')
                 tools.add(argv[4])
 
@@ -113,10 +120,9 @@ def generate(args, scope, old, validator):
     missing = candidates - files.names
     if missing:
         raise ValueError(f'Git 작업 트리에 없는 명령 입력: {sorted(missing)}')
-    if args.observe or args.observe_partial:
+    if observing:
         env = formal.environment({'env': [*base.get('env', []), *data.get('env', [])]})
-        candidates.update(observe(commands, env, scope, partial=args.observe_partial,
-                                  require_inventory=args.require_inventory))
+        candidates.update(observe(commands, env, scope, contracts, partial=args.observe_partial))
         missing = candidates - files.names
         if missing:
             raise ValueError(f'Git 작업 트리에 없는 관찰 입력: {sorted(missing)}')
