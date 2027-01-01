@@ -138,6 +138,8 @@ class ProductTest(unittest.TestCase):
         self.assertEqual(pair['activity_changes'], {'human': {'before_only': ['investigate'], 'after_only': ['edit']}})
         self.assertTrue(pair['blocked'])
         self.assertIsNone(pair['delta']['human'])
+        self.assertEqual(pair['not_measured']['human'], '활동 불일치')
+        self.assertEqual(pair['not_measured']['agent'], '완료 구간 없음: retry, retry-v2')
         self.assertEqual(pair['costs']['before']['human']['elapsed_seconds'], 60)
 
         # Splitting one activity into multiple intervals or assigning it to a new worker is not a change of scope.
@@ -209,6 +211,8 @@ class RecordingTest(unittest.TestCase):
         result = self.cli('--compare', path)['pairs'][0]
         self.assertEqual(result['delta']['human'], {'actor_seconds': -80, 'elapsed_seconds': -20})
         self.assertIsNone(result['delta']['agent'])
+        self.assertEqual(result['not_measured']['agent'], '완료 구간 없음: retry')
+        self.assertNotIn('human', result['not_measured'])
         self.assertEqual(result['costs']['after']['agent']['actor_seconds'], 40)
         for changes in (dict(scope=['lost']), dict(detected=[]), dict(detected=['other']), dict(change='not-recorded')):
             with self.subTest(changes=changes):
@@ -245,6 +249,32 @@ class RecordingTest(unittest.TestCase):
         report = self.cli()
         self.assertEqual(report['unfinished'], [])
         self.assertGreater(report['changes']['retry']['human']['actor_seconds'], 0)
+
+    def test_records_kept_in_separate_files_are_read_as_one_without_double_counting(self):
+        self.file.parent.mkdir()
+        before = dict(WORK, product='shop')
+        after = dict(before, change='retry-v2', start=at(60).isoformat(), end=at(100).isoformat())
+        other = self.file.with_name('later.json')
+        self.file.write_text(json.dumps([before]), encoding='utf-8')
+        other.write_text(json.dumps([after, before]), encoding='utf-8')
+        side = dict(change='retry', evidence='run-1', scope=['lost'], detected=['double'])
+        plan = self.file.with_name('pairs.json')
+        plan.write_text(json.dumps(dict(product='shop', rule='credit', adopted_at=at(60).isoformat(), pairs=[
+            dict(basis='같은 규칙', before=side, after=dict(side, change='retry-v2', evidence='run-2'))])),
+            encoding='utf-8')
+
+        def cli(*args):
+            return subprocess.run([sys.executable, '-B', str(SCRIPT), str(self.file), str(other), '--rule', 'credit',
+                                   *args], capture_output=True, encoding='utf-8', timeout=30)
+
+        done = cli('--compare', str(plan))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        pair = json.loads(done.stdout)['pairs'][0]
+        self.assertEqual(pair['costs']['before']['human']['actor_seconds'], 60)
+        self.assertEqual(pair['delta']['human']['actor_seconds'], -20)
+        kept = self.file.read_bytes(), other.read_bytes()
+        self.assertEqual(cli(*starting()).returncode, 2)
+        self.assertEqual((self.file.read_bytes(), other.read_bytes()), kept)
 
     def test_recorded_product_binds_the_comparison(self):
         def record(change, *product):

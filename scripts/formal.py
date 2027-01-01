@@ -7,7 +7,6 @@
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from functools import partial
 from itertools import chain, groupby
 import hashlib
 import json
@@ -27,7 +26,7 @@ from jsonschema.exceptions import SchemaError, ValidationError
 sys.dont_write_bytecode = True
 from formal_contract import (RESULT_OPTIONS, SUBSYSTEM, catalog, design_folders, design_target, fields,
                              pass_problem, read, read_inventory, runner_batch, serial_checks, text, validate_counts,
-                             validate_workload)
+                             validate_workload, workload_ms)
 from formal_workspace import Workspace, ci_identity, file_hash
 
 
@@ -54,12 +53,10 @@ def case_cost(workload):
     """Use measured totals only. A generator discard is not a product rejection."""
     cases, rejected = workload.get('cases'), workload.get('rejected')
     attempts = cases + rejected if rejected is not None else None
-    return {
-        'cases': cases, 'rejected': rejected,
-        'rejection_percent': round(100 * rejected / attempts, 4) if attempts else None,
-        'setup_ms': workload['setup_ns'] / 1_000_000 if 'setup_ns' in workload else None,
-        'judge_ms': workload['judge_ns'] / 1_000_000 if 'judge_ns' in workload else None,
-    }
+    phases = workload_ms(workload)
+    return {'cases': cases, 'rejected': rejected,
+            'rejection_percent': round(100 * rejected / attempts, 4) if attempts else None,
+            'setup_ms': phases['setup_ms'], 'judge_ms': phases['judge_ms']}
 
 
 def strings(values, where):
@@ -816,8 +813,8 @@ def run_check(task, *, pending, fingerprints, scope, run_id, revision):
     return item, invalid
 
 
-def execute(pending, scope, revision, workers, serial, errors, retained):
-    records, fingerprints = {}, {}
+def execute(pending, scope, revision, workers, serial, errors, retained, executing):
+    records, fingerprints, timeline = {}, {}, {}
     tasks = []
     for name, (commands, _, keys) in pending.items():
         folder = OUTPUT / name
@@ -828,11 +825,17 @@ def execute(pending, scope, revision, workers, serial, errors, retained):
         # Log numbers are positions in the full manifest, even after partial selection.
         tasks.extend((name, index, check) for index, check in enumerate(commands, 1) if check not in retained)
 
-    run = partial(run_check, pending=pending, fingerprints=fingerprints, scope=scope, run_id=uuid4().hex,
-                  revision=revision)
+    run_id = uuid4().hex
+
+    def run(task):
+        start = perf_counter_ns()
+        item, invalid = run_check(task, pending=pending, fingerprints=fingerprints, scope=scope,
+                                  run_id=run_id, revision=revision)
+        return item, invalid, start, perf_counter_ns()
 
     def collect(group, results):
-        for (name, _, check), (item, invalid) in zip(group, results, strict=True):
+        for (name, _, check), (item, invalid, start, end) in zip(group, results, strict=True):
+            timeline[check] = {'start_ms': milliseconds(start - executing), 'end_ms': milliseconds(end - executing)}
             if invalid:
                 errors[name] = '결과 수집 오류'
             if item is not None:
@@ -846,7 +849,7 @@ def execute(pending, scope, revision, workers, serial, errors, retained):
             for exclusive, segment in groupby(tasks, key=lambda task: task[2] in serial):
                 group = list(segment)
                 collect(group, map(run, group) if exclusive else pool.map(run, group))
-    return records
+    return records, timeline
 
 
 def _save_counterexamples(records, inventory_hash, errors):
@@ -884,7 +887,8 @@ def execution_policy(*, require_inventory=False):
         if 'bindings' in contract:
             policy = contract['policy']
             if len(policy.get('required_predicates', policy.get('test_ids', ()))) == 1:
-                del contract['bindings'], contract['protected']
+                del contract['bindings']
+                contract.pop('protected', None)
     # A boundary inherits the parent rule's meaning. Sibling checks and the other axis do not.
     semantics = {key: {k: v for k, v in row.items() if k not in ('checks', 'bindings', 'coverage', 'note')}
                  for rows in groups['formal'].values() for key, row in rows.items()}
@@ -1001,7 +1005,7 @@ def dispatch(args, *, workspace=None):
         batch['selection'] = {'mode': mode, 'groups': sorted(pending)}
     executing = perf_counter_ns()
     if pending:
-        records = execute(pending, args.scope, revision, workers, serial, errors, retained)
+        records, timeline = execute(pending, args.scope, revision, workers, serial, errors, retained, executing)
     finished = perf_counter_ns()
     checked = finished
     if pending:
@@ -1054,7 +1058,7 @@ def dispatch(args, *, workspace=None):
         'executed': scheduled, 'reused': reused, 'excluded': excluded, 'reuse_percent': rate,
         'target': target, 'selection_percent': round(100 * scheduled / total, 2) if total else None,
         'elapsed_ms': milliseconds(perf_counter_ns() - start),
-        'jobs': workers, 'serial': sorted(serial),
+        'jobs': workers, 'serial': sorted(serial), 'timeline': timeline if pending else {},
         'reasons': reasons, 'unclassified_changes': sorted(shared.changed),
         'input_cost': {'collect': collected, 'recheck': rechecked, 'unclassified': unclassified},
     }

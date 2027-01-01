@@ -249,6 +249,48 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(self.report(1)['sides']['original']['inconclusive'], 1)
         self.assertEqual(self.comparison()['groups']['right_only'], ['1:D1'])
 
+    def cohorts(self, *extra, code=0):
+        path = self.output / 'history.json'
+        path.write_text(json.dumps(self.data), encoding='utf-8')
+        result = subprocess.run([sys.executable, '-B', CLI, path, *extra, '--cohorts'],
+                                capture_output=True, encoding='utf-8')
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return json.loads(result.stdout)['cohorts']
+
+    def test_cohorts_never_promote_a_later_detection_to_pre_discovery(self):
+        self.data['sides']['then']['provenance'] = 'pre-discovery'
+        self.data['defects']['D1']['discovery'] = {
+            'cutoff': self.cutoff, 'disclosed_at': DISCLOSED, 'record': 'INC-1',
+            'recipes': {'then': 'then.recipe.json'}}
+        report = self.cohorts()
+        self.assertEqual(report['provenance']['pre-discovery']['missed'], ['1:D1'])
+        self.assertEqual(report['provenance']['regression']['detected'], ['1:D1'])
+        then, regression = report['pairs']
+        self.assertEqual(then['excluded'], {'1:D1': {'pre-discovery': 'missed', 'then': 'absent'}})
+        self.assertEqual(regression['groups']['right_only'], ['1:D1'])
+
+        # An archive without a check fixed before the discovery stays unmeasured, whatever its later checks find.
+        report = self.cohorts(self.second_archive_without_discovery(), code=1)
+        self.assertEqual((report['total'], report['provenance']['pre-discovery']['absent']), (2, ['2:D2']))
+        self.assertEqual(report['provenance']['regression']['detected'], ['1:D1', '2:D2'])
+        self.assertEqual(report['pairs'][1]['excluded'], {'2:D2': {'pre-discovery': 'absent', 'regression': 'detected'}})
+
+    def second_archive_without_discovery(self):
+        path = self.second_archive()
+        data = json.loads(path.read_bytes())
+        del data['defects']['D2']['discovery']
+        data['sides'].pop('then')
+        data['defects']['D2']['sides'].pop('then')
+        data['runs'] = [run for run in data['runs'] if run['side'] != 'then']
+        path.write_text(json.dumps(data), encoding='utf-8')
+        return path
+
+    def test_a_cohort_does_not_claim_a_miss_while_one_of_its_checks_is_unjudged(self):
+        self.data['sides']['original'] = {'kind': 'unit', 'provenance': 'then'}
+        self.data['defects']['D1']['sides']['original'] = VIOLATION
+        report = self.cohorts(code=1)['provenance']
+        self.assertEqual((report['then']['inconclusive'], report['then']['missed']), (['1:D1'], []))
+
     def test_comparison_does_not_mix_provenance_or_recount_archives(self):
         self.assertIn('then=then, generated=regression', self.comparison(code=2))
         self.data['sides']['then']['provenance'] = 'regression'

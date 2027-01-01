@@ -1,0 +1,7 @@
+// Two modules: service imports ledger, which ../go holds. The test deploys it next to service.
+go 1.25
+
+use (
+	./ledger
+	./service
+)

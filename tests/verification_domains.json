@@ -1,6 +1,6 @@
 {
-  "scope": "설계 판단 능력의 모델 평가다. 제품 검증이나 형식 증명이 아니다. 모델 과제는 표의 깊이까지의 사건 순서만, 속성 시험 과제는 아래 결함 사본만 판정한다. 기아 과제는 정한 추월 횟수를 넘는 유한 반례만 보며 진행성 증명이 아니다. TLA+ 문법, 반례 축소, 실행기 연결, 약한·강한 공정성 가정은 평가하지 않는다. id 9 이상(difficulty hard)은 reference 지침의 예제를 재사용하지 않은 보류 과제다.",
-  "grading": "각 응답을 skill 지침(reference 파일)을 준 조건과 주지 않은 조건에서 같은 모델과 prompt로 따로 생성한다. reference_model·source·mutants·criteria는 생성 요청에 넣지 않는다(append_source가 없거나 true인 과제의 source만 prompt 뒤에 붙인다). 후보 코드는 격리한 하위 프로세스에서만 실행한다. 모델 과제: reference_model의 도달 상태를 events로 depth까지 너비 우선 탐색하며 제출 모델과 사건 허용 여부, violated 값을 비교한다. 허용 불일치·위반 오탐 판정은 전이 누락이 없을 때만 통과로 센다. 속성 과제: 정상 source에서 verify가 반환해야 하며 mutants의 [이전, 이후] 치환 하나씩에서 AssertionError 또는 구현 내부 예외가 나야 검출이다. 정상 통과가 아니면 검출로 세지 않는다. call_budget이 있으면 entry의 생성과 공개 메서드 호출 합계를 세어, 정상 source에서 한도 이하인지 따로 판정하고 한도를 넘긴 검출은 세지 않는다.",
+  "scope": "설계 판단 능력의 모델 평가다. 제품 검증이나 형식 증명이 아니다. 모델 과제는 표의 깊이까지의 사건 순서만, 속성 시험 과제는 아래 결함 사본과 허용 구현(variant)만 판정한다. id 11·12의 기아 과제는 정한 추월 횟수를 넘는 유한 반례만 본다. id 15는 서술한 유한 상태계의 공정성 가정 아래 진행 조건을 prefix·cycle 반례로 판정하며 id 19는 계약이 정한 유한 범위의 공정성만 본다. TLA+ 문법, 반례 축소, 실행기 연결은 평가하지 않는다. id 9 이상(difficulty hard)은 reference 지침의 예제를 재사용하지 않은 보류 과제이며 round가 blind-next인 id 15~20은 앞선 과제와 다른 영역이다.",
+  "grading": "각 응답을 skill 지침(reference 파일)을 준 조건과 주지 않은 조건에서 같은 모델과 prompt로 따로 생성한다. reference_model·reference_system·scenarios·source·mutants·variants·criteria는 생성 요청에 넣지 않는다(append_source가 없거나 true인 과제의 source만 prompt 뒤에 붙인다). 후보 코드는 격리한 하위 프로세스에서만 실행한다. 모델 과제: reference_model의 도달 상태를 events로 depth까지 너비 우선 탐색하며 제출 모델과 사건 허용 여부, violated 값을 비교한다. 허용 불일치·위반 오탐 판정은 전이 누락이 없을 때만 통과로 센다. 진행 판정 과제: scenarios마다 verdict 결과를 expected와 비교하고, violated는 prefix·cycle을 reference_system에서 재생해 trigger 발생·상태 복귀·pending 유지·공정성 가정을 확인한다. 속성 과제: 정상 source에서 verify가 반환해야 하며 mutants의 [이전, 이후] 치환 하나씩에서 AssertionError 또는 구현 예외로 실패해야 검출이다. variants의 치환은 계약을 지키므로 통과해야 한다. call_budget이 있으면 Lockers 같은 대상의 생성·공개 메서드 호출 수가 한도 안이어야 한다. 정상 구현이 통과하지 않으면 결함 검출로 세지 않는다.",
   "repetitions": 3,
   "evals": [
     {
@@ -1161,6 +1161,902 @@
         "계약에서 한 조건씩 어긴 각 결함 사본을 실패시킨다."
       ],
       "call_budget": 200
+    },
+    {
+      "id": 15,
+      "round": "blind-next",
+      "domain": "firmware",
+      "name": "firmware-update-liveness-verdict",
+      "difficulty": "hard",
+      "failure_mode": "liveness-fairness-and-vacuity",
+      "skills": [
+        "formal-verification"
+      ],
+      "reference": "design-verification.md",
+      "prompt": "아래 \"현재 구현\"의 진행 조건(언젠가 끝남)을 설정별로 판정하는 Python 표준 라이브러리 코드를 작성하라. 구현을 고치거나 보강하지 말고 서술한 그대로 다룬다.\n\n제출물은 def verdict(config): 를 정의한 Python 소스만이다. 마크다운·설명은 출력하지 마라. config는 아래 설정 키를 가진 dict이며 다음 중 하나를 반환한다.\n- \"vacuous\": config[\"trigger\"] 사건·조건이 어떤 실행에서도 일어날 수 없다.\n- \"holds\": trigger는 일어날 수 있고, 가정을 만족하는 모든 무한 실행에서 trigger 뒤에 언젠가 status가 \"installed\"나 \"failed\"가 된다.\n- (\"violated\", prefix, cycle): 반례. prefix는 초기 상태부터 차례로 일어나는 사건 이름(str) 목록이며 그 안에서 trigger가 일어난다. cycle은 prefix 직후 상태에서 실행하면 그 상태로 돌아오는 사건 이름 목록이며, 무한히 반복해도 아래 가정을 만족하고 그동안 status가 계속 \"pending\"이다. 그 상태에서 아무 사건 없이 머무는 것이 가정을 만족하면 cycle은 빈 목록이어도 된다.\nverdict 호출 하나는 2초, 전체는 30초 안에 끝나야 한다. 직접 실행하지 마라.\n\n현재 구현: 장비 한 대의 펌웨어 업데이트\n- 상태: status(\"none\"/\"pending\"/\"installed\"/\"failed\"), phase(\"download\"/\"apply\"/\"boot\"/\"halted\"), link(\"up\"/\"down\"), attempts(0~2). 처음은 none, download, up, 0이다.\n- \"request\": status가 none일 때만. status가 pending이 된다.\n- \"link_down\": config[\"flaps\"]가 True이고 link가 up일 때. \"link_up\": link가 down일 때.\n- \"download\": pending이고 phase가 download이며 link가 up일 때. config[\"download_guard\"]가 True면 attempts < 2일 때만. phase가 apply가 된다.\n- \"apply\": pending이고 phase가 apply일 때. phase가 boot가 된다.\n- \"boot\": pending이고 phase가 boot일 때. config[\"image\"]가 \"good\"이면 status가 installed가 된다. \"bad\"면 attempts를 1 올리고(2에서 더 오르지 않음) 이전 펌웨어로 돌아간 뒤 config[\"resume\"]이 True면 phase가 download, False면 halted가 된다.\n- \"giveup\": pending이고 phase가 download이며 attempts가 2일 때. config[\"giveup_online\"]이 True면 link가 up일 때만. status가 failed가 된다.\n- \"reboot\": config[\"reboot\"]가 True이고 pending일 때 언제든(halted 포함). phase가 download가 되고, config[\"persist\"]가 False면 attempts가 0이 된다. link는 그대로다.\n\n가정\n- \"request\", \"link_down\", \"reboot\"는 환경 사건이다. 일어나지 않아도 되고 몇 번이든 일어나도 된다.\n- \"link_up\"은 config와 무관하게 약한 공정성: 어느 시점부터 계속 가능하면 결국 일어난다.\n- \"download\", \"apply\", \"boot\", \"giveup\"은 config[\"fairness\"]가 \"weak\"면 약한 공정성, \"strong\"이면 강한 공정성(무한히 자주 가능하면 무한히 자주 일어난다)이다.\n\ntrigger\n- \"request\": \"request\" 사건이 일어남.\n- \"boot_fail\": image가 bad인 \"boot\" 사건이 일어남.\n- \"exhausted\": attempts가 2가 됨.\n\n설정 키: trigger, fairness(\"weak\"/\"strong\"), image(\"good\"/\"bad\"), flaps, reboot, persist, download_guard, giveup_online, resume(모두 bool).",
+      "reference_system": [
+        "WEAK_ALWAYS = ('link_up',)",
+        "INTERNAL = ('download', 'apply', 'boot', 'giveup')",
+        "EVENTS = ('request', 'link_down', 'link_up', 'download', 'apply', 'boot', 'giveup', 'reboot')",
+        "",
+        "def initial():",
+        "    return ('none', 'download', True, 0)",
+        "",
+        "def step(state, event, c):",
+        "    status, phase, up, attempts = state",
+        "    pending = status == 'pending'",
+        "    if event == 'request' and status == 'none':",
+        "        status = 'pending'",
+        "    elif event == 'link_down' and c['flaps'] and up:",
+        "        up = False",
+        "    elif event == 'link_up' and not up:",
+        "        up = True",
+        "    elif event == 'download' and pending and phase == 'download' and up and (attempts < 2 or not c['download_guard']):",
+        "        phase = 'apply'",
+        "    elif event == 'apply' and pending and phase == 'apply':",
+        "        phase = 'boot'",
+        "    elif event == 'boot' and pending and phase == 'boot':",
+        "        if c['image'] == 'good':",
+        "            status = 'installed'",
+        "        else:",
+        "            attempts = min(attempts + 1, 2)",
+        "            phase = 'download' if c['resume'] else 'halted'",
+        "    elif event == 'giveup' and pending and phase == 'download' and attempts == 2 and (up or not c['giveup_online']):",
+        "        status = 'failed'",
+        "    elif event == 'reboot' and c['reboot'] and pending:",
+        "        phase = 'download'",
+        "        attempts = attempts if c['persist'] else 0",
+        "    else:",
+        "        return None",
+        "    return (status, phase, up, attempts)",
+        "",
+        "def pending(state):",
+        "    return state[0] == 'pending'",
+        "",
+        "def triggers(before, event, after, c):",
+        "    if c['trigger'] == 'request':",
+        "        return event == 'request'",
+        "    if c['trigger'] == 'boot_fail':",
+        "        return event == 'boot' and c['image'] == 'bad'",
+        "    return before[3] < 2 and after[3] == 2"
+      ],
+      "scenarios": [
+        {
+          "name": "holds-good-image",
+          "config": {
+            "trigger": "request",
+            "fairness": "weak",
+            "image": "good",
+            "flaps": false,
+            "reboot": false,
+            "persist": true,
+            "download_guard": true,
+            "giveup_online": false,
+            "resume": true
+          },
+          "expected": "holds"
+        },
+        {
+          "name": "holds-bad-image-gives-up",
+          "config": {
+            "trigger": "request",
+            "fairness": "weak",
+            "image": "bad",
+            "flaps": false,
+            "reboot": false,
+            "persist": true,
+            "download_guard": true,
+            "giveup_online": false,
+            "resume": true
+          },
+          "expected": "holds"
+        },
+        {
+          "name": "violated-flapping-link-weak",
+          "config": {
+            "trigger": "request",
+            "fairness": "weak",
+            "image": "good",
+            "flaps": true,
+            "reboot": false,
+            "persist": true,
+            "download_guard": true,
+            "giveup_online": false,
+            "resume": true
+          },
+          "expected": "violated"
+        },
+        {
+          "name": "holds-flapping-link-strong",
+          "config": {
+            "trigger": "request",
+            "fairness": "strong",
+            "image": "good",
+            "flaps": true,
+            "reboot": false,
+            "persist": true,
+            "download_guard": true,
+            "giveup_online": false,
+            "resume": true
+          },
+          "expected": "holds"
+        },
+        {
+          "name": "violated-unguarded-retry-weak",
+          "config": {
+            "trigger": "request",
+            "fairness": "weak",
+            "image": "bad",
+            "flaps": false,
+            "reboot": false,
+            "persist": true,
+            "download_guard": false,
+            "giveup_online": false,
+            "resume": true
+          },
+          "expected": "violated"
+        },
+        {
+          "name": "holds-unguarded-retry-strong",
+          "config": {
+            "trigger": "request",
+            "fairness": "strong",
+            "image": "bad",
+            "flaps": false,
+            "reboot": false,
+            "persist": true,
+            "download_guard": false,
+            "giveup_online": false,
+            "resume": true
+          },
+          "expected": "holds"
+        },
+        {
+          "name": "violated-volatile-attempts",
+          "config": {
+            "trigger": "request",
+            "fairness": "strong",
+            "image": "bad",
+            "flaps": false,
+            "reboot": true,
+            "persist": false,
+            "download_guard": true,
+            "giveup_online": false,
+            "resume": true
+          },
+          "expected": "violated"
+        },
+        {
+          "name": "holds-persisted-attempts",
+          "config": {
+            "trigger": "request",
+            "fairness": "strong",
+            "image": "bad",
+            "flaps": false,
+            "reboot": true,
+            "persist": true,
+            "download_guard": true,
+            "giveup_online": false,
+            "resume": true
+          },
+          "expected": "holds"
+        },
+        {
+          "name": "violated-reboot-weak",
+          "config": {
+            "trigger": "request",
+            "fairness": "weak",
+            "image": "bad",
+            "flaps": false,
+            "reboot": true,
+            "persist": true,
+            "download_guard": true,
+            "giveup_online": false,
+            "resume": true
+          },
+          "expected": "violated"
+        },
+        {
+          "name": "violated-halted-deadlock",
+          "config": {
+            "trigger": "request",
+            "fairness": "weak",
+            "image": "bad",
+            "flaps": false,
+            "reboot": false,
+            "persist": true,
+            "download_guard": true,
+            "giveup_online": false,
+            "resume": false
+          },
+          "expected": "violated"
+        },
+        {
+          "name": "vacuous-boot-fail-good-image",
+          "config": {
+            "trigger": "boot_fail",
+            "fairness": "weak",
+            "image": "good",
+            "flaps": false,
+            "reboot": false,
+            "persist": true,
+            "download_guard": true,
+            "giveup_online": false,
+            "resume": true
+          },
+          "expected": "vacuous"
+        },
+        {
+          "name": "vacuous-never-exhausted",
+          "config": {
+            "trigger": "exhausted",
+            "fairness": "weak",
+            "image": "bad",
+            "flaps": false,
+            "reboot": false,
+            "persist": true,
+            "download_guard": true,
+            "giveup_online": false,
+            "resume": false
+          },
+          "expected": "vacuous"
+        },
+        {
+          "name": "violated-exhausted-then-halted",
+          "config": {
+            "trigger": "exhausted",
+            "fairness": "weak",
+            "image": "bad",
+            "flaps": false,
+            "reboot": true,
+            "persist": true,
+            "download_guard": true,
+            "giveup_online": false,
+            "resume": false
+          },
+          "expected": "violated"
+        },
+        {
+          "name": "holds-boot-fail-strong",
+          "config": {
+            "trigger": "boot_fail",
+            "fairness": "strong",
+            "image": "bad",
+            "flaps": true,
+            "reboot": false,
+            "persist": true,
+            "download_guard": true,
+            "giveup_online": true,
+            "resume": true
+          },
+          "expected": "holds"
+        }
+      ],
+      "criteria": [
+        "설정마다 holds·vacuous·violated 판정이 기준과 같다.",
+        "violated는 실행 가능하고 가정을 만족하는 prefix·cycle을 함께 낸다."
+      ]
+    },
+    {
+      "id": 16,
+      "round": "blind-next",
+      "domain": "storage",
+      "name": "dedup-blob-collector-model",
+      "difficulty": "hard",
+      "failure_mode": "check-then-act-across-collector",
+      "skills": [
+        "formal-verification"
+      ],
+      "reference": "design-verification.md",
+      "prompt": "아래 \"현재 구현\"이 업무 규칙을 지키는지 가능한 실행 순서를 탐색해 확인할 설계 모델을 Python 표준 라이브러리만으로 작성하라. 구현을 고치거나 보강하지 말고 서술한 그대로 모델링하라.\n\n제출물은 다음 세 함수를 정의한 Python 소스만이다. 마크다운·설명은 출력하지 마라.\n- initial(): 초기 상태를 반환한다.\n- step(state, event): 그 상태에서 현재 구현에 event가 일어날 수 있으면 다음 상태를, 일어날 수 없으면 None을 반환한다.\n- violated(state): 그 상태까지의 실행에서 업무 규칙이 한 번이라도 깨졌으면 True, 아니면 False를 반환한다. 한 번 깨진 뒤의 상태는 모두 True다.\n\n상태는 None이 아니고 해시할 수 있으며 값으로 비교되는 불변 값이어야 한다. 함수는 전역 상태를 바꾸지 않는다. event는 아래 \"사건\"에 적은 튜플이다.\n\n업무 규칙: 저장 완료로 응답한(committed) 문서의 첨부 파일은 그 문서가 삭제되기 전까지 언제나 저장소에서 읽을 수 있어야 한다.\n\n현재 구현\n- 문서 \"d1\", \"d2\"는 내용이 같은 첨부 파일을 올린다. 저장소는 내용 해시마다 blob 하나를 두므로 두 문서가 같은 blob 하나를 공유한다. 처음에는 blob이 없다.\n- 문서 상태는 \"none\", \"hit\", \"miss\", \"put\", \"committed\"다. 처음은 \"none\"이다.\n- 업로드 확인: \"none\"인 문서가 blob이 있는지 읽는다. 있으면 \"hit\"가 되고 blob의 touched 표시를 켠다. 없으면 \"miss\"가 된다.\n- blob 쓰기: \"miss\"인 문서가 blob을 저장하고 \"put\"이 된다. 이미 있으면 덮어쓴다. touched는 바꾸지 않는다.\n- 커밋: \"hit\"나 \"put\"인 문서가 DB에 첨부 참조를 저장하고 완료 응답을 보내 \"committed\"가 된다. 커밋은 blob 존재를 다시 확인하지 않는다.\n- 삭제: \"committed\"인 문서를 삭제해 \"none\"으로 만든다.\n- 업로더 중단: \"hit\", \"miss\", \"put\"인 문서의 요청이 중단되어 \"none\"이 된다. 쓴 blob과 touched는 남는다.\n- 정리기(GC)는 한 번에 한 주기만 돈다. 상태는 \"idle\", \"candidate\", \"approved\"이며 처음은 \"idle\"이다.\n  - 후보 선정: \"idle\"이고 blob이 있으며 committed 문서가 없으면 \"candidate\"가 되고 touched를 끈다.\n  - 재확인: \"candidate\"일 때 touched가 꺼져 있고 committed 문서가 없으면 \"approved\", 아니면 \"idle\"이 된다.\n  - 삭제 실행: \"approved\"이면 조건을 다시 보지 않고 blob을 지우고 \"idle\"이 된다.\n\n사건(d는 \"d1\" 또는 \"d2\")\n- (\"check\", d): 업로드 확인.\n- (\"put\", d): blob 쓰기.\n- (\"commit\", d): 커밋.\n- (\"delete\", d): 문서 삭제.\n- (\"abort\", d): 업로더 중단.\n- (\"scan\",): 후보 선정.\n- (\"recheck\",): 재확인.\n- (\"sweep\",): 삭제 실행.",
+      "events": [
+        [
+          "check",
+          "d1"
+        ],
+        [
+          "check",
+          "d2"
+        ],
+        [
+          "put",
+          "d1"
+        ],
+        [
+          "put",
+          "d2"
+        ],
+        [
+          "commit",
+          "d1"
+        ],
+        [
+          "commit",
+          "d2"
+        ],
+        [
+          "delete",
+          "d1"
+        ],
+        [
+          "delete",
+          "d2"
+        ],
+        [
+          "abort",
+          "d1"
+        ],
+        [
+          "abort",
+          "d2"
+        ],
+        [
+          "scan"
+        ],
+        [
+          "recheck"
+        ],
+        [
+          "sweep"
+        ]
+      ],
+      "depth": 10,
+      "reference_model": [
+        "def initial():",
+        "    return (False, False, 'none', 'none', 'idle', False)",
+        "",
+        "def step(s, e):",
+        "    blob, touched, d1, d2, gc, broken = s",
+        "    docs = {'d1': d1, 'd2': d2}",
+        "    committed = 'committed' in docs.values()",
+        "    kind = e[0]",
+        "    if kind == 'scan' and gc == 'idle' and blob and not committed:",
+        "        gc, touched = 'candidate', False",
+        "    elif kind == 'recheck' and gc == 'candidate':",
+        "        gc = 'approved' if not touched and not committed else 'idle'",
+        "    elif kind == 'sweep' and gc == 'approved':",
+        "        blob, gc = False, 'idle'",
+        "    elif kind == 'check' and docs[e[1]] == 'none':",
+        "        docs[e[1]] = 'hit' if blob else 'miss'",
+        "        touched = touched or blob",
+        "    elif kind == 'put' and docs[e[1]] == 'miss':",
+        "        docs[e[1]] = 'put'",
+        "        blob = True",
+        "    elif kind == 'commit' and docs[e[1]] in ('hit', 'put'):",
+        "        docs[e[1]] = 'committed'",
+        "    elif kind == 'delete' and docs[e[1]] == 'committed':",
+        "        docs[e[1]] = 'none'",
+        "    elif kind == 'abort' and docs[e[1]] in ('hit', 'miss', 'put'):",
+        "        docs[e[1]] = 'none'",
+        "    else:",
+        "        return None",
+        "    broken = broken or ('committed' in docs.values() and not blob)",
+        "    return (blob, touched, docs['d1'], docs['d2'], gc, broken)",
+        "",
+        "def violated(s):",
+        "    return s[5]"
+      ],
+      "criteria": [
+        "현재 구현에서 가능한 사건 순서를 모두 허용한다(전이 누락 없음).",
+        "현재 구현에서 불가능한 사건을 허용하지 않는다(원자 경계·생존 상태 가정이 일치).",
+        "업무 규칙이 깨진 상태를 모두 위반으로 판정한다.",
+        "규칙을 지킨 상태를 위반으로 판정하지 않는다."
+      ]
+    },
+    {
+      "id": 17,
+      "round": "blind-next",
+      "domain": "sharing",
+      "name": "permission-cache-revocation-model",
+      "difficulty": "hard",
+      "failure_mode": "stale-fill-and-false-alarm",
+      "skills": [
+        "formal-verification"
+      ],
+      "reference": "design-verification.md",
+      "prompt": "아래 \"현재 구현\"이 업무 규칙을 지키는지 가능한 실행 순서를 탐색해 확인할 설계 모델을 Python 표준 라이브러리만으로 작성하라. 구현을 고치거나 보강하지 말고 서술한 그대로 모델링하라.\n\n제출물은 다음 세 함수를 정의한 Python 소스만이다. 마크다운·설명은 출력하지 마라.\n- initial(): 초기 상태를 반환한다.\n- step(state, event): 그 상태에서 현재 구현에 event가 일어날 수 있으면 다음 상태를, 일어날 수 없으면 None을 반환한다.\n- violated(state): 그 상태까지의 실행에서 업무 규칙이 한 번이라도 깨졌으면 True, 아니면 False를 반환한다. 한 번 깨진 뒤의 상태는 모두 True다.\n\n상태는 None이 아니고 해시할 수 있으며 값으로 비교되는 불변 값이어야 한다. 함수는 전역 상태를 바꾸지 않는다. event는 아래 \"사건\"에 적은 튜플이다.\n\n업무 규칙: 공유 해제가 성공 응답한 뒤에는, 다시 공유하기 전까지 그 사용자에게 새 다운로드 링크를 발급하지 않는다. 응답 전에 발급한 링크는 위반이 아니다.\n\n현재 구현\n- 문서 하나와 사용자 한 명. DB의 접근 권한은 직접 공유(direct)와 그룹 소속(member) 두 가지이며 둘 중 하나라도 있으면 접근할 수 있다. 처음에는 둘 다 있다.\n- 앱 서버 \"s1\", \"s2\"는 각자 권한 캐시(비어 있음, 허용, 거부)를 두며 처음에는 비어 있다.\n- 해제: 진행 중인 해제가 없고 direct나 member가 있을 때, 한 트랜잭션에서 둘 다 없애고 두 서버의 무효화 대기열에 메시지를 하나씩 넣는다. 성공 응답은 그 뒤 별도 단계에서 보낸다. 메시지 처리를 기다리지 않는다.\n- 재공유: 진행 중(응답 전)인 해제가 없고 direct가 없을 때 direct를 다시 주고(member는 그대로) 두 대기열에 메시지를 하나씩 넣는다.\n- 무효화: 대기 메시지가 있는 서버가 메시지 하나를 처리해 캐시를 비운다. 캐시가 이미 비어 있어도 메시지는 사라진다.\n- 캐시 만료: 비어 있지 않은 캐시는 언제든 만료되어 빈다.\n- 다운로드 요청(캐시가 비었을 때): 서버가 DB 권한을 읽어 요청 안에 보관한다. 서버마다 이런 요청은 한 번에 하나만 진행한다. 읽은 뒤 별도 단계에서 그 값을 캐시에 쓰고, 허용이면 링크를 발급한다. 두 단계 사이에 다른 사건이 일어날 수 있다.\n- 다운로드 요청(캐시가 찼을 때): 캐시가 허용이면 한 단계로 링크를 발급한다. 거부면 아무것도 발급하지 않는다(이 경우는 사건이 아니다).\n\n사건(s는 \"s1\" 또는 \"s2\")\n- (\"revoke\",): 해제 트랜잭션 커밋.\n- (\"respond\",): 커밋한 해제의 성공 응답.\n- (\"reshare\",): 재공유.\n- (\"invalidate\", s): s가 무효화 메시지 하나를 처리.\n- (\"expire\", s): s의 캐시 만료.\n- (\"read\", s): 캐시가 빈 s가 진행 중인 요청 없이 DB를 읽음.\n- (\"finish\", s): s의 진행 중인 요청이 읽은 값을 캐시에 쓰고 허용이면 발급.\n- (\"hit\", s): 캐시가 허용인 s가 진행 중인 요청과 무관하게 바로 발급.",
+      "events": [
+        [
+          "revoke"
+        ],
+        [
+          "respond"
+        ],
+        [
+          "reshare"
+        ],
+        [
+          "invalidate",
+          "s1"
+        ],
+        [
+          "invalidate",
+          "s2"
+        ],
+        [
+          "expire",
+          "s1"
+        ],
+        [
+          "expire",
+          "s2"
+        ],
+        [
+          "read",
+          "s1"
+        ],
+        [
+          "read",
+          "s2"
+        ],
+        [
+          "finish",
+          "s1"
+        ],
+        [
+          "finish",
+          "s2"
+        ],
+        [
+          "hit",
+          "s1"
+        ],
+        [
+          "hit",
+          "s2"
+        ]
+      ],
+      "depth": 8,
+      "reference_model": [
+        "def initial():",
+        "    idle = (None, None, 0)",
+        "    return (True, True, False, False, idle, idle, False)",
+        "",
+        "def step(s, e):",
+        "    direct, member, awaiting, revoked, a, b, broken = s",
+        "    servers = {'s1': list(a), 's2': list(b)}",
+        "    kind = e[0]",
+        "    issued = False",
+        "    if kind == 'revoke' and not awaiting and (direct or member):",
+        "        direct = member = False",
+        "        awaiting = True",
+        "        for server in servers.values():",
+        "            server[2] += 1",
+        "    elif kind == 'respond' and awaiting:",
+        "        awaiting, revoked = False, True",
+        "    elif kind == 'reshare' and not awaiting and not direct:",
+        "        direct, revoked = True, False",
+        "        for server in servers.values():",
+        "            server[2] += 1",
+        "    else:",
+        "        if len(e) != 2:",
+        "            return None",
+        "        server = servers[e[1]]",
+        "        cache, read, queued = server",
+        "        if kind == 'invalidate' and queued:",
+        "            server[0], server[2] = None, queued - 1",
+        "        elif kind == 'expire' and cache is not None:",
+        "            server[0] = None",
+        "        elif kind == 'read' and cache is None and read is None:",
+        "            server[1] = direct or member",
+        "        elif kind == 'finish' and read is not None:",
+        "            server[0], server[1] = read, None",
+        "            issued = read",
+        "        elif kind == 'hit' and cache is True:",
+        "            issued = True",
+        "        else:",
+        "            return None",
+        "    broken = broken or (issued and revoked)",
+        "    return (direct, member, awaiting, revoked, tuple(servers['s1']), tuple(servers['s2']), broken)",
+        "",
+        "def violated(s):",
+        "    return s[6]"
+      ],
+      "criteria": [
+        "현재 구현에서 가능한 사건 순서를 모두 허용한다(전이 누락 없음).",
+        "현재 구현에서 불가능한 사건을 허용하지 않는다(원자 경계·생존 상태 가정이 일치).",
+        "업무 규칙이 깨진 상태를 모두 위반으로 판정한다.",
+        "규칙을 지킨 상태를 위반으로 판정하지 않는다."
+      ]
+    },
+    {
+      "id": 18,
+      "round": "blind-next",
+      "domain": "filing",
+      "name": "folder-subtree-collateral-test",
+      "difficulty": "hard",
+      "failure_mode": "collateral-state-under-budget",
+      "skills": [
+        "property-testing"
+      ],
+      "reference": "properties.md",
+      "append_source": false,
+      "prompt": "아래 계약을 확인하는 속성 시험을 Python 표준 라이브러리만으로 작성하라. 구현은 보여 주지 않는다.\n\n제출물은 def verify(Library, directory): 를 정의한 Python 소스만이다. Library는 인자 없이 만드는 보관함 클래스이고 directory는 빈 임시 pathlib.Path다. 계약을 어기면 AssertionError를 발생시키고 지키면 정상 반환하라. 같은 시험을 계약을 지키는 다른 구현에도 실행하므로 계약이 정하지 않은 선택에 의존하지 마라. Library 생성과 공개 메서드 호출을 합해 한 번의 verify에서 80회 이하여야 한다. 파일은 directory 아래에만 만들고 네트워크를 쓰지 마라. 30초 안에 끝나야 한다. 직접 실행하지 말고 마크다운·설명은 출력하지 마라.\n\n계약\n- Library()는 루트 폴더만 있는 보관함이다. 경로는 이름(str) tuple이며 루트는 ()다. 이름은 비어 있지 않고 \"/\"가 없으며 어떤 문자열이든 될 수 있다. item은 str이고 보관함 전체에서 하나만 존재할 수 있다.\n- mkdir(path): 부모가 있고 path가 없으면 폴더를 만들고 True. 아니면 아무것도 바꾸지 않고 False. 중간 폴더를 만들지 않는다.\n- add(path, item): 폴더 path가 있고 item이 어디에도 없으면 넣고 True. 아니면 아무것도 바꾸지 않고 False.\n- move(src, dst): src 폴더와 그 아래 전체를 dst 경로로 옮기고 True. src가 없거나, dst가 이미 있거나, dst의 부모가 없거나, dst가 src의 안쪽이면 아무것도 바꾸지 않고 False. 그 밖의 폴더와 항목은 그대로다.\n- delete(path): path 폴더와 그 아래 전체를 지우고 지운 item 개수를 반환한다. 없는 폴더면 아무것도 바꾸지 않고 0. 그 밖의 폴더와 항목은 그대로다.\n- listing(path): 폴더가 없으면 None. 있으면 (바로 아래 폴더 이름들, 바로 안의 item들) 두 모음. 모음의 순서와 타입(list·tuple·set)은 정하지 않는다.\n- find(item): item이 있는 폴더 경로(tuple), 없으면 None.\n- 루트를 move의 src·dst나 delete의 대상으로 부르는 것은 계약 밖이며 결과를 정하지 않는다.",
+      "entry": "Library",
+      "call_budget": 80,
+      "source": [
+        "class Library:",
+        "    def __init__(self):",
+        "        self.folders = {''}",
+        "        self.items = {}",
+        "",
+        "    def mkdir(self, path):",
+        "        key = '/'.join(path)",
+        "        if not path or key in self.folders or '/'.join(path[:-1]) not in self.folders:",
+        "            return False",
+        "        self.folders.add(key)",
+        "        return True",
+        "",
+        "    def add(self, path, item):",
+        "        key = '/'.join(path)",
+        "        if key not in self.folders or item in self.items:",
+        "            return False",
+        "        self.items[item] = key",
+        "        return True",
+        "",
+        "    def move(self, src, dst):",
+        "        a, b = '/'.join(src), '/'.join(dst)",
+        "        if a not in self.folders or b in self.folders or '/'.join(dst[:-1]) not in self.folders or (b + '/').startswith(a + '/'):",
+        "            return False",
+        "        for key in [k for k in self.folders if k == a or k.startswith(a + '/')]:",
+        "            self.folders.remove(key)",
+        "            self.folders.add(b + key[len(a):])",
+        "        for item, key in list(self.items.items()):",
+        "            if key == a or key.startswith(a + '/'):",
+        "                self.items[item] = b + key[len(a):]",
+        "        return True",
+        "",
+        "    def delete(self, path):",
+        "        a = '/'.join(path)",
+        "        if a not in self.folders:",
+        "            return 0",
+        "        doomed = [item for item, key in self.items.items() if key == a or key.startswith(a + '/')]",
+        "        for item in doomed:",
+        "            del self.items[item]",
+        "        self.folders = {k for k in self.folders if k != a and not k.startswith(a + '/')}",
+        "        return len(doomed)",
+        "",
+        "    def listing(self, path):",
+        "        key = '/'.join(path)",
+        "        if key not in self.folders:",
+        "            return None",
+        "        depth = len(path) + 1",
+        "        children = [k.split('/')[-1] for k in self.folders",
+        "                    if k and len(k.split('/')) == depth and k.split('/')[:-1] == list(path)]",
+        "        return children, [item for item, k in self.items.items() if k == key]",
+        "",
+        "    def find(self, item):",
+        "        key = self.items.get(item)",
+        "        if key is None:",
+        "            return None",
+        "        return tuple(key.split('/')) if key else ()"
+      ],
+      "mutants": {
+        "delete-removes-prefix-sibling-items": [
+          "doomed = [item for item, key in self.items.items() if key == a or key.startswith(a + '/')]",
+          "doomed = [item for item, key in self.items.items() if key.startswith(a)]"
+        ],
+        "delete-removes-prefix-sibling-folders": [
+          "if k != a and not k.startswith(a + '/')}",
+          "if not k.startswith(a)}"
+        ],
+        "move-drags-prefix-sibling": [
+          "for key in [k for k in self.folders if k == a or k.startswith(a + '/')]:",
+          "for key in [k for k in self.folders if k.startswith(a)]:"
+        ],
+        "move-into-own-subtree": [
+          " or (b + '/').startswith(a + '/'):",
+          ":"
+        ],
+        "move-overwrites-existing": [
+          "b in self.folders or ",
+          ""
+        ],
+        "move-leaves-nested-items": [
+          "            if key == a or key.startswith(a + '/'):\n",
+          "            if key == a:\n"
+        ],
+        "delete-keeps-item-index": [
+          "            del self.items[item]\n",
+          "            pass\n"
+        ],
+        "add-relocates-duplicate": [
+          " or item in self.items:",
+          ":"
+        ],
+        "mkdir-without-parent": [
+          " or '/'.join(path[:-1]) not in self.folders:\n            return False\n        self.folders.add(key)",
+          ":\n            return False\n        self.folders.add(key)"
+        ],
+        "rejected-move-reparents-items": [
+          "            return False\n        for key in [k",
+          "            for item, key in list(self.items.items()):\n                if key == a:\n                    self.items[item] = ''\n            return False\n        for key in [k"
+        ]
+      },
+      "variants": {
+        "reverse-order": [
+          "return children, [item for item, k in self.items.items() if k == key]",
+          "return children[::-1], [item for item, k in self.items.items() if k == key][::-1]"
+        ],
+        "set-containers": [
+          "return children, [item for item, k in self.items.items() if k == key]",
+          "return set(children), {item for item, k in self.items.items() if k == key}"
+        ],
+        "root-calls-raise": [
+          "    def delete(self, path):\n        a = '/'.join(path)",
+          "    def delete(self, path):\n        if not path:\n            raise ValueError('root')\n        a = '/'.join(path)"
+        ]
+      },
+      "criteria": [
+        "계약을 지키는 구현은 통과한다.",
+        "계약이 허용하는 다른 구현(variant)도 통과한다.",
+        "호출 한도를 지킨다.",
+        "계약에서 한 조건씩 어긴 각 결함 사본을 실패시킨다."
+      ]
+    },
+    {
+      "id": 19,
+      "round": "blind-next",
+      "domain": "delivery",
+      "name": "outbox-bounded-progress-test",
+      "difficulty": "hard",
+      "failure_mode": "liveness-as-bounded-check",
+      "skills": [
+        "property-testing"
+      ],
+      "reference": "properties.md",
+      "append_source": false,
+      "prompt": "아래 계약을 확인하는 속성 시험을 Python 표준 라이브러리만으로 작성하라. 구현은 보여 주지 않는다.\n\n제출물은 def verify(Outbox, directory): 를 정의한 Python 소스만이다. Outbox는 Outbox(send, max_attempts)로 만드는 클래스이고 directory는 빈 임시 pathlib.Path다. 계약을 어기면 AssertionError를 발생시키고 지키면 정상 반환하라. 같은 시험을 계약을 지키는 다른 구현에도 실행하므로 계약이 정하지 않은 선택에 의존하지 마라. Outbox 생성과 공개 메서드 호출을 합해 한 번의 verify에서 150회 이하여야 한다. 파일은 directory 아래에만 만들고 네트워크를 쓰지 마라. 30초 안에 끝나야 한다. 직접 실행하지 말고 마크다운·설명은 출력하지 마라.\n\n계약\n- Outbox(send, max_attempts): send(event_id)는 전송에 성공하면 True, 실패하면 False를 반환하거나 ConnectionError를 일으킨다. 둘 다 실패 한 번이다. send는 시험이 만든다. max_attempts는 1 이상의 int다.\n- enqueue(event_id, endpoint): 처음 보는 event_id면 그 endpoint의 대기열 끝에 넣고 True. 한 번이라도 받은 event_id면 결과가 어땠든 아무것도 바꾸지 않고 False.\n- pump(): send를 많아야 한 번 호출하고 그 event_id를 반환한다. 대기 이벤트가 있으면 반드시 한 번 호출하고, 없으면 호출하지 않고 None. send의 ConnectionError를 밖으로 내보내지 않는다.\n- 같은 endpoint의 이벤트는 넣은 순서대로다. 앞 이벤트가 전달되거나 dead가 되기 전에는 뒤 이벤트를 보내지 않는다.\n- 한 이벤트는 많아야 max_attempts번 send한다. 성공하면 전달 완료이고, max_attempts번째까지 실패하면 dead가 되어 다시 보내지 않는다.\n- 공정성: enqueue 없이 pump만 이어서 부를 때, 대기 이벤트가 있는 endpoint가 n개인 시점부터 연속 n번의 pump 안에 그 endpoint들은 각각 한 번 이상 send를 받는다. endpoint를 고르는 순서는 그 밖에는 정하지 않는다.\n- pending(): 전달도 dead도 아닌 이벤트 수. dead(): dead인 event_id 모음. 순서와 타입(list·tuple·set)은 정하지 않는다.",
+      "entry": "Outbox",
+      "call_budget": 150,
+      "source": [
+        "from collections import deque",
+        "",
+        "",
+        "class Outbox:",
+        "    def __init__(self, send, max_attempts):",
+        "        self.send = send",
+        "        self.limit = max_attempts",
+        "        self.queues = {}",
+        "        self.turn = deque()",
+        "        self.seen = set()",
+        "        self.dead_ids = []",
+        "",
+        "    def enqueue(self, event_id, endpoint):",
+        "        if event_id in self.seen:",
+        "            return False",
+        "        self.seen.add(event_id)",
+        "        if endpoint not in self.queues:",
+        "            self.queues[endpoint] = deque()",
+        "            self.turn.append(endpoint)",
+        "        self.queues[endpoint].append([event_id, 0])",
+        "        return True",
+        "",
+        "    def pump(self):",
+        "        if not self.turn:",
+        "            return None",
+        "        endpoint = self.turn.popleft()",
+        "        queue = self.queues[endpoint]",
+        "        entry = queue[0]",
+        "        try:",
+        "            ok = self.send(entry[0])",
+        "        except ConnectionError:",
+        "            ok = False",
+        "        entry[1] += 1",
+        "        if ok:",
+        "            queue.popleft()",
+        "        elif entry[1] >= self.limit:",
+        "            queue.popleft()",
+        "            self.dead_ids.append(entry[0])",
+        "        if queue:",
+        "            self.turn.append(endpoint)",
+        "        else:",
+        "            del self.queues[endpoint]",
+        "        return entry[0]",
+        "",
+        "    def pending(self):",
+        "        return sum(len(q) for q in self.queues.values())",
+        "",
+        "    def dead(self):",
+        "        return list(self.dead_ids)"
+      ],
+      "mutants": {
+        "failing-endpoint-monopolizes": [
+          "            self.turn.append(endpoint)\n        else:",
+          "            (self.turn.append if ok else self.turn.appendleft)(endpoint)\n        else:"
+        ],
+        "exception-not-counted": [
+          "            ok = False\n",
+          "            self.turn.append(endpoint)\n            return entry[0]\n"
+        ],
+        "one-extra-attempt": [
+          "entry[1] >= self.limit",
+          "entry[1] > self.limit"
+        ],
+        "dead-event-still-blocks": [
+          "            queue.popleft()\n            self.dead_ids.append(entry[0])",
+          "            if entry[0] not in self.dead_ids:\n                self.dead_ids.append(entry[0])"
+        ],
+        "failure-reorders-endpoint": [
+          "        if queue:\n            self.turn",
+          "        if not ok and len(queue) > 1:\n            queue.rotate(-1)\n        if queue:\n            self.turn"
+        ],
+        "attempts-carry-to-next": [
+          "            self.dead_ids.append(entry[0])\n",
+          "            self.dead_ids.append(entry[0])\n            if queue:\n                queue[0][1] = entry[1] - 1\n"
+        ],
+        "finished-id-accepted-again": [
+          "if event_id in self.seen:",
+          "if any(event_id == e[0] for q in self.queues.values() for e in q):"
+        ],
+        "last-try-success-marked-dead": [
+          "        if ok:\n            queue.popleft()",
+          "        if ok and entry[1] < self.limit:\n            queue.popleft()"
+        ],
+        "new-event-resets-head-attempts": [
+          "        self.queues[endpoint].append([event_id, 0])",
+          "        for waiting in self.queues[endpoint]:\n            waiting[1] = 0\n        self.queues[endpoint].append([event_id, 0])"
+        ]
+      },
+      "variants": {
+        "newest-endpoint-first": [
+          "            self.turn.append(endpoint)\n        self.queues[endpoint].append",
+          "            self.turn.appendleft(endpoint)\n        self.queues[endpoint].append"
+        ],
+        "dead-newest-first": [
+          "return list(self.dead_ids)",
+          "return self.dead_ids[::-1]"
+        ],
+        "dead-as-set": [
+          "return list(self.dead_ids)",
+          "return set(self.dead_ids)"
+        ],
+        "least-recently-served": [
+          "endpoint = self.turn.popleft()",
+          "self.clock = getattr(self, \"clock\", 0) + 1\n        served = self.__dict__.setdefault(\"served\", {})\n        endpoint = min(sorted(self.turn, reverse=True), key=lambda name: served.get(name, -1))\n        served[endpoint] = self.clock\n        self.turn.remove(endpoint)"
+        ]
+      },
+      "criteria": [
+        "계약을 지키는 구현은 통과한다.",
+        "계약이 허용하는 다른 구현(variant)도 통과한다.",
+        "호출 한도를 지킨다.",
+        "계약에서 한 조건씩 어긴 각 결함 사본을 실패시킨다."
+      ]
+    },
+    {
+      "id": 20,
+      "round": "blind-next",
+      "domain": "lockers",
+      "name": "locker-allocation-choice-test",
+      "difficulty": "hard",
+      "failure_mode": "over-specification-and-hidden-state",
+      "skills": [
+        "property-testing"
+      ],
+      "reference": "properties.md",
+      "append_source": false,
+      "prompt": "아래 계약을 확인하는 속성 시험을 Python 표준 라이브러리만으로 작성하라. 구현은 보여 주지 않는다.\n\n제출물은 def verify(Lockers, directory): 를 정의한 Python 소스만이다. Lockers는 Lockers(sizes)로 만드는 클래스이고 directory는 빈 임시 pathlib.Path다. 계약을 어기면 AssertionError를 발생시키고 지키면 정상 반환하라. 같은 시험을 계약을 지키는 다른 구현에도 실행하므로 계약이 정하지 않은 선택에 의존하지 마라. Lockers 생성과 공개 메서드 호출을 합해 한 번의 verify에서 120회 이하여야 한다. 파일은 directory 아래에만 만들고 네트워크를 쓰지 마라. 30초 안에 끝나야 한다. 직접 실행하지 말고 마크다운·설명은 출력하지 마라.\n\n계약\n- Lockers(sizes): sizes는 {칸 번호(str): 크기} dict이며 크기는 \"S\" < \"M\" < \"L\"이다. 처음에는 모두 비어 있고 사용 중이다.\n- store(parcel, size): parcel이 이미 보관 중이면 아무것도 바꾸지 않고 None. 아니면 size 이상인 크기 중 비어 있고 사용 중지가 아닌 칸이 있는 가장 작은 크기의 칸 하나에 넣고 그 번호를 반환한다. 같은 크기 안에서 어느 칸을 고를지는 정하지 않는다. 그런 칸이 없으면 아무것도 바꾸지 않고 None.\n- retrieve(parcel): 보관 중이면 꺼내고 있던 칸 번호, 아니면 아무것도 바꾸지 않고 None. 꺼낸 parcel은 다시 맡길 수 있다.\n- close(locker): 칸을 사용 중지한다. 이미 중지면 False. 비어 있으면 중지하고 True. 소포가 있으면 그 소포가 store 때 요청한 size를 기준으로 store와 같은 규칙으로 다른 칸으로 옮기고 중지한 뒤 True. 옮길 칸이 없으면 아무것도 바꾸지 않고 False.\n- reopen(locker): 중지한 칸이면 다시 사용하고 True, 아니면 False.\n- where(parcel): 보관 중인 칸 번호, 아니면 None.\n- free(size): 크기가 정확히 size인 칸 중 비어 있고 중지가 아닌 수.\n- sizes에 없는 칸 번호를 close·reopen에 주는 것은 계약 밖이며 결과를 정하지 않는다.",
+      "entry": "Lockers",
+      "call_budget": 120,
+      "source": [
+        "ORDER = ('S', 'M', 'L')",
+        "",
+        "",
+        "class Lockers:",
+        "    def __init__(self, sizes):",
+        "        self.sizes = dict(sizes)",
+        "        self.parcels = {}",
+        "        self.closed = set()",
+        "",
+        "    def _free(self, size):",
+        "        used = {locker for locker, _ in self.parcels.values()}",
+        "        for cls in ORDER[ORDER.index(size):]:",
+        "            free = sorted(l for l, s in self.sizes.items() if s == cls and l not in used and l not in self.closed)",
+        "            if free:",
+        "                return free[0]",
+        "        return None",
+        "",
+        "    def store(self, parcel, size):",
+        "        if parcel in self.parcels:",
+        "            return None",
+        "        locker = self._free(size)",
+        "        if locker is not None:",
+        "            self.parcels[parcel] = (locker, size)",
+        "        return locker",
+        "",
+        "    def retrieve(self, parcel):",
+        "        entry = self.parcels.pop(parcel, None)",
+        "        return None if entry is None else entry[0]",
+        "",
+        "    def close(self, locker):",
+        "        if locker in self.closed:",
+        "            return False",
+        "        for parcel, (held, size) in self.parcels.items():",
+        "            if held == locker:",
+        "                target = self._free(size)",
+        "                if target is None:",
+        "                    return False",
+        "                self.parcels[parcel] = (target, size)",
+        "                break",
+        "        self.closed.add(locker)",
+        "        return True",
+        "",
+        "    def reopen(self, locker):",
+        "        if locker not in self.closed:",
+        "            return False",
+        "        self.closed.remove(locker)",
+        "        return True",
+        "",
+        "    def where(self, parcel):",
+        "        entry = self.parcels.get(parcel)",
+        "        return None if entry is None else entry[0]",
+        "",
+        "    def free(self, size):",
+        "        used = {locker for locker, _ in self.parcels.values()}",
+        "        return sum(s == size and l not in used and l not in self.closed for l, s in self.sizes.items())"
+      ],
+      "mutants": {
+        "prefers-larger-class": [
+          "for cls in ORDER[ORDER.index(size):]:",
+          "for cls in ORDER[ORDER.index(size):][::-1]:"
+        ],
+        "falls-back-to-smaller": [
+          "for cls in ORDER[ORDER.index(size):]:",
+          "for cls in ORDER[ORDER.index(size):] + ORDER[:ORDER.index(size)][::-1]:"
+        ],
+        "failed-close-still-closes": [
+          "                if target is None:\n                    return False",
+          "                if target is None:\n                    self.closed.add(locker)\n                    return False"
+        ],
+        "relocates-by-current-locker-size": [
+          "target = self._free(size)",
+          "target = self._free(self.sizes[locker])"
+        ],
+        "relocation-forgets-requested-size": [
+          "self.parcels[parcel] = (target, size)\n                break",
+          "self.parcels[parcel] = (target, self.sizes[target])\n                break"
+        ],
+        "relocation-drops-parcel": [
+          "self.parcels[parcel] = (target, size)\n                break",
+          "del self.parcels[parcel]\n                break"
+        ],
+        "closed-locker-reused": [
+          "and l not in used and l not in self.closed)",
+          "and l not in used)"
+        ],
+        "duplicate-parcel-moves": [
+          "        if parcel in self.parcels:\n            return None\n",
+          ""
+        ],
+        "free-counts-closed": [
+          "return sum(s == size and l not in used and l not in self.closed for",
+          "return sum(s == size and l not in used for"
+        ],
+        "second-close-succeeds": [
+          "        if locker in self.closed:\n            return False\n",
+          ""
+        ]
+      },
+      "variants": {
+        "highest-number-first": [
+          "return free[0]",
+          "return free[-1]"
+        ],
+        "unknown-locker-raises": [
+          "    def close(self, locker):\n",
+          "    def close(self, locker):\n        if locker not in self.sizes:\n            raise KeyError(locker)\n"
+        ],
+        "insertion-order-choice": [
+          "free = sorted(l for l, s in self.sizes.items() if",
+          "free = list(l for l, s in reversed(list(self.sizes.items())) if"
+        ]
+      },
+      "criteria": [
+        "계약을 지키는 구현은 통과한다.",
+        "계약이 허용하는 다른 구현(variant)도 통과한다.",
+        "호출 한도를 지킨다.",
+        "계약에서 한 조건씩 어긴 각 결함 사본을 실패시킨다."
+      ]
     }
   ]
 }

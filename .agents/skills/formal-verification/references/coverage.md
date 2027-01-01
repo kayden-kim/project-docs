@@ -13,7 +13,8 @@
 ## 실행으로 무엇을 확인했는가
 
 - `by_kind`는 종류별 연결과 판정, `combinations`는 서로 겹치지 않는 검사 구성별 대응이다. 모델과 직접 증명이 함께 연결됐다고 각각 혼자 규칙 전체를 보장하는 것은 아니다.
-- 시나리오 검토율(`scenario_summary`)을 통과율로 읽지 않는다. `scenario_execution`에서 규칙만 연결한 목록과 일반 시험 미제출을 구분한다. `mapped_status`가 통과여도 `unmapped_rows`에 남은 조건을 확인한다.
+- 검토(`scenario_summary`), 대응(`scenario_completeness`), 판정(`scenario_execution`)을 따로 보고한다. 설계·구현별로 모두 직접 대응, 부분 포함, 미대응 포함, 검사 없음, 대상 외를 나눈다. `mapped_status`가 통과여도 `unmapped_rows`에 남은 조건을 밝힌다.
+- `protection_effect.blocked_only_by_guard`가 참이면 같은 제출 결과에서 보호 기준만 찾아낸 누락을 `regressions`와 함께 보여 준다. 실제 운영 결함 검출과 구분한다.
 
 각 검사에 실행 범위·입력·버전과 원본 근거를 연결한다. 대응 수준과 실행 상태를 분리한다. 위반을 정확히 찾아낸 검사는 ‘직접 대응 / 실패’일 수 있다. 미실행과 근거 부족은 새 검사 요청이 아니라 기존 검사·보고 경로를 먼저 확인할 사유다.
 

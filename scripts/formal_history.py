@@ -55,9 +55,19 @@ Only stable results of the same defects, kind per side and provenance are paired
 `comparison.cost.defects` holds each pair's median times, judged cases and `delta_ns` (RIGHT - LEFT);
 `blocked` says why a pair has no delta. `comparison.cost.archives` totals only the defects with a delta and
 lists the other defects of that archive in `omitted`.
+
+Use FILE [FILE ...] --cohorts to see what the checks fixed before each discovery detect, apart from the
+later ones; no side names are needed. `cohorts.provenance` lists every defect once per provenance: a cohort
+`detected` it when any of its sides did, `missed` it when all of them did, and is `absent` without a side.
+`cohorts.pairs` matches `pre-discovery` (left) with `then` and with `regression` (right); a defect without a
+stable result on both is `excluded`. A later side never counts for an earlier cohort, and no times are
+compared. Cohorts may hold different numbers and kinds of checks. A defect already disclosed gains a
+pre-discovery side only from a recipe its cutoff already holds, so freeze recipes before the next one, and
+keep all sides of one defect in one history file.
+
 Exit: 0 complete, 1 incomplete, 2 invalid input. With --compare, every defect must have a stable pair;
-a withheld time does not change the code.
-Without --compare, every declared side must be conclusive and stable.
+a withheld time does not change the code. With --cohorts, every defect must have a stable pre-discovery
+result. Without either, every declared side must be conclusive and stable.
 """
 
 import argparse
@@ -403,15 +413,76 @@ def evaluate(path, *, files=None, hashes=None):
             'sides': {name: side_totals(name, spec, report) for name, spec in sides.items()}}
 
 
+def archives(paths):
+    """Each history's report, refusing a log or a historical defect that an earlier one already holds."""
+    files, hashes, seen_ids, seen_violations = set(), set(), set(), set()
+    for path in paths:
+        report = evaluate(path, files=files, hashes=hashes)
+        for key, defect in report['defects'].items():
+            # A copy with fewer sides must not be mistaken for a new example.
+            identity = defect['old'], defect['fixed'], key
+            violations = {(defect['old'], defect['fixed'], side['expected']) for side in defect['sides'].values()}
+            require(identity not in seen_ids and seen_violations.isdisjoint(violations),
+                    f'{key}: 이미 집계한 수정 전후와 결함입니다')
+            seen_ids.add(identity)
+            seen_violations.update(violations)
+        yield path, report
+
+
+def pair_group(left, right):
+    """Which of two outcomes detected the defect, or None unless both are stable."""
+    if left not in ('detected', 'missed') or right not in ('detected', 'missed'):
+        return None
+    if left == right:
+        return 'both' if left == 'detected' else 'neither'
+    return 'left_only' if left == 'detected' else 'right_only'
+
+
+def empty_groups():
+    return {key: [] for key in ('both', 'left_only', 'right_only', 'neither')}
+
+
+def cohort_outcome(outcomes):
+    """One detection is enough; a miss needs every check of the cohort to be judged."""
+    if not outcomes:
+        return 'absent'
+    return next(outcome for outcome in ('detected', 'inconclusive', 'unstable', 'missed') if outcome in outcomes)
+
+
+def cohorts(paths):
+    """Detection per provenance. A check written later never counts for an earlier cohort."""
+    reports, samples = [], {}
+    for path, report in archives(paths):
+        reports.append({'file': str(path), **report})
+        for key, defect in report['defects'].items():
+            samples[f'{len(reports)}:{key}'] = {
+                provenance: cohort_outcome({side['outcome'] for side in defect['sides'].values()
+                                            if side['provenance'] == provenance})
+                for provenance in PROVENANCE}
+    early, *later = PROVENANCE
+    pairs = []
+    for other in later:
+        groups, excluded = empty_groups(), {}
+        for sample, row in samples.items():
+            group = pair_group(row[early], row[other])
+            if group is None:
+                excluded[sample] = {early: row[early], other: row[other]}
+            else:
+                groups[group].append(sample)
+        pairs.append({'left': early, 'right': other, 'groups': groups, 'excluded': excluded})
+    return {'cohorts': {'total': len(samples), 'provenance': {
+        provenance: {outcome: [sample for sample, row in samples.items() if row[provenance] == outcome]
+                     for outcome in (*OUTCOMES, 'absent')}
+        for provenance in PROVENANCE}, 'pairs': pairs}, 'archives': reports}
+
+
 def compare(paths, left, right):
     """Count each historical defect once, not once per check, archive or repetition."""
     require(left != right, '서로 다른 검사 두 개가 필요합니다')
-    files, hashes, seen_ids, seen_violations = set(), set(), set(), set()
     reports, labels = [], {}
-    groups = {key: [] for key in ('both', 'left_only', 'right_only', 'neither')}
+    groups = empty_groups()
     excluded, costs, totals = {}, {}, []
-    for path in paths:
-        report = evaluate(path, files=files, hashes=hashes)
+    for path, report in archives(paths):
         reports.append({'file': str(path), **report})
         for name in (left, right):
             if name in report['sides']:
@@ -422,20 +493,13 @@ def compare(paths, left, right):
         costed = {}
         for key, defect in report['defects'].items():
             sides = defect['sides']
-            # A copy with fewer sides must not be mistaken for a new example.
-            identity = defect['old'], defect['fixed'], key
-            violations = {(defect['old'], defect['fixed'], side['expected']) for side in sides.values()}
-            require(identity not in seen_ids and seen_violations.isdisjoint(violations),
-                    f'{key}: 이미 집계한 수정 전후와 결함입니다')
-            seen_ids.add(identity)
-            seen_violations.update(violations)
             sample = f'{len(reports)}:{key}'
             outcomes = {name: sides[name]['outcome'] if name in sides else 'absent' for name in (left, right)}
-            if not all(value in ('detected', 'missed') for value in outcomes.values()):
+            group = pair_group(outcomes[left], outcomes[right])
+            if group is None:
                 excluded[sample] = outcomes
                 continue
-            a, b = (outcomes[name] == 'detected' for name in (left, right))
-            groups['both' if a and b else 'left_only' if a else 'right_only' if b else 'neither'].append(sample)
+            groups[group].append(sample)
             blocked = sides[left]['median_blocked'] or sides[right]['median_blocked']
             costs[sample] = {
                 **{name: {'outcome': sides[name]['outcome'],
@@ -525,6 +589,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--compare', nargs=2, metavar=('LEFT', 'RIGHT'),
                       help='같은 결함에 대한 두 검사의 검출 결과와 실행 시간 비교')
+    mode.add_argument('--cohorts', action='store_true', help='발견 전 검사를 당시·사후 검사와 섞지 않고 검출 비교')
     mode.add_argument('--freeze', action='store_true', help='정상 통과 로그에서 발견 전 레시피 작성')
     mode.add_argument('--prove', metavar='COMMIT', help='커밋한 레시피와 실행 로그의 일치 확인')
     parser.add_argument('--repository', type=Path, help='--freeze, --prove의 제품 저장소')
@@ -548,9 +613,13 @@ def main():
         elif args.compare:
             report = compare(args.files, *args.compare)
             incomplete = bool(report['comparison']['excluded'])
+        elif args.cohorts:
+            report = cohorts(args.files)
+            early = report['cohorts']['provenance']['pre-discovery']
+            incomplete = any(early[outcome] for outcome in ('inconclusive', 'unstable', 'absent'))
         else:
             if len(args.files) != 1:
-                parser.error('여러 이력을 함께 볼 때는 --compare가 필요합니다')
+                parser.error('여러 이력을 함께 볼 때는 --compare나 --cohorts가 필요합니다')
             report = evaluate(args.files[0])
             incomplete = any(side['inconclusive'] or side['unstable'] for side in report['sides'].values())
     except (OSError, ValueError) as error:

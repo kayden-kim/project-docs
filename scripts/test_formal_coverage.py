@@ -112,9 +112,9 @@ class CoverageTest(unittest.TestCase):
         data = inventory(dict(RULE, properties={'coverage': 'direct', 'checks': ['unit', 'more', 'gen']}),
                          dict(RULE, id='gap', checks=[], coverage='none', note='검사 없음', scenarios=[RETRY]))
         data['check_policy']['gen'] = {'kind': 'generated'}
-        data['check_policy']['race'] = {'kind': 'proof'}
+        data['check_policy']['race'] = {'kind': 'proof', 'required_predicates': ['Once']}
         proof = evidence('passed')
-        proof['run']['workload'] = {'proofs': 3}
+        proof['run']['workload'] = {'proofs': 1, 'checked_predicates': ['Once']}
         run = dict(results(race=proof), properties={'unit': evidence('passed', 'properties'),
                                                      'more': evidence('passed', 'properties'),
                                                      'gen': evidence('failed', 'properties')})
@@ -130,6 +130,41 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(actual['properties'], {'failed': 1, 'unmapped': 1})
         self.assertEqual(actual['linked_without_checks'], [RETRY])
         self.assertEqual(result['scenarios'][RETRY]['verification']['properties']['unmapped_rows'], 1)
+
+    def test_scenario_completeness_does_not_confuse_gaps_with_execution(self):
+        tags = ['all', 'partial', 'mixed', 'missing', 'excluded', 'unknown']
+        linked = dict(RULE, scenarios=tags[:3], boundaries=[dict(EDGE, scenarios=['partial', 'mixed'])])
+        gap = dict(RULE, id='gap', scenarios=['mixed', 'missing'], coverage='none', checks=[], note='실행 경로 없음')
+        data = dict(inventory(linked, gap), scenario_exclusions={'excluded': '화면 표시'})
+        for status in ('failed', 'passed', 'not_run'):
+            result = report(data, results(retry=evidence(status), race=PASSED), adopted=dict.fromkeys(tags, {}))
+            self.assertEqual(result['scenario_completeness']['design'],
+                             {'all_direct': 1, 'has_partial': 1, 'has_unmapped': 1, 'no_checks': 2, 'not_applicable': 1})
+            self.assertEqual(result['scenario_completeness']['properties'], {'no_checks': 5, 'not_applicable': 1})
+            mixed = result['scenarios']['mixed']['verification']['design']
+            self.assertEqual((mixed['completeness'], mixed['mapped_status']), ('has_unmapped', status))
+            self.assertEqual(result['scenarios']['partial']['verification']['design']['completeness'], 'has_partial')
+            self.assertEqual(result['scenarios']['unknown']['review'], 'unreviewed')
+
+    def test_unprotected_proof_still_needs_the_adopted_predicate_on_either_axis(self):
+        for axis in ('results', 'properties'):
+            design = axis == 'results'
+            data = inventory(dict(RULE, checks=['claim']) if design else
+                             dict(RULE, properties={'coverage': 'direct', 'checks': ['claim']}))
+            policy = data['check_policy']['claim'] = {'kind': 'proof'}
+            item = evidence('passed', 'formal' if design else 'properties')
+            run = results()
+            run[axis] = {'claim': item}
+            item['run']['workload'] = {'proofs': 1, 'checked_predicates': ['TooWeak']}
+            with self.assertRaisesRegex(ValueError, 'required_predicates'):
+                report(data, run, adopted=ADOPTED)
+            policy['required_predicates'] = ['Once']
+            with self.assertRaisesRegex(ValueError, 'Once'):
+                report(data, run, adopted=ADOPTED)
+            item['run']['workload']['checked_predicates'] = ['Once']
+            output = report(data, run, adopted=ADOPTED)
+            view = output if design else output['properties']
+            self.assertEqual(view['rules']['refund']['status'], 'passed')
 
     def test_protected_proofs_need_the_named_claim_and_its_per_rule_binding(self):
         data = inventory(dict(RULE, checks=['proof']))
@@ -284,6 +319,9 @@ class CoverageTest(unittest.TestCase):
                 with self.subTest(key=key, workload=workload), self.assertRaisesRegex(ValueError, field):
                     report(data, run, adopted=ADOPTED)
             item['run']['workload'] = {field: 1}
+            if field == 'proofs':
+                data['check_policy'][key]['required_predicates'] = ['Amount']
+                item['run']['workload']['checked_predicates'] = ['Amount']
             self.assertEqual(report(data, run, adopted=ADOPTED)['check_policy'][key], data['check_policy'][key])
             del item['run']['workload']
             with self.assertRaisesRegex(ValueError, field):

@@ -2,9 +2,10 @@
 # requires-python = ">=3.11"
 # dependencies = ["jsonschema==4.25.1"]
 # ///
-"""Deploy the runner with the Go example into a fresh project and run the real `go test -json`.
+"""Deploy the runner with the Go examples, one module and a workspace of two, into fresh projects and
+run the real `go test -json`.
 
-Needs git and Go 1.25+. The example has no module dependencies, so nothing is downloaded.
+Needs git and Go 1.25+. The examples depend on no external module, so nothing is downloaded.
 A missing tool fails; nothing is skipped.
 """
 
@@ -33,13 +34,18 @@ func TestPanics(t *testing.T) { panic("broken fixture") }
 '''
 
 
-class GoTest(DeploymentCase):
+class GoDeployment(DeploymentCase):
     def setUp(self):
         super().setUp()
         cache = subprocess.run([tool('go'), 'env', 'GOCACHE'], capture_output=True, text=True, check=True)
         # GOENV is unreachable for the runner; pass the cache and keep this machine's flags out.
-        self.env.update(GOCACHE=cache.stdout.strip(), GOFLAGS='', GOTOOLCHAIN='local')
+        self.env.update(GOCACHE=cache.stdout.strip(), GOFLAGS='', GOTOOLCHAIN='local', GOWORK='')
         self.copy(SCRIPTS / 'formal_native.py', 'scripts/formal_native.py')
+
+
+class GoTest(GoDeployment):
+    def setUp(self):
+        super().setUp()
         names = ('go.mod', 'ledger.go', 'ledger_test.go', 'metering_test.go')
         for name in names:
             self.copy(NATIVE / 'go' / name, name)
@@ -124,6 +130,60 @@ class GoTest(DeploymentCase):
         self.env['GOFLAGS'] = '-run=TestNone'
         item, _ = self.verify('passed')
         self.assertEqual(item['run']['workload']['cases'], 100)
+
+
+class GoWorkspaceTest(GoDeployment):
+    """`go test work` over two modules; the service module imports the ledger module."""
+
+    def test_modules_share_one_verdict(self):
+        workspace = NATIVE / 'go-workspace'
+        own = ('go.work', 'service/go.mod', 'service/refund.go', 'service/refund_test.go')
+        for name in own:
+            self.copy(workspace / name, name)
+        shared = ('go.mod', 'ledger.go', 'ledger_test.go', 'metering_test.go')
+        for name in shared:
+            self.copy(NATIVE / 'go' / name, f'ledger/{name}')
+        meter = (NATIVE / 'go/metering_test.go').read_text(encoding='utf-8')
+        self.write('service/metering_test.go', meter.replace('package ledger\n', 'package service\n'))
+        tests = [TEST, 'example/service::TestRefundsEachOrderOnce']
+        self.register(
+            'properties', ['python', 'scripts/formal_native.py', 'go', '--', 'go', 'test', 'work'],
+            ['scripts/formal_native.py', 'scripts/formal_contract.py', *own, 'service/metering_test.go',
+             *(f'ledger/{name}' for name in shared)],
+            {'kind': 'generated', 'test_ids': tests,
+             'required_test_classes': {test: {'duplicate': 10, 'retry': 5} for test in tests}},
+            env=['GOCACHE', 'GOFLAGS', 'GOTOOLCHAIN'], tools=['go'], minimums={'cases': 50})
+        self.command([tool('go'), 'test', '-count=1', 'work'])
+
+        item, _ = self.verify('passed')
+        workload = item['run']['workload']
+        self.assertEqual(sorted(item['test_ids']), tests)
+        self.assertEqual(workload['test_cases'], dict.fromkeys(tests, 100))
+
+        # A defect in the dependency is a counterexample of the module that imports it.
+        undo = self.mutate('ledger/ledger.go', 'l.keys[key] = true', 'l.keys[key] = false')
+        item, _ = self.verify('failed')
+        self.assertRegex(item['replay'], tests[1] + r': seed=41 minimal=\[(\d) \1\]')
+        undo()
+
+        undo = self.mutate('ledger/ledger.go', 'return &Ledger{keys: map[int]bool{}}', 'return &Ledger{}')
+        item, log = self.verify('not_run')
+        self.assertIn('단언 위반으로 확인할 수 없는 실패 2개', item['reason'])
+        self.assertIn('assignment to entry in nil map', log)
+        undo()
+
+        undo = self.mutate('ledger/ledger.go', 'return true', 'return maybe')
+        item, log = self.verify('not_run')
+        self.assertIn('빌드 실패: example/ledger', item['reason'])
+        self.assertIn('빌드 실패: example/service', item['reason'])
+        self.assertIn('undefined: maybe', log)
+        undo()
+
+        # go test succeeds without the dropped module, but its test is missing from the evidence.
+        self.mutate('go.work', '\t./service\n', '')
+        item, _ = self.verify('not_run')
+        self.assertIn('시험 ID 불일치', item['reason'])
+        self.assertEqual(item['collected'], 1)
 
 
 if __name__ == '__main__':

@@ -255,6 +255,38 @@ class SeriesTest(unittest.TestCase):
         index.write_text(json.dumps(entries))
         return index
 
+    def test_downloaded_samples_are_ordered_by_verified_execution_time(self):
+        root = Path('.work/downloads')
+        for i, folder in enumerate(('z', 'a')):
+            path = self.run_and_save(folder, '--fresh')
+            run = formal.read(path)
+            at = f'2026-04-0{i + 1}T11:00:00Z'
+            for item in run['results'].values():
+                item['run']['at'] = at
+            directory = root / folder
+            directory.mkdir(parents=True)
+            (directory / 'formal.json').write_text(json.dumps(run))
+            index = directory / 'sample.json'
+            entry = dict(report='formal.json', product='shop', environment='cold', at=at)
+            index.write_text(json.dumps([entry]))
+            trend = formal_bench.trend([root])
+            self.assertEqual(trend['series']['full']['runs'], i + 1)
+        self.assertEqual(trend['observed']['first'], '2026-04-01T11:00:00+00:00')
+        unrelated = root / 'other'
+        unrelated.mkdir()
+        (unrelated / 'summary.json').write_text('{}')
+        self.assertEqual(formal_bench.trend([root])['series']['full']['runs'], 2)
+        # A broken observation must not silently disappear from an otherwise healthy series.
+        bad = unrelated / 'sample.json'
+        for invalid in ([], [dict(entry, at='unknown')], [dict(entry, report='../z/formal.json')]):
+            bad.write_text(json.dumps(invalid))
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, r'other.*sample\.json'):
+                formal_bench.trend([root])
+        bad.unlink()
+        index.write_text(json.dumps([dict(entry, at='2026-04-07T11:00:00Z')]))
+        with self.assertRaisesRegex(ValueError, '실행 시각'):
+            formal_bench.trend([root])
+
     def test_trend_summarizes_only_identified_windows_and_keeps_growth(self):
         first = self.run_and_save('first', '--fresh')
         idle = self.run_and_save('idle')
@@ -324,6 +356,89 @@ class SeriesTest(unittest.TestCase):
         last = complete['observations'][-1]
         self.assertIsNone(last['coverage_ms'])
         self.assertEqual(last['median_ms']['collect_ms'], formal.read(paths[-1])['metrics']['collect_ms'])
+
+        # Four comparable weeks need a pinned commit per sample, not the same commit.
+        pinned = [(path, {'commit': f'{number:040x}'}) for number, path in enumerate(paths)]
+
+        def provenance(rows):
+            observed = formal_bench.trend([self.trend_index(rows)])['observed']
+            return observed['comparable_four_weeks'], observed['non_comparable_weeks']
+
+        self.assertEqual(provenance(pinned), (True, []))
+        # An older index stays readable; it just cannot support the four-week comparison.
+        self.assertEqual(provenance(paths), (False, [1, 2, 3, 4, 5]))
+        self.assertEqual(provenance([*pinned[:-1], (paths[-1], {'commit': 'HEAD'})]), (False, [1, 2, 3, 4, 5]))
+        moved = [*pinned[:2], (paths[2], dict(pinned[2][1], environment='host-b')), *pinned[3:]]
+        self.assertEqual(provenance(moved), (False, [3]))
+
+    def test_schedule_separates_barriers_and_the_last_finisher_from_work_totals(self):
+        # The runner rejects two groups with one command, so each extra check judges its own input.
+        for name in ('retry', 'audit'):
+            Path(f'{name}.txt').write_text('3')
+            self.group(f'tests/properties/{name}', f'impl-{name}', name)
+        report = self.run_and_save('full', '--scope', 'properties')
+        batch = formal.read(report)
+        spans = {'impl-orders': (0, 60), 'impl-refunds': (0, 45), 'impl-audit': (45, 70), 'impl-retry': (70, 90)}
+        for check, (start, end) in spans.items():
+            batch['properties'][check]['run']['duration_ms'] = end - start
+        timeline = {check: {'start_ms': start, 'end_ms': end} for check, (start, end) in spans.items()}
+        batch['metrics'].update(jobs=2, execute_ms=100, serial=['impl-retry'], timeline=timeline)
+
+        def ranked(**metrics):
+            path = Path('.work/timeline.json')
+            path.write_text(json.dumps(dict(batch, metrics=dict(batch['metrics'], **metrics))))
+            return formal_bench.measure(Path.cwd(), [], report=path)['base_inputs']['cost']['hotspots']
+
+        result = ranked()
+        schedule = result['schedule']
+        self.assertEqual((schedule['work_ms'], schedule['idle_ms'], schedule['serial_idle_ms']), (150, 50, 20))
+        # The longest check is not the one that finished its segment.
+        self.assertEqual(result['top'][0]['check'], 'impl-orders')
+        self.assertEqual([(row['serial'], row['checks'], row['wall_ms'], row['idle_ms'], row['last_check'],
+                           row['alone_ms']) for row in schedule['segments']],
+                         [(False, 3, 70, 10, 'impl-audit', 10), (True, 1, 20, 20, 'impl-retry', 20)])
+        self.assertIsNone(ranked(jobs=1, execute_ms=200)['schedule']['segments'])
+        for broken in ({k: v for k, v in timeline.items() if k != 'impl-audit'},
+                       dict(timeline, **{'impl-audit': {'start_ms': 45, 'end_ms': 101}}),
+                       dict(timeline, **{'impl-audit': {'start_ms': 70, 'end_ms': 45}})):
+            with self.subTest(broken=broken), self.assertRaisesRegex(ValueError, 'timeline'):
+                ranked(timeline=broken)
+        del batch['metrics']['timeline']
+        self.assertIsNone(ranked()['schedule'])
+
+    def test_review_candidates_need_recorded_traits_not_elapsed_time(self):
+        self.adopt()
+        report = self.run_and_save('full', '--scope', 'properties')
+        batch = formal.read(report)
+
+        def ranked(**metrics):
+            report.write_text(json.dumps(dict(batch, metrics=dict(batch['metrics'], **metrics))))
+            result = formal_bench.measure(Path.cwd(), [], report=report)
+            return result['base_inputs']['cost']['hotspots']['review']
+
+        orders, refunds = (batch['properties'][key] for key in ('impl-orders', 'impl-refunds'))
+        orders['run']['duration_ms'], refunds['run']['duration_ms'] = 300, 100
+        bare = ranked()
+        self.assertEqual([row['check'] for row in bare['fixed_tests']], ['impl-orders', 'impl-refunds'])
+        self.assertEqual((set(bare['repeated'].values()), bare['python_batches']), ({None}, []))
+
+        orders['run']['workload'] = {'cases': 1, 'setup_ns': 4_000_000, 'judge_ns': 1, 'build_ns': 5_000_000}
+        refunds['run']['workload'] = {'cases': 1, 'setup_ns': 1_000_000, 'judge_ns': 1}
+        for item in (orders, refunds):
+            item['tool_observations'] = {'python_version': '3.13.1'}
+        both = {'count': 2, 'checks': ['impl-orders', 'impl-refunds']}
+        review = ranked()
+        self.assertEqual(review['repeated'], {'setup': dict(both, ms=5), 'build': None, 'cargo_rebuilt': None})
+        self.assertEqual(review['python_batches'], [dict(both, python_version='3.13.1', ms=400)])
+        # A check that needs the machine alone cannot join a batch.
+        self.assertEqual(ranked(serial=['impl-orders'])['python_batches'], [])
+
+        for item in (orders, refunds):
+            item['tool_observations'] = {'cargo_fresh': 1, 'cargo_rebuilt': 2}
+        self.assertEqual(ranked()['repeated']['cargo_rebuilt'], dict(both, units=4))
+        inventory = Path('formal-coverage.json')
+        inventory.write_text(inventory.read_text() + '\n')
+        self.assertIsNone(ranked()['fixed_tests'])
 
     def adopt(self):
         """An adopted inventory over both axes, and one declared build profile per implementation check."""

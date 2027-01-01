@@ -42,16 +42,56 @@ class JvmDeployment(DeploymentCase):
             error='= throw IllegalStateException("store unavailable")',
             broken='= absent')
 
-    def judge_language(self, language, product, test, meter, *, accept, defect, error, broken):
+    def test_maven_modules(self):
+        """The product defect sits in the core module; only the test of the service module can see it."""
+        folder = 'tests/native/jvm/modules'
+        core = f'{folder}/core/src/main/java/example/Ledger.java'
+        test = 'example.RefundsTest.refundsEachOrderOnce'
+        own = [f'{folder}/{name}' for name in (
+            'pom.xml', 'core/pom.xml', 'service/pom.xml', 'service/src/main/java/example/Refunds.java',
+            'service/src/test/java/example/RefundsTest.java')]
+        for name in own:
+            self.copy(SCRIPTS.parent / name, name)
+        meter = f'{folder}/service/src/test/java/example/Meter.java'
+        self.copy(NATIVE / 'jvm/java/src/main/java/example/Ledger.java', core)
+        self.copy(NATIVE / 'jvm/java/src/test/java/example/Meter.java', meter)
+        self.deploy_maven(folder, [*own, core, meter], test)
+
+        item, _ = self.verify('passed')
+        self.assertEqual((item['test_ids'], item['collected'], item['executed']), ([test], 1, 1))
+        stats = self.judged(item, test, limit=4)
+        self.assertEqual((stats['cases'], stats['class_hits']), (340, {'duplicate': 276, 'retry': 180}))
+
+        undo = self.mutate(core, 'return keys.add(key);', 'keys.add(key);\n        return true;')
+        item, _ = self.verify('failed')
+        self.assertIn('orders=[0, 0]', item['replay'])
+        undo()
+
+        undo = self.mutate(core, 'return keys.add(key);', 'throw new IllegalStateException("store unavailable");')
+        item, _ = self.verify('not_run')
+        self.assertIn('도구 오류 1건', item['reason'])
+        self.assertEqual((item['collected'], item['executed']), (1, 0))
+        undo()
+
+        # The dependency fails to compile, so Maven never reaches the module that holds the test.
+        undo = self.mutate(core, 'return keys.add(key);', 'return absent;')
+        item, log = self.verify('not_run')
+        self.assertIn('JUnit 보고서가 생성되지 않았습니다', item['reason'])
+        self.assertRegex(log, r'ledger-service \.+ SKIPPED')
+        undo()
+
+        # Maven still succeeds when a module drops out of the reactor; that is no evidence.
+        self.mutate(f'{folder}/pom.xml', '<module>service</module>', '')
+        item, log = self.verify('not_run')
+        self.assertIn('BUILD SUCCESS', log)
+        self.assertIn('JUnit 보고서가 생성되지 않았습니다 (종료 코드 0)', item['reason'])
+
+    def deploy_maven(self, folder, files, test):
+        """Install the Maven wrapper, run the project directly, then register its one generated test."""
         self.env['JAVA_HOME'] = os.environ.get('JAVA_HOME') or str(Path(java()).parent.parent)
         self.env.setdefault('MAVEN_REPO', str(SCRIPTS.parent / '.work/downloads/verification-p3/repository'))
-        folder = f'tests/native/jvm/{language}'
-        files = [f'{folder}/{name}' for name in ('pom.xml', product, test, meter)]
-        for name in files:
-            self.copy(SCRIPTS.parent / name, name)
         self.copy(NATIVE / 'jvm/maven_junit.py', 'tests/native/jvm/maven_junit.py')
         self.copy(SCRIPTS / 'formal_native.py', 'scripts/formal_native.py')
-        product, test = files[1:3]
         self.command([sys.executable, 'tests/native/jvm/maven_junit.py', f'{folder}/pom.xml',
                       str(self.temp / 'direct.xml')])
         self.register(
@@ -59,9 +99,17 @@ class JvmDeployment(DeploymentCase):
             ['python', 'scripts/formal_native.py', 'junit', '--',
              'python', 'tests/native/jvm/maven_junit.py', f'{folder}/pom.xml', '{report}'],
             ['scripts/formal_native.py', 'scripts/formal_contract.py', 'tests/native/jvm/maven_junit.py', *files],
-            {'kind': 'generated', 'test_ids': [CHECK_TEST],
-             'required_test_classes': {CHECK_TEST: {'duplicate': 10, 'retry': 5}}},
+            {'kind': 'generated', 'test_ids': [test],
+             'required_test_classes': {test: {'duplicate': 10, 'retry': 5}}},
             env=['MAVEN_HOME', 'MAVEN_REPO', 'JAVA_HOME'], minimums={'cases': 50})
+
+    def judge_language(self, language, product, test, meter, *, accept, defect, error, broken):
+        folder = f'tests/native/jvm/{language}'
+        files = [f'{folder}/{name}' for name in ('pom.xml', product, test, meter)]
+        for name in files:
+            self.copy(SCRIPTS.parent / name, name)
+        product, test = files[1:3]
+        self.deploy_maven(folder, files, CHECK_TEST)
 
         item, _ = self.verify('passed')
         self.assertEqual((item['test_ids'], item['collected'], item['executed']), ([CHECK_TEST], 1, 1))

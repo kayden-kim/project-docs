@@ -129,6 +129,30 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(set(current['review_changes']), {'refund'})
         self.assertEqual(current['review_changes']['refund']['scenarios'], [ORDER])
 
+    def test_overlapping_protection_requires_ordinary_test_notes_once_and_pins_their_links(self):
+        rules = [RULE, dict(RULE, id='trace')]
+        tests = {'unit': ('passed', [ORDER]), 'e2e': ('passed', [RETRY])}
+        old = summary(*rules, tests=tests, protected=('trace', 'refund'), scenarios=(ORDER, RETRY))
+        new = deepcopy(old)
+        for tag in tests['unit'][1] + tests['e2e'][1]:
+            new['scenarios'][tag]['spec'] = {'기대 결과': '승인 금액도 보존'}
+        self.assert_messages(regressions(old, new), ('refund', 'missing'), ('trace', 'missing'))
+        changes = new['review_changes']
+        self.assertEqual(changes['refund']['tests'], ['e2e', 'unit'])
+        self.assertNotIn('tests', changes['trace'])
+        self.assertEqual(new['scenario_review_changes'], {})
+        new['rule_reviews'] = {key: {'change_hash': change['change_hash'],
+                                     'design': {'retry': '복구 전이', 'race': '동시 전이'},
+                                     'properties': {'native': '승인 금액 확인'}} for key, change in changes.items()}
+        self.assert_messages(regressions(old, new), ('refund', 'incomplete'))
+        notes = new['rule_reviews']['refund']['tests'] = {'unit': '금액 보존'}
+        self.assert_messages(regressions(old, new), ('refund', 'incomplete'))
+        notes['e2e'] = '재시도 후 잔액 보존'
+        self.assertEqual(regressions(old, new), [])
+        # Same union of IDs, different evidence for the changed condition.
+        new['scenarios'][RETRY]['tests']['unit'] = 'passed'
+        self.assert_messages(regressions(old, new), ('refund', 'stale'))
+
     def test_review_covers_scenario_content_referenced_only_by_a_boundary_in_saved_reports(self):
         # Compare the links in the saved reports, even if older producers did not repeat them on the parent.
         before = summary(dict(RULE, boundaries=[dict(EDGE, scenarios=[RETRY])]), OTHER)
@@ -173,7 +197,8 @@ class GuardTest(unittest.TestCase):
                 'check_policy': {'retry': {'kind': 'model'}, 'race': {'kind': 'model'}, 'native': {'kind': 'test'}}}
         valid = {'change_hash': 'a' * 64, 'design': {'retry': '복구 전이'}, 'properties': {'native': '발행량'}}
         for reviews in ({'other': valid}, {'refund': dict(valid, change_hash='bad')},
-                        {'refund': dict(valid, design={'retry': ' '})}, {'refund': dict(valid, properties=True)}):
+                        {'refund': dict(valid, design={'retry': ' '})}, {'refund': dict(valid, properties=True)},
+                        {'refund': dict(valid, tests={'e2e': ' '})}):
             with self.subTest(reviews=reviews), self.assertRaisesRegex(ValueError, 'rule_reviews'):
                 report(dict(data, rule_reviews=reviews), adopted=ADOPTED)
 
@@ -243,6 +268,20 @@ class GuardTest(unittest.TestCase):
         typo = summary(protected=('refnud',))
         self.assert_messages(regressions(summary(protected=()), typo),
                              ('설계 규칙 refnud',), ('구현 규칙 refnud',))
+
+    def test_mutation_alone_pins_the_allowed_failure_witnesses(self):
+        def with_witnesses(*names):
+            result = summary(protected=(), scenarios=())
+            result['protection']['mutations'] = ['skip']
+            result['mutations'] = {'items': {'skip': {
+                'axis': 'design', 'target': 'refund', 'check': 'retry', 'expected': 'lost',
+                'description': '응답 유실', 'verdict': 'detected'}}}
+            result['rules']['refund']['bindings'] = {'retry': list(names)}
+            return result
+
+        original = with_witnesses('RefundOnce')
+        for names in (('Other',), ('RefundOnce', 'Other')):
+            self.assert_messages(regressions(original, with_witnesses(*names)), ('필수 검출 시험·명제 변경',))
 
     def test_protected_check_cannot_silently_switch_kinds_or_drop_required_methods(self):
         old = summary()

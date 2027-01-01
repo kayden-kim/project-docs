@@ -84,7 +84,7 @@
 
 처음 도입하거나 설정이 어긋났다면 템플릿 루트에서 `uv run --script scripts/formal_kit.py diagnose ../product`를 실행한다. 제품 파일을 바꾸거나 검사를 실행하지 않는다. 규칙 목록이 없으면 [도입 수준](docs/how-to/AGENTS.md#검증-도입-수준)부터 고른다. 목록이 있으면 진단에 나온 최소 기능과 `justfile` 예시를 실제 명령·어댑터와 대조한다. `configured`는 설정 확인 결과이지 검증 통과가 아니다.
 
-설치 상태와 별도로 보호 규칙·시나리오·필수 변형, 하한·시험 ID·명제의 지정 현황, 미분류와 대응 없음, 보호 근거 누락을 확인한다. 저장된 집계는 현재 규칙 목록의 지문과 버전이 일치할 때만 참고한다. 현재 코드와 로그는 완료 명령으로 확인한다.
+`diagnose`의 보호 정책 후보에서 **이름이 없는 증명과 이미 보호한 행의 미대응**부터 해결한다. 묶음 검사·비용이 큰 검사와 생성 분류 하한은 업무 위험에 따라 검토한다. 자동으로 정책을 채택하지 않는다. 저장된 집계는 현재 규칙 목록의 지문과 버전이 일치할 때만 참고한다. 현재 코드와 로그는 완료 명령으로 확인한다.
 
 1. 채택한 템플릿 버전에서 `git rev-parse HEAD`로 전체 커밋 ID를 확인한다. 아래 `COMMIT`을 그 값으로, `../product`를 이미 있는 제품 루트로 바꾼다.
 
@@ -325,8 +325,8 @@ $formal-verification $property-testing 환불 처리의 잠금 범위가 바뀌�
 **같은 요청 키를 두 번 받는 경우**를 세 환경에서 비교할 수 있다. 재현 가능한 작은 프로젝트이며 해당 언어의 모든 빌드 방식이나 실제 제품의 검증 범위를 대표하지 않는다.
 
 - [TypeScript](tests/native/typescript/ledger.test.ts)는 `tsc --noEmit`으로 타입을 검사한 뒤 `node` 모드로 프로젝트 루트에서 `node --test tests/native/typescript/ledger.test.ts`를 실행한다. 상위 폴더의 `metering.mjs`를 공유한다. 타입을 지우고 실행하는 것과 타입 검사를 구분한다.
-- [Java](tests/native/jvm/java/pom.xml)와 [Kotlin](tests/native/jvm/kotlin/pom.xml)은 같은 입력 순서를 길이 1~4까지 열거한다. `junit` 모드에서 [Maven 실행 예시](tests/native/jvm/maven_junit.py)에 해당 `pom.xml`과 `{report}`를 전달한다. 매번 새 빌드 디렉터리에서 생성한 보고서만 읽는다. 예제는 단일 모듈 전용이며 사용자 Maven 설정을 읽지 않는다.
-- [Go](tests/native/go/ledger_test.go)는 고정 시드로 요청을 생성하고 같은 위반이 남는 동안 입력을 하나씩 지운다. `go.mod`와 시험·제품 코드를 입력에 직접 등록한다. 일반 패닉·컴파일 오류·시험 누락은 반례로 세지 않는다.
+- [Java](tests/native/jvm/java/pom.xml)와 [Kotlin](tests/native/jvm/kotlin/pom.xml)은 같은 입력 순서를 길이 1~4까지 열거한다. `junit` 모드에서 [Maven 실행 예시](tests/native/jvm/maven_junit.py)에 `pom.xml`과 `{report}`를 전달한다. [멀티모듈 예제](tests/native/jvm/modules/pom.xml)는 `core`의 결함을 `service` 시험으로 찾는다. 모듈마다 `${formal.build}/${project.artifactId}`로 출력을 분리하고 이번 실행의 보고서만 모은다.
+- [Go](tests/native/go/ledger_test.go)는 고정 시드로 요청을 생성하고 같은 위반이 남는 동안 입력을 하나씩 지운다. [워크스페이스](tests/native/go-workspace/go.work)는 Go 1.25 이상의 `go test work`로 두 모듈의 시험 ID를 대조한다. Maven과 Go 모두 빌드에 성공해도 시험 모듈 누락은 `not_run`이다. 패닉·컴파일 오류도 반례로 세지 않는다.
 
 **직접 증명:** [Z3 예시](tests/native/idempotency_proof.py)는 키를 처음 처리할 때의 합계, 중복 처리, 다른 키를 처리한 뒤 기존 기록 보존을 각각 확인한다. `proof` 정책의 `required_predicates`와 실제로 증명한 이름을 대조한다. 반례는 구체적인 정수와 키 집합으로 재현하고, 판정 불가는 통과로 세지 않는다. Python에 `z3-solver==5.5.0.0`이 필요하다. 설치된 솔버 전체를 입력으로 관찰하지 못하므로 결과를 재사용하지 않는다.
 
@@ -474,7 +474,8 @@ uv run --script scripts/formal_bench.py ../product --top 10 --report ../product/
 
 ### 실제 적용 비용과 스킬 선택 평가
 
-- [완료 원본 보관](docs/how-to/AGENTS.md#검증-비용의-장기-추적)은 `formal-verify` 직후 `formal_bench.py . --archive .work/reports/history --product shop --environment linux-warm`으로 한다. `--trend .work/reports/history/properties.json`에서 관측 주차의 공백과 동일 조건의 28일 비교 가능 여부를 구분한다.
+- [완료 원본 보관](docs/how-to/AGENTS.md#검증-비용의-장기-추적)은 `formal-verify` 직후 `formal_bench.py . --archive .work/reports/history --product shop --environment linux-warm`으로 한다. 로컬은 `--commit <전체 SHA>`로 실제 대상 버전을 지정한다. `--trend .work/reports/history/properties.json`에서 같은 조건으로 28일 이상 비교 가능한지와 `hotspots`의 고정 시험·반복 준비·빌드·병렬 유휴 시간을 확인한다.
+- 템플릿 자체는 월·목 UTC 04:17에 Ubuntu에서 `just properties`만 실행해 원본과 `sample.json`을 `properties-*` 아티팩트로 42일간 보관한다. 시도별로 다른 폴더에 내려받아 `uv run --script scripts/formal_bench.py --trend .work/downloads/samples`로 읽는다. 제품 완료 비용이나 전체 CI 비용이 아니다.
 - [검사·입력 고정](docs/how-to/AGENTS.md#실제-변경과-운영-결함으로-검증하기)은 결함을 알기 전에 `formal_history.py --freeze`로 시작하고 커밋한 레시피를 `--prove`로 확인한다. 사후 검출은 따로 집계한다. `--compare`의 `comparison.cost`에서 양쪽의 같은 결함만 비교한다.
 - [작업 구간](docs/how-to/AGENTS.md#검증-유지보수-비용)은 `formal_effort.py --start`·`--stop`으로, 명령 시간은 `--run`으로 기록한다. [템플릿 CI](.github/workflows/verification.yml)의 `.work/reports/ci/summary.json`은 아티팩트에 14일간 보존한다. 언어별 예제와 어댑터 시험을 제품 전체 빌드로 세지 않는다.
 
@@ -497,10 +498,10 @@ uv run --script scripts/formal_history.py .work/reports/cost/history.json
 
 | 질문 | 보존한 자료를 읽는 명령 (`uv run --script` 뒤에 사용) |
 | --- | --- |
-| 발견 전 고정한 검사와 입력으로도 결함을 구별하나? | [`scripts/formal_history.py first.json next.json --compare unit generated`](docs/how-to/AGENTS.md#실제-변경과-운영-결함으로-검증하기)에서 양쪽 모두 `pre-discovery`로 분류한 이력 사용 |
-| 도입 전후 같은 범위를 유지하는 데 얼마나 걸렸나? | [`scripts/formal_effort.py intervals.json --rule refund-once --compare pairs.json`](docs/how-to/AGENTS.md#검증-유지보수-비용). 구간마다 제품과 활동을 지정한다. `activity_changes`에 차이가 있는 작업 종류는 시간 차이를 내지 않는다. |
+| 발견 전 고정한 검사와 입력으로도 결함을 구별하나? | [`scripts/formal_history.py first.json next.json --cohorts`](docs/how-to/AGENTS.md#실제-변경과-운영-결함으로-검증하기). 발견 전과 당시·사후 검사의 공통 판정과 비교에서 빠진 결함을 구분한다. |
+| 도입 전후 같은 범위를 유지하는 데 얼마나 걸렸나? | [`scripts/formal_effort.py first.json next.json --rule refund-once --compare pairs.json`](docs/how-to/AGENTS.md#검증-유지보수-비용). 사람·에이전트·자동 실행·대기별로 `delta`와 비교하지 못한 이유(`not_measured`)를 확인한다. |
 | 이전 모델로 변경된 구현을 검토할 때 무엇을 놓쳤나? | 제품 저장소에서 [`scripts/formal_sync.py --evaluate cases.json`](docs/how-to/AGENTS.md#모델과-구현의-불일치-평가) |
-| 4주 이상 입력 수집·실행·집계 중 무엇이 느려졌나? | [`scripts/formal_bench.py --trend runs.json`](docs/how-to/AGENTS.md#검증-비용의-장기-추적). `completion: true`로 집계 기록을 연결한다. 같은 제품·환경에서 `weeks.continuous_four_weeks`가 참인 구간만 비교한다. `builds`의 신고값(`declared`)과 도구 관측값(`observed`)을 구분한다. |
+| 4주 이상 입력 수집·실행·집계 중 무엇이 느려졌나? | [`scripts/formal_bench.py --trend runs.json`](docs/how-to/AGENTS.md#검증-비용의-장기-추적). `completion: true`로 집계 기록을 연결한다. `observed.comparable_four_weeks`가 참이면 커밋이 확인된 같은 조건의 전체 실행 구간을 비교한다. `builds`의 신고값(`declared`)과 도구 관측값(`observed`)을 구분한다. |
 | 기존 검사가 있으면 도입 절차가 어떻게 달라지는가? | 같은 규칙·도구 버전으로 빈 프로젝트와 기존 완료 명령이 있는 프로젝트를 나눠 `formal_kit.py diagnose`부터 첫 `just verify`까지 비교한다. 이전 필수 검사의 실패도 여전히 완료를 막는지 확인한다. |
 
 **스킬 선택.** [평가 입력](tests/verification_routes.json)의 `prompt`만 매번 독립된 세션에 전달한다. 같은 도구·모델·스킬 구성에서 각 요청을 `repetitions`회 반복한다. 단일·복합 요청과 둘 다 불필요한 요청 외에 보장 수준이 모호한 요청, 잠금·저장 변경, 실행 예산 부족, 생성기와 기대값이 같은 조건을 빠뜨리는 경우도 포함한다.
@@ -554,9 +555,9 @@ uv run --script scripts/formal_writing.py formal-verification --spec-only --grad
 - 규칙·경계조건에 연결한 검사 ID마다 최상위 `check_policy`에 `kind`를 지정한다. 설계 모델은 `model`, 구현 생성 시험은 `generated`, 고정 입력 시험은 `test`, 직접 증명은 `proof`다. 필수 검사는 명세에서 추정하지 않는다. 실행기는 해당 방식의 기본 명세 전체와 먼저 대조한 뒤 선택한 명령의 실제 수집 결과를 확인한다.
 - `minimums`가 없어도 `generated`는 `cases`, `model`은 `states`, `proof`는 `proofs`가 1 이상이어야 한다. 검증기가 `FORMAL_WORKLOAD`에 실제 측정값을 기록한다. 추가 하한은 `"minimums":{"orders/refund-once":{"cases":100}}`처럼 지정한다. [필수 통계와 시험 ID](docs/how-to/AGENTS.md#검사별-실행-근거)는 실행기와 집계기가 모두 확인한다.
 - 놓치면 안 되는 경로는 `check_policy`의 생성 검사에 `required_classes`, 모델에 `required_states`로 지정한다. 예시에서는 전체 생성 사례 100건 이상에 더해 중복 요청 10건 이상, 재시도 모델의 응답 유실 상태 1개 이상을 요구한다. [실제 도달 건수](docs/how-to/AGENTS.md#검사별-실행-근거)가 없으면 총량이 충분해도 통과하지 않는다.
-- 보호 규칙과 그 경계조건의 모델·증명에는 `required_predicates`가 필수다. `run.workload.checked_predicates`에 필수 이름이 빠지면 상태 수나 증명 건수를 채워도 통과하지 않는다. 명제의 의미는 모델과 스펙을 따로 대조한다.
+- **모든 직접 증명**과 보호 규칙·경계조건 또는 필수 변형에 쓰는 모델에는 `required_predicates`가 필수다. `run.workload.checked_predicates`에 필수 이름이 빠지면 상태 수나 증명 건수를 채워도 통과하지 않는다. 명제의 의미는 모델과 스펙을 따로 대조한다.
 - 보호 행의 한 검사에 명제나 시험이 여럿이면 `checks` 옆 `bindings`에 그 행을 확인하는 이름을 연결한다. 후보가 하나면 생략한다. [시험별 필수 분류](docs/how-to/AGENTS.md#검사별-실행-근거)는 `required_test_classes`에서 자동으로 연결한다.
-- 두 축의 `summary.rules`와 `summary.boundaries`에서 `by_kind`는 검사 종류별 연결과 판정, `combinations`는 겹치지 않는 조합별 직접·부분 대응이다. `generated+test`를 생성 시험 단독 보장으로 세지 않는다. [시나리오](docs/how-to/AGENTS.md#시나리오별-검증-대조)는 검토(`scenario_summary`)와 검사·일반 시험 판정(`scenario_execution`)을 따로 확인한다.
+- 두 축의 `summary.rules`와 `summary.boundaries`에서 `by_kind`는 검사 종류별 연결과 판정, `combinations`는 겹치지 않는 조합별 직접·부분 대응이다. `generated+test`를 생성 시험 단독 보장으로 세지 않는다. [시나리오](docs/how-to/AGENTS.md#시나리오별-검증-대조)는 검토(`scenario_summary`), 대응 범위(`scenario_completeness`), 연결된 검사와 일반 시험의 판정(`scenario_execution`)을 구분한다. 실행이 통과해도 `has_unmapped`이면 미대응 조건이 남았다.
 - **규칙 목록 채택 시:** `justfile`에 `formal_inventory := '--require-inventory'`를 고정한다. 같은 옵션을 다른 직접 실행 경로에도 넣는다. 필수 목록을 복사하지 않았거나 삭제하면 정책 없이 검사를 계속하는 대신 종료 코드 `2`로 멈춘다. 목록을 쓰지 않는 프로젝트만 빈 값으로 둔다.
 - **기존 목록 전환:** 현재·비교용 규칙 목록에 `check_policy`를 채운다. 공통 판정 파일 `scripts/formal_contract.py`와 실행기·어댑터·집계기를 같은 버전으로 옮긴다. 검사 종류와 필수 시험 ID를 기존 시험에 대조하고 `just formal --plan`, `just properties --plan` 중 도입한 명령에서 누락·미등록 ID를 확인한다. 실행 명세 v1은 그대로 둔다. 종전 기록에 통계를 추정해 넣지 말고 새 근거를 수집한다.
 
@@ -597,7 +598,7 @@ just formal-coverage --results .work/reports/formal/formal.json --results .work/
 - [시나리오별 검증 대조](docs/how-to/AGENTS.md#시나리오별-검증-대조): `just formal-coverage --current --scenario-results .work/reports/tests.json`. `scenarios`에서 태그별 일반 테스트와 설계·구현 결과를 비교한다. `scenario_summary`는 전체 채택 시나리오를 기준으로 검토율을 보여 준다. `--require-reviewed`는 규칙 연결도 제외 사유도 없는 시나리오가 있으면 보고서를 만들고 `1`을 반환한다. 없는 시나리오나 미채택 행을 참조하면 입력 오류다.
 - 시나리오 변경 영향: `--guard`를 쓰면 `scenario_changes`에 변경 전후의 규칙과 검사 ID가 나온다. 별도 비교 기준은 `--scenario-baseline .work/reports/before.json`으로 지정한다. 이전 보고서와 출력 경로는 다르게 지정한다.
 - 보호 규칙 재검토: 기존 규칙 설명, 경계조건(추가·삭제 포함), 시나리오 연결이나 조건·기대 결과가 바뀌면 `--guard`가 `review_changes`에 변경 지문과 검사 ID를 표시한다. [검사별 대조 근거](docs/how-to/AGENTS.md#보호-규칙-재검토)를 규칙 목록의 `rule_reviews`에 기록하고 완료 명령을 다시 실행한다. 다른 시나리오 비교 기준을 쓰더라도 보호 기준은 바뀌지 않는다.
-- 보호 시나리오의 조건·기대 결과 변경이 보호 규칙 재검토에 포함되지 않으면 `scenario_review_changes`를 확인한다. `scenario_reviews`에 변경 지문과 각 일반 시험의 검토 근거를 남겨야 한다.
+- 보호 시나리오의 조건·기대 결과 변경이 보호 규칙 재검토와 겹치면 `review_changes`의 `tests`에 나온 일반 시험별 근거를 `rule_reviews`에 함께 적는다. 겹치지 않으면 `scenario_review_changes`를 보고 `scenario_reviews`에 적는다. `protection_effect.blocked_only_by_guard`가 참이면 다른 검사가 놓친 누락을 `regressions`에서 확인한다.
 - 탐색량 변화: `exploration_warnings`에서 모델의 상태 수·깊이·상태별 도달량과 생성 검사의 실제 최대 길이·시험별 판정 건수·분류별 도달량이 이전 통과의 절반 이하로 줄었는지 확인한다. 감소만으로 실패하지 않는다. 측정이 빠진 경우는 `exploration_skipped`에서 구분한다.
 - 이전 규칙 목록과 비교: `uv run --script scripts/formal_coverage.py --baseline previous.json`. `comparison`에서 규칙과 경계조건별 추가·삭제 ID, 공통 ID의 변경 전후 필드를 확인한다. 검사 범위가 줄었는지는 변경 내용과 실제 설정을 대조한다.
 - 외부 CI 결과 확인: `just formal-coverage --results .work/reports/results.json --expected-runs .work/reports/expected.json --strict`. 기본은 보고서 생성 성공 시 `0`이다. `--strict`는 연결된 설계·구현 검사가 합쳐서 0건이거나 실패·미실행이 있으면 보고서 생성 후 `1`을 반환한다. `--scenario-results`를 함께 지정하면 일반 테스트도 0건·실패·미실행이면 `1`이다. 미연결 규칙이나 낮은 대응률 자체는 실패 조건이 아니다.
@@ -624,6 +625,8 @@ just formal-coverage --current --mutations .work/reports/mutations.json
 **설계 통과를 재사용해도 결함 주입은 다시 실행한다.** `formal-verify`가 결함 주입 타깃에 전달한 `FORMAL_MUTATION_RUN`을 결과 최상위 `run_id`에 쓴다. `--complete`를 직접 쓰면 결함 주입 전에 발급해 양쪽에 전달한다. 외부 CI는 기대 파일에 이번 `mutation_run`과 변형 결과 JSON 전체의 SHA-256(`mutations_hash`)을 따로 보관한다.
 
 실행한 필수 변형은 회차와 검사마다 고유한 `execution_id`를 발급한다. 비교용 `unit`도 별도 실행이다. [로그 첫 줄](docs/how-to/AGENTS.md#결함-주입-결과-집계)에 시도·실행 ID, 변형, 회차, 검사와 변형 원본의 SHA-256(`mutant_hash`)을 남긴다. `evidence`는 로그의 저장소 상대 경로, `log_hash`는 첫 줄을 포함한 전체 SHA-256이다. 출력 본문이 같아도 독립적으로 실행했다면 인정한다.
+
+필수 변형으로 실패한 시험은 위반 식별자(`failure`)와 실제 시험·명제 이름(`failed_id`)을 결과와 로그 첫 줄에 함께 기록한다. `unit`도 같은 기준을 적용한다. 규칙을 보호하지 않았더라도 대상 행의 해당 검사에 후보가 여럿이면 `bindings`로 범위를 정한다. 다른 시험이 같은 문구로 실패해도 검출로 세지 않는다.
 
 `timeout_seconds`가 있는 검사는 단위 시험과 비교하지 않는 변형도 실행한 회차마다 `duration_ns`를 남긴다. 제한 시간을 넘기면 `not_run`과 사유를 기록한다.
 

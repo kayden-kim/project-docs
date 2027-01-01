@@ -153,8 +153,14 @@ import 'formal-kit.just'
                **({'coverage': 'direct', 'checks': ['model']} if design
                   else {'coverage': 'not_applicable', 'note': 'n'})}
         policy = {'unit': {'kind': 'test'}, **({'model': {'kind': 'model'}} if design else {})}
-        self.write('formal-coverage.json', {'revision': 'v1', 'rules': [row], 'check_policy': policy,
-                                            'protection': {'rules': [], 'scenarios': [], **protection}})
+        data = {'revision': 'v1', 'rules': [row], 'check_policy': policy,
+                'protection': {'rules': [], 'scenarios': [], **protection}}
+        if mutations := protection.get('mutations'):
+            policy['unit']['test_ids'] = ['Refund.test_once']
+            data['mutations'] = {name: {'axis': 'properties', 'target': 'r', 'check': 'unit',
+                                        'description': 'remove duplicate check', 'expected': 'double-refund'}
+                                 for name in mutations}
+        self.write('formal-coverage.json', data)
 
     def test_completion_wiring_is_checked_without_running_the_product(self):
         self.install('properties', 'formal-verify')
@@ -333,6 +339,60 @@ import 'formal-kit.just'
         self.assertIn('설계 규칙 통과 근거 없음 1개', output)
         self.assertNotIn('구현 규칙 통과 근거 없음', output)
         self.assertIn('규칙만 연결 1개 · 일반 시험 미제출 3개', output)
+
+    def test_diagnosis_offers_protection_candidates_only_from_the_matching_summary(self):
+        self.write('justfile', 'verify:\n    echo ran > marker\n')
+
+        def rule(name, design, code, **extra):
+            def mapped(checks):
+                return ({'coverage': 'direct', 'checks': checks} if checks
+                        else {'coverage': 'none', 'note': 'n'})
+            return {'id': name, 'source': 's', 'description': 'd', 'scenarios': [], 'basis': 'b',
+                    **mapped(design), 'properties': mapped(code), **extra}
+
+        policy = {'theorem': {'kind': 'proof'}, 'lemma': {'kind': 'proof', 'required_predicates': ['L']},
+                  'quick': {'kind': 'test'}, 'suite': {'kind': 'test'},
+                  'random': {'kind': 'generated', 'test_ids': ['t.one', 't.two'],
+                             'required_test_classes': {'t.one': {'retry': 1}}}}
+        inventory = self.write('formal-coverage.json', {
+            'revision': 'v1', 'check_policy': policy, 'protection': {'rules': ['paid'], 'scenarios': []},
+            'rules': [rule('paid', ['theorem'], ['random'],
+                           boundaries=[{'id': 'lost', 'description': 'd', 'coverage': 'none', 'note': 'n'}]),
+                      rule('stock', ['lemma'], ['quick', 'suite']),
+                      rule('ship', [], ['quick', 'suite'])]})
+
+        def result(duration, origin='executed', collected=1, **workload):
+            return {'collected': collected, 'run': {'origin': origin, 'duration_ms': duration, 'workload': workload}}
+
+        summary = {'revision': 'v1', 'inventory_hash': hashlib.sha256(inventory.read_bytes()).hexdigest(),
+                   'results': {'theorem': result(5, checked_predicates=['Safe'])},
+                   'properties': {'results': {
+                       'quick': result(1000, collected=2),
+                       'suite': result(9000, collected=3),
+                       'random': result(20, test_class_hits={'t.two': {'timeout': 4}})}}}
+        report = '.work/reports/formal-coverage/summary.json'
+        self.write(report, summary)
+        output = self.diagnose('not-installed', 1)
+        self.assertIn('통과할 수 없음): 1개\n     - theorem · 보고된 명제: Safe', output)
+        self.assertIn('     - 설계 paid/lost(none)\n     - 구현 paid/lost(unclassified)', output)
+        self.assertIn('suite (test) · 규칙 2개 · 시험 3개 · 9.0s: test_ids 지정', output)
+        self.assertIn('보호 전 대응 필요: 설계 ship(none)', output)
+        self.assertLess(output.index('suite (test)'), output.index('quick (test)'))
+        self.assertIn('random: required_test_classes 없는 시험 t.two [보고된 분류: timeout]', output)
+
+        # Carried-over or malformed observations are not candidates; inventory-derived blockers remain.
+        summary['results']['theorem'] = result(5, checked_predicates='Safe')
+        summary['properties']['results']['suite'] = result(9000, origin='previous', collected=3)
+        summary['properties']['results']['random'] = {'collected': 1}
+        self.write(report, summary)
+        output = self.diagnose('not-installed', 1)
+        self.assertNotIn('보고된', output)
+        self.assertNotIn('9.0s', output)
+        self.write(report, summary | {'inventory_hash': 'f' * 64})
+        output = self.diagnose('not-installed', 1)
+        self.assertNotIn('1.0s', output)
+        self.assertIn('     - theorem\n', output)
+        self.assertIn('설계 paid/lost(none)', output)
 
     def test_diagnosis_of_a_partial_installation_keeps_installed_features(self):
         self.rules()

@@ -262,23 +262,25 @@ else:
             shutil.copy(test, tmp)
             fingerprint = hashlib.sha256(product.read_bytes()).hexdigest()
             execution_id = uuid4().hex
-            header = execution_header(run_id, execution_id, key, number, check, fingerprint)
-            with log.open('xb') as stream:
-                stream.write(json.dumps(header).encode() + b'\n')
-                start = perf_counter_ns()
-                run = subprocess.run([sys.executable, '-B', test], cwd=tmp, capture_output=True, timeout=10)
-                duration = perf_counter_ns() - start
-                stream.write(run.stderr)
-        row = {'check': check, 'baseline_run': normal[check]['run']['id'],
-               'baseline_input_hash': normal[check]['run']['input_hash'], 'execution_id': execution_id,
-               'mutant_hash': fingerprint, 'duration_ns': duration,
-               'evidence': str(log), 'log_hash': hashlib.sha256(log.read_bytes()).hexdigest()}
-        if run.returncode == 0 and run.stderr.rstrip().endswith(b'\nOK'):
-            return dict(row, status='passed')
+            start = perf_counter_ns()
+            run = subprocess.run([sys.executable, '-B', test], cwd=tmp, capture_output=True, timeout=10)
+            duration = perf_counter_ns() - start
         failure = re.search(rb'^AssertionError: .* : ([a-z-]+)\r?$', run.stderr, re.M)
-        if run.returncode == 1 and failure and run.stderr.rstrip().endswith(b'FAILED (failures=1)'):
-            return dict(row, status='failed', failure=failure[1].decode())
-        raise RuntimeError(run.stderr)
+        failed = re.search(rb'^FAIL: \w+ \(__main__\.([\w.]+)\)\r?$', run.stderr, re.M)
+        if run.returncode == 0 and run.stderr.rstrip().endswith(b'\nOK'):
+            outcome = {'status': 'passed'}
+        elif run.returncode == 1 and failure and failed and run.stderr.rstrip().endswith(b'FAILED (failures=1)'):
+            outcome = {'status': 'failed', 'failure': failure[1].decode(), 'failed_id': failed[1].decode()}
+        else:
+            raise RuntimeError(run.stderr)
+        header = execution_header(run_id, execution_id, key, number, check, fingerprint,
+                                  outcome.get('failure'), outcome.get('failed_id'))
+        with log.open('xb') as stream:
+            stream.write(json.dumps(header).encode() + b'\n' + run.stderr)
+        return dict(outcome, check=check, baseline_run=normal[check]['run']['id'],
+                    baseline_input_hash=normal[check]['run']['input_hash'], execution_id=execution_id,
+                    mutant_hash=fingerprint, duration_ns=duration,
+                    evidence=str(log), log_hash=hashlib.sha256(log.read_bytes()).hexdigest())
 
     original = Path('orders.py').read_text()
     # Alternate which side runs first so that neither one always pays for a cold start.
@@ -432,11 +434,13 @@ output.write_text(json.dumps(dict(results, revision='r1')))
         self.assertEqual(json.loads(summary.read_bytes())['mutations']['unmet'], ['repeat'])
         self.assertIn('필수 결함 검출 누락', self.just(*args[:-2], expected=1))
         header = dict(run_id='batch-1', execution_id='trial-1', mutation='repeat', round=1, check='refund',
-                      mutant_hash=hashlib.sha256(b'refund even if already paid').hexdigest())
+                      mutant_hash=hashlib.sha256(b'refund even if already paid').hexdigest(),
+                      failure='RefundOnce', failed_id='RefundOnce')
         mutant_log = self.write('.work/mutant.log', json.dumps(header) + '\nRefundOnce')
         mutation = self.write('.work/mutant.json', {'ci': ci, 'revision': 'r1', 'run_id': 'batch-1', 'mutations': {
             'repeat': {'check': 'refund', 'baseline_run': 'run1', 'baseline_input_hash': identity['input_hash'],
-                       'status': 'failed', 'failure': 'RefundOnce', 'evidence': '.work/mutant.log',
+                       'status': 'failed', 'failure': 'RefundOnce', 'failed_id': 'RefundOnce',
+                       'evidence': '.work/mutant.log',
                        'execution_id': 'trial-1', 'mutant_hash': header['mutant_hash'],
                        'log_hash': hashlib.sha256(mutant_log.read_bytes()).hexdigest()}}})
         with_mutant = (*args, '--mutations', '.work/mutant.json')

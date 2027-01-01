@@ -9,7 +9,7 @@ import argparse
 from collections import defaultdict
 from contextlib import chdir
 from datetime import datetime
-from itertools import chain
+from itertools import chain, groupby
 import hashlib
 import heapq
 import json
@@ -27,7 +27,8 @@ from time import perf_counter_ns
 
 sys.dont_write_bytecode = True
 import formal
-from formal_contract import MINIMUM_FIELDS, STATUSES, fields, runner_batch, text, unique_ids, validate_scenario_run
+from formal_contract import (MINIMUM_FIELDS, STATUSES, all_passed, fields, runner_batch, text, unique_ids,
+                             validate_scenario_run, workload_ms)
 
 
 SERIES = ('full', 'unchanged', 'private', 'shared')
@@ -35,6 +36,8 @@ AXES = ('formal', 'properties')
 PRODUCERS = ('scenarios', 'mutations')
 # Command phases a check may measure itself. None is derived from another time.
 PHASES = ('setup', 'judge', 'build', 'wait')
+# A full object name. A branch, tag or short name can move or turn ambiguous later.
+PINNED = re.compile(r'[0-9a-fA-F]{40}|[0-9a-fA-F]{64}')
 # Runner reasons for running a group again although no input changed. Other reasons list what changed.
 RERUNS = {'유효한 결과 없음', '공통 입력 지문 누락 또는 손상', '검사 결과 누락', '실행 입력 지문 불일치',
           '검증 규칙 목록 버전 변경', '입력 관찰 불완전', '실행 근거 누락 또는 손상', '이전 검사 실패 또는 미실행'}
@@ -164,6 +167,21 @@ def load_report(path, *, expected_hash=None):
     for check, item in items.items():
         if item['run']['origin'] == 'executed' and 'duration_ms' not in item['run']:
             raise ValueError(f'{path}: {check} 실행 시간 누락')
+    if 'timeline' in metrics:
+        timeline, where = metrics['timeline'], f'{path}: metrics.timeline'
+        ran = {check for check, item in items.items() if item['run']['origin'] == 'executed'}
+        if not isinstance(timeline, dict) or timeline.keys() != ran:
+            raise ValueError(f'{where}: 실행한 검사와 시간 구간의 ID 불일치')
+        if ran:
+            jobs, limit = metrics.get('jobs'), recorded(metrics, 'execute_ms', path)
+            if type(jobs) is not int or jobs < 1 or limit is None:
+                raise ValueError(f'{where}: jobs와 execute_ms 기록이 필요합니다')
+            for check, row in timeline.items():
+                fields(row, {'start_ms', 'end_ms'}, set(), f'{where}.{check}')
+                times = row['start_ms'], row['end_ms']
+                if (any(type(n) not in (int, float) or not math.isfinite(n) for n in times)
+                        or not 0 <= times[0] <= times[1] <= limit):
+                    raise ValueError(f'{where}.{check}: 잘못된 시간 구간')
     return scope, batch, items
 
 
@@ -174,11 +192,54 @@ def check_costs(items, unmatched=()):
             for check, item in items.items() if check not in unmatched}
 
 
+def schedule(metrics):
+    """Worker occupancy from recorded check intervals. None without them, as in receipts that predate them.
+
+    Serial checks are barriers: each is a segment of its own, and so is every run of other checks between
+    them. `last_check` finished its segment and `alone_ms` is how long it was the only one still running there.
+    This is what happened, not a critical path or a predicted saving.
+    """
+    if not (timeline := metrics.get('timeline')):
+        return None
+    jobs, execute = metrics['jobs'], metrics['execute_ms']
+    serial = set(metrics.get('serial', ()))
+    spans = {check: row['end_ms'] - row['start_ms'] for check, row in timeline.items()}
+    work = sum(spans.values())
+    segments = None
+    # One worker runs everything in order, so every check extends completion by its own time.
+    if jobs > 1:
+        segments, opened = [], 0
+        ordered = sorted(timeline, key=lambda check: (timeline[check]['start_ms'], check))
+        for exclusive, group in groupby(ordered, key=serial.__contains__):
+            for members in [[check] for check in group] if exclusive else [list(group)]:
+                *others, last = sorted(members, key=lambda check: (timeline[check]['end_ms'], check))
+                end = timeline[last]['end_ms']
+                overlapped = max(timeline[last]['start_ms'], timeline[others[-1]]['end_ms'] if others else 0)
+                busy = sum(spans[check] for check in members)
+                segments.append({'serial': exclusive, 'checks': len(members), 'wall_ms': round(end - opened, 3),
+                                 'work_ms': round(busy, 3), 'idle_ms': round(jobs * (end - opened) - busy, 3),
+                                 'last_check': last, 'alone_ms': round(end - overlapped, 3)})
+                opened = end
+    return {'jobs': jobs, 'execute_ms': execute, 'work_ms': round(work, 3),
+            'idle_ms': round(jobs * execute - work, 3),
+            'serial_idle_ms': round((jobs - 1) * sum(spans[check] for check in serial & spans.keys()), 3),
+            'segments': segments}
+
+
+def _shared_trait(values, top, total='ms'):
+    """Two or more checks with one recorded trait: a list to review, not proof that work repeats."""
+    if len(values) < 2:
+        return None
+    return {'count': len(values), total: round(sum(values.values()), 3),
+            'checks': heapq.nsmallest(top, values, key=lambda check: (-values[check], check))}
+
+
 def hotspots(items, metrics, kinds=None, unmatched=None, top=10):
     """Rank the commands this batch ran by their share of its summed command time.
 
     The sum adds parallel commands, so it is not elapsed time. Reused results ran earlier and excluded checks
-    did not run: both are only counted. Phases appear only where the check measured them.
+    did not run: both are only counted. Phases appear only where the check measured them. `review` lists
+    candidates from recorded kinds, phases and tool observations; time alone never puts a check there.
     """
     executed = {check: item for check, item in items.items() if item['run']['origin'] == 'executed'}
     total = sum(item['run']['duration_ms'] for item in executed.values())
@@ -187,8 +248,8 @@ def hotspots(items, metrics, kinds=None, unmatched=None, top=10):
         return round(100 * ms / total, 2) if total else None
 
     def measured(item):
-        workload = item['run'].get('workload', {})
-        return {phase: workload[f'{phase}_ns'] / 1_000_000 for phase in PHASES if f'{phase}_ns' in workload}
+        times = workload_ms(item['run'].get('workload', {}))
+        return {phase: times[f'{phase}_ms'] for phase in PHASES if times[f'{phase}_ms'] is not None}
 
     phases = {check: measured(item) for check, item in executed.items()}
     rows, cumulative = [], 0
@@ -215,9 +276,30 @@ def hotspots(items, metrics, kinds=None, unmatched=None, top=10):
     for phase in PHASES:
         values = [row[phase] for row in phases.values() if phase in row]
         by_phase[phase] = {'checks': len(values), 'ms': round(sum(values), 3)} if values else None
+    durations = {check: item['run']['duration_ms'] for check, item in executed.items()}
+    fixed = None
+    if kinds is not None:
+        tests = (check for check in durations if kinds.get(check) == 'test')
+        fixed = [{'check': check, 'duration_ms': durations[check], 'percent': share(durations[check])}
+                 for check in heapq.nsmallest(top, tests, key=lambda check: (-durations[check], check))]
+    repeated = {phase: _shared_trait({check: row[phase] for check, row in phases.items() if row.get(phase)}, top)
+                for phase in ('setup', 'build')}
+    repeated['cargo_rebuilt'] = _shared_trait(
+        {check: units for check, item in executed.items()
+         if (units := item.get('tool_observations', {}).get('cargo_rebuilt'))}, top, 'units')
+    # Serial checks were declared to need the machine alone, so they are no batching candidates.
+    serial, versions = set(metrics.get('serial', ())), defaultdict(dict)
+    for check, item in executed.items():
+        version = item.get('tool_observations', {}).get('python_version')
+        if version and item['status'] == 'passed' and check not in serial and (kinds or {}).get(check) != 'proof':
+            versions[version][check] = durations[check]
+    review = {'basis': '검토 후보. 시험의 독립성·공유 상태와 작업의 중복 여부는 확인하지 않음',
+              'fixed_tests': fixed, 'repeated': repeated,
+              'python_batches': [{'python_version': version, **group} for version, checks in sorted(versions.items())
+                                 if (group := _shared_trait(checks, top))]}
     return {'command_ms': round(total, 3) if executed else None,
             'checks': {'executed': len(executed), 'reused': metrics['reused'], 'excluded': metrics['excluded']},
-            'top': rows, 'by_kind': by_kind, 'phases': by_phase}
+            'top': rows, 'by_kind': by_kind, 'phases': by_phase, 'review': review, 'schedule': schedule(metrics)}
 
 
 def policy_kinds(inventory):
@@ -495,11 +577,21 @@ def compare_series(paths):
 
 
 def trend_entries(paths):
-    """Receipts in time order, or one JSON array adding the identity that receipts do not record."""
-    if len(paths) == 1 and isinstance(index := formal.read(paths[0]), list):
-        entries = []
+    """Ordered receipts, one index, or downloaded CI artifacts with dated sample indexes."""
+    if len(paths) > 1:
+        return [{'report': path} for path in paths]
+
+    minimum = '--trend에는 시간 순서의 실행 보고서 또는 색인 항목이 2개 이상 필요합니다'
+    if not paths:
+        raise ValueError(minimum)
+    directory = paths[0].is_dir()
+    entries = []
+    for path in paths[0].rglob('sample.json') if directory else paths:
+        index = formal.read(path)
+        if not isinstance(index, list) or not index:
+            raise ValueError(f'{path}: 비어 있지 않은 관측 색인 배열이 필요합니다' if directory else minimum)
         for number, entry in enumerate(index):
-            where = f'{paths[0]}[{number}]'
+            where = f'{path}[{number}]'
             fields(entry, {'report'}, {'product', 'environment', 'commit', 'at', 'completion', 'builds'}, where)
             for key in entry.keys() - {'completion', 'builds'}:
                 text(entry[key], f'{where}.{key}')
@@ -507,16 +599,25 @@ def trend_entries(paths):
                 raise ValueError(f'{where}.completion: true 또는 false가 필요합니다')
             if 'builds' in entry and not entry.get('completion'):
                 raise ValueError(f'{where}.builds: 완료 기록(completion)이 필요합니다')
-            entries.append(dict(entry, report=paths[0].parent / entry['report']))
-    else:
-        entries = [{'report': path} for path in paths]
-    if len(entries) < 2 and not (entries and entries[0].get('completion')):
-        raise ValueError('--trend에는 시간 순서의 실행 보고서 또는 색인 항목이 2개 이상 필요합니다')
+            report = Path(entry['report'])
+            if directory and ('at' not in entry or report.anchor or '..' in report.parts):
+                raise ValueError(f'{where}: at과 관측 폴더 안의 보고서 상대 경로가 필요합니다')
+            entries.append(dict(entry, report=path.parent / report))
+    if directory:
+        if not entries:
+            raise ValueError(f'{paths[0]}: 관측 색인 sample.json이 없습니다')
+        entries.sort(key=lambda row: timestamp(row['at'], f"{row['report']}: sample.json.at"))
+    elif len(entries) < 2 and not entries[0].get('completion'):
+        raise ValueError(minimum)
     return entries
 
 
 def timestamp(value, where):
-    at = datetime.fromisoformat(text(value, where))
+    value = text(value, where)
+    try:
+        at = datetime.fromisoformat(value)
+    except ValueError as error:
+        raise ValueError(f'{where}: 잘못된 실행 시각 {value!r}') from error
     if at.tzinfo is None:
         raise ValueError(f'{where}: 시간대가 있는 시각이 필요합니다')
     return at
@@ -566,8 +667,7 @@ def _completed_run(path):
         raise ValueError(f'{path}: 이 완료 검사에 포함되지 않은 원본입니다')
     tests = summary.get('test_results')
     if 'scenarios' in receipt['producers']:
-        if not isinstance(tests, dict) or not tests or any(
-                not isinstance(test, dict) or test.get('status') != 'passed' for test in tests.values()):
+        if not isinstance(tests, dict) or not all_passed(tests):
             raise ValueError(f'{path}: 이번 실행의 일반 시험 통과 근거가 필요합니다')
         validate_scenario_run(summary, attempt)
     elif tests is not None or summary.get('scenario_run') is not None:
@@ -671,7 +771,11 @@ def _weeks(rows):
 
 
 def trend(paths):
-    """Follow saved receipts of one product over time. Times are summarized only under unchanged conditions."""
+    """Follow saved receipts of one product over time. Times are summarized only under unchanged conditions.
+
+    A four-week comparison additionally needs full runs that each name a full commit ID. Weeks without such a
+    sample are listed, never filled; older indexes stay readable as they are.
+    """
     rows, idle_receipts, seen_runs, kinds, products = [], set(), set(), set(), set()
     series = {kind: [] for kind in ('full', 'partial', 'none')}
     previous_at, epoch = None, 0
@@ -790,6 +894,7 @@ def trend(paths):
             ('실패 또는 미실행 검사 있음', window['unpassed'])) if applies]
         result = {'runs': [row['report'] for row in members], 'changed_from_previous': window['changed'],
                   'insufficient': insufficient,
+                  'unpinned_runs': sum(not PINNED.fullmatch(row['commit'] or '') for row in members),
                   'files': {'first': members[0]['files'], 'last': members[-1]['files']},
                   'elapsed_ms': None, 'stages_ms': None, 'checks_ms': None, 'weeks': None}
         if not insufficient:
@@ -813,10 +918,21 @@ def trend(paths):
     times = [row['at'] for row in rows if row['at']]
     observed = None
     if times:
+        # Only full runs repeat the same work; partial and cache-only runs cannot stand for a week of it.
+        comparable = [window for window in summaries['full']['windows']
+                      if not window['insufficient'] and not window['unpinned_runs']]
+        covered = {report for window in comparable for report in window['runs']}
+        first = timestamp(times[0], 'at')
+        weeks, compared = set(), set()
+        for row in rows:
+            if row['at']:
+                week = (timestamp(row['at'], 'at') - first).days // 7 + 1
+                weeks.add(week)
+                if row['report'] in covered:
+                    compared.add(week)
         observed = {'first': times[0], 'last': times[-1], 'untimed_runs': len(rows) - len(times), **_span(times),
-                    'comparable_four_weeks': any(
-                        window['weeks'] and window['weeks']['continuous_four_weeks']
-                        for summary in summaries.values() for window in summary['windows'])}
+                    'non_comparable_weeks': sorted(weeks - compared),
+                    'comparable_four_weeks': any(window['weeks']['continuous_four_weeks'] for window in comparable)}
     return {'scope': scope, 'source': source, 'product': next(iter(products), None),
             'growth': {'files': spread([row['files'] for row in rows]),
                        'commands': spread([sum(row['commands'].values()) for row in rows])},
@@ -966,7 +1082,7 @@ def main():
     parser.add_argument('--series', type=Path, nargs=4, metavar=tuple(label.upper() for label in SERIES),
                         help='따로 저장한 전체·무변경·비공유 입력 변경·공유 입력 변경 실행 보고서 비교 (root 불필요)')
     parser.add_argument('--trend', type=Path, nargs='+', metavar='RUN',
-                        help='시간 순서로 보관한 실행 보고서들, 또는 제품·환경 식별 색인(JSON 배열) 하나로 장기 비용 추이 분석')
+                        help='시간순 실행 보고서들, 제품·환경 식별 색인(JSON 배열) 또는 sample.json들을 담은 폴더로 장기 비용 분석')
     parser.add_argument('--change', action='append', default=[], metavar='FILE', help='해당 파일을 쓰는 기본 명세와 검사 수 (반복 가능)')
     parser.add_argument('--sample', type=int, metavar='N', help='전체 경로 중 균등 간격으로 최대 N개만 지문 계산')
     parser.add_argument('--pairs', type=int, metavar='N',

@@ -4,7 +4,8 @@ usage: python scripts/formal_native.py junit -- python tests/native/jvm/maven_ju
 
 Needs JDK 17+ (JAVA_HOME) and Apache Maven 3.9 (MAVEN_HOME). MAVEN_REPO overrides the download cache
 (default .work/maven-repository). Maven is started with java because mvn.cmd would go through a shell.
-User and installation settings are replaced by empty ones. The pom must build into ${formal.build}.
+User and installation settings are replaced by empty ones. The pom must build into ${formal.build};
+each module of a reactor needs its own folder below it, such as ${formal.build}/${project.artifactId}.
 Exit code is Maven's. No report is written when no test ran, for example after a compile error.
 """
 
@@ -44,7 +45,7 @@ def main(pom, report):
             '-gs', str(settings), f'-Dmaven.repo.local={repository}', f'-Dformal.build={build}',
             '-f', str(pom), 'test']).returncode
         suites = ElementTree.Element('testsuites')
-        for path in sorted(build.glob('surefire-reports/TEST-*.xml')):
+        for path in sorted(build.glob('**/surefire-reports/TEST-*.xml')):
             suites.append(ElementTree.parse(path).getroot())
         if len(suites):
             ElementTree.ElementTree(suites).write(report, encoding='utf-8', xml_declaration=True)

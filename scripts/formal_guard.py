@@ -215,14 +215,14 @@ def _review_result(review, payload, expected):
         status = 'missing'
     elif review['change_hash'] != digest:
         status = 'stale'
-    elif any(set(review[axis]) != set(names) for axis, names in expected.items()):
+    elif any(set(review.get(axis, {})) != set(names) for axis, names in expected.items()):
         status = 'incomplete'
     else:
         status = 'reviewed'
     return {'change_hash': digest, 'status': status, **expected}
 
 
-def _rule_review(rule, previous, current, old, new):
+def _rule_review(rule, previous, current, old, new, pending_tests):
     """Compare business content and opted-in check inputs, never execution times or review notes."""
     if rule not in old[0]['rules'] or rule not in new[0]['rules']:
         return None
@@ -265,7 +265,14 @@ def _rule_review(rule, previous, current, old, new):
                 inputs[check] = [sorted(paths), prior_hash, latest.get('review_hash')]
     if not changed and not tags and not inputs:
         return None
+    # The first protected rule for a shared change owns the ordinary test notes.
+    # Hash the individual links too: two scenarios could swap tests without changing the union.
+    linked_tests = {tag: pending_tests.pop(tag) for tag in tags if tag in pending_tests}
+    if linked_tests:
+        checks['tests'] = sorted({test for names in linked_tests.values() for test in names})
     payload = [rule, before, old_specs, after, new_specs, checks]
+    if linked_tests:
+        payload.append(linked_tests)
     if inputs:
         payload.append(inputs)
     review = _review_result(current.get('rule_reviews', {}).get(rule), payload, checks)
@@ -321,15 +328,29 @@ def regressions(previous, current):
                        if old_mutants[key][field] != item[field]]
             if changed:
                 found.append(f'변형 {key}: 필수 검출 조건 변경 ({", ".join(changed)})')
+            elif item['axis'] in ('design', 'properties'):
+                index = 0 if item['axis'] == 'design' else 1
+                target, check = item['target'], item['check']
+                old = mapped_row(old_axes[index], target, 'previous')
+                new = mapped_row(new_axes[index], target, 'current')
+                witnesses = old and old[0].get('bindings', {}).get(check)
+                if witnesses and (not new or ids(witnesses, key) != ids(new[0].get('bindings', {}).get(check, []), key)):
+                    found.append(f'변형 {key}: 필수 검출 시험·명제 변경 ({check})')
             before, after = minimum_rounds(key, old_mutants[key]), minimum_rounds(key, item)
             if after < before:
                 found.append(f'변형 {key}: min_rounds 하한 축소 ({before} → {after})')
         if problem := detection_problem(item):
             found.append(f'변형 {key}: {problem}')
+    pending_tests = {}
+    for tag in sorted((old_tags | new_tags) & old_scenarios.keys() & new_scenarios.keys()):
+        before = scenario_entry(old_scenarios, tag, 'previous')
+        after = scenario_entry(new_scenarios, tag, 'current')
+        if _conditions(before, tag) != _conditions(after, tag):
+            pending_tests[tag] = sorted(after['tests'])
     current['review_changes'] = {}
     for name in sorted(old_rules | new_rules):
         found += rule_regressions(name, old_axes, new_axes)
-        if change := _rule_review(name, previous, current, old_axes, new_axes):
+        if change := _rule_review(name, previous, current, old_axes, new_axes, pending_tests):
             current['review_changes'][name] = change
             if change['status'] != 'reviewed':
                 found.append(f"규칙 {name}: 변경 전후 검사별 재검토 근거가 필요합니다 ({change['status']})")
@@ -368,17 +389,11 @@ def regressions(previous, current):
                 limit = new_minimums.get(check, {}).get(name)
                 if limit is None or limit < value:
                     found.append(f'{check}: {name} 최소 조건 축소 ({value} → {limit or "삭제"})')
-    # A protected rule's review already covers its changed scenario. Never require the same review twice.
-    covered = {tag for change in current['review_changes'].values() for tag in change['scenarios']}
     current['scenario_review_changes'] = {}
     for tag in sorted(old_tags | new_tags):
         found += scenario_regressions(tag, old_scenarios, new_scenarios)
-        if tag in covered or tag not in old_scenarios or tag not in new_scenarios:
-            continue
+    for tag, tests in pending_tests.items():
         before, after = _conditions(old_scenarios[tag], tag), _conditions(new_scenarios[tag], tag)
-        if before == after:
-            continue
-        tests = sorted(new_scenarios[tag]['tests'])
         review = _review_result(current.get('scenario_reviews', {}).get(tag),
                                 [tag, before, after, tests], {'tests': tests})
         current['scenario_review_changes'][tag] = review

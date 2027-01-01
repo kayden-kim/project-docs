@@ -5,12 +5,61 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * 1,4'
 
 permissions:
   contents: read
 
+env:
+  # Windows x64 and manylinux x86_64 wheels.
+  VERIFY_TOOLS: |
+    uv==0.12.2 --hash=sha256:0c837592d9f5bc88e3c0c8da9ab868e79cf26f2938e0a02b59221af084d83de0 --hash=sha256:3a8d93d1fe019561b70494a8e1332492afb5f14dadc33d5239569d0964164d10
+    rust-just==1.59.0 --hash=sha256:75bde89d36bb0c7b35fb9cecefb303f154dc320d4b5b8c832c5ad0bf1904077b --hash=sha256:3ee47f26e3aff917107602d57a08ede20df447f78dc4f9ceb08e57a883c56eb9
+
 jobs:
+  sample:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      UV_PYTHON: '3.14.11'
+      UV_PYTHON_PREFERENCE: only-system
+      UV_PYTHON_DOWNLOADS: never
+      FORMAL_CI_JOB_ID: ${{ github.run_id }}-${{ github.run_attempt }}-sample
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.UV_PYTHON }}
+      - run: |
+          python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r /dev/stdin <<< "$VERIFY_TOOLS"
+          just properties
+      - name: Index this attempt
+        shell: python
+        run: |
+          import json, os
+          from pathlib import Path
+          folder = Path('.work/reports/formal')
+          run = json.loads((folder / 'properties.json').read_text())
+          at = min(item['run']['at'] for item in run['properties'].values())
+          index = [dict(report='properties.json', product='project-docs', at=at,
+                        environment='ubuntu-24.04/python-3.14.11/uv-0.12.2/cold', commit=os.environ['GITHUB_SHA'])]
+          (folder / 'sample.json').write_text(json.dumps(index))
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: properties-${{ env.FORMAL_CI_JOB_ID }}
+          path: |
+            .work/reports/formal/properties.json
+            .work/reports/formal/sample.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 42
+
   release:
+    if: github.event_name != 'schedule'
     name: verify (${{ matrix.id }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -85,11 +134,7 @@ jobs:
           $bin = Join-Path $root 'tools' ($IsWindows ? 'Scripts' : 'bin')
           $bin >> $env:GITHUB_PATH
           $env:PATH = $bin + [IO.Path]::PathSeparator + $env:PATH
-          # Windows x64 and manylinux x86_64 wheels.
-          @'
-          uv==0.12.2 --hash=sha256:0c837592d9f5bc88e3c0c8da9ab868e79cf26f2938e0a02b59221af084d83de0 --hash=sha256:3a8d93d1fe019561b70494a8e1332492afb5f14dadc33d5239569d0964164d10
-          rust-just==1.59.0 --hash=sha256:75bde89d36bb0c7b35fb9cecefb303f154dc320d4b5b8c832c5ad0bf1904077b --hash=sha256:3ee47f26e3aff917107602d57a08ede20df447f78dc4f9ceb08e57a883c56eb9
-          '@ | Set-Content "$root/requirements.txt"
+          $env:VERIFY_TOOLS | Set-Content "$root/requirements.txt"
           python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r "$root/requirements.txt"
           rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
 

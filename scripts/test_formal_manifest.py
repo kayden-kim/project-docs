@@ -468,8 +468,12 @@ test('amount', () => {
         self.assertFalse(Path(MODEL).exists())
         with Path(ENTRY).open('a') as out:
             out.write("""import os
-Path(os.environ['FORMAL_WORKLOAD']).write_text('{"proofs":1}')
+Path(os.environ['FORMAL_WORKLOAD']).write_text('{"proofs":1,"checked_predicates":["Limit"]}')
 """)
+        self.assertIn('required_predicates', self.generate(*args, expected=2))
+        self.assertFalse(Path(MODEL).exists())
+        data['check_policy']['limit']['required_predicates'] = ['Limit']
+        formal.INVENTORY.write_text(json.dumps(data))
         self.generate(*args)
         self.assertIn('order.txt', formal.read(Path(MODEL))['inputs'])
 

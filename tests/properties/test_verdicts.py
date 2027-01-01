@@ -27,11 +27,15 @@ class Verdicts(unittest.TestCase):
         limit = 5 if '--extended' in sys.argv else 2
         outcomes = {status: outcome(status, 'formal') for status in severity}
         native = {status: outcome(status, 'properties') for status in severity}
+        adopted = {'limits.md:SCN-1': {}}
         for length in range(1, limit + 1):
             ids = [str(i) for i in range(length)]
-            rule = {'id': 'r', 'scenarios': [], 'basis': 'contract', 'source': 'implementation', 'description': 'one rule',
+            rule = {'id': 'r', 'scenarios': list(adopted), 'source': 'implementation', 'description': 'one rule',
                     'coverage': 'direct', 'checks': ids,
-                    'properties': {'coverage': 'direct', 'checks': ['p']}}
+                    'properties': {'coverage': 'direct', 'checks': ['p']},
+                    'boundaries': [{'id': 'edge', 'description': 'limit reached',
+                                    'coverage': 'direct', 'checks': [ids[0]],
+                                    'properties': {'coverage': 'none', 'note': 'no edge input yet'}}]}
             policy = {key: {'kind': 'model'} for key in ids}
             policy['p'] = {'kind': 'test'}
             inventory = {'revision': 'v1', 'rules': [rule], 'check_policy': policy}
@@ -42,6 +46,8 @@ class Verdicts(unittest.TestCase):
                     evidence = {'revision': 'v1', 'results': design,
                                 'properties': {'p': native[status]}}
                     with judgment:
-                        result = report(inventory, evidence, adopted={})
+                        result = report(inventory, evidence, adopted=adopted)
                         actual = result['rules']['r']['status'], result['properties']['rules']['r']['status']
                         self.assertEqual(actual, (worst, status), (values, status))
+                        self.assertEqual(result['scenario_completeness'],
+                                         {'design': {'all_direct': 1}, 'properties': {'has_unmapped': 1}})

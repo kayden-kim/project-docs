@@ -18,12 +18,12 @@ if __name__ == '__main__':
     sys.dont_write_bytecode = True
 
 if __package__:
-    from .formal_contract import (LEVELS, STATUSES, catalog, fields, read, read_inventory,
+    from .formal_contract import (LEVELS, STATUSES, all_passed, catalog, fields, read, read_inventory,
                                   text, unique_ids, unique_keys, validate_batch_id, validate_evidence,
                                   validate_scenario_run, validate_selection, validate_workload)
     from .formal_mutations import execution_header, summarize as mutation_summary
 else:
-    from formal_contract import (LEVELS, STATUSES, catalog, fields, read, read_inventory,
+    from formal_contract import (LEVELS, STATUSES, all_passed, catalog, fields, read, read_inventory,
                                  text, unique_ids, unique_keys, validate_batch_id, validate_evidence,
                                  validate_scenario_run, validate_selection, validate_workload)
     from formal_mutations import execution_header, summarize as mutation_summary
@@ -195,7 +195,8 @@ def verify_evidence_files(result, mutations, output):
         header = None
         if 'execution_id' in record:
             header = execution_header(mutations['run_id'], record['execution_id'], key, number,
-                                      record['check'], record['mutant_hash'])
+                                      record['check'], record['mutant_hash'], record.get('failure'),
+                                      record.get('failed_id'))
         identity = _verify_log(key, record, root, header)
         if identity in taken:
             raise ValueError(f'{key}.evidence: 정상 검사나 다른 변형의 기록과 같은 파일입니다')
@@ -218,7 +219,6 @@ def verify_receipts(run, expected, inventory_hash, *, complete):
                     raise ValueError(f'{check}: 현재 입력과 마지막 실행 원본에 일치하는 결과가 아닙니다')
         return
 
-    from formal_workspace import file_hash
     if expected['revision'] != run['revision']:
         raise ValueError('기대 실행과 규칙 목록의 revision이 다릅니다')
     fields(expected['checks'], checks, set(), '기대 실행 검사')
@@ -231,11 +231,7 @@ def verify_receipts(run, expected, inventory_hash, *, complete):
                 raise ValueError(f'{check}: 기대한 실행 ID 또는 입력·로그 지문과 다릅니다')
             if any(not re.fullmatch('[0-9a-f]{64}', record[k]) for k in ('input_hash', 'log_hash')):
                 raise ValueError(f'{check}: SHA-256 지문이 필요합니다')
-            path = Path(item['evidence'])
-            if path.anchor or not path.resolve().is_relative_to(root) or not path.is_file():
-                raise ValueError(f'{check}: 저장소 안의 실행 로그가 필요합니다')
-            if file_hash(path) != record['log_hash']:
-                raise ValueError(f'{check}: 실행 로그 지문 불일치')
+            _verify_log(check, {'evidence': item['evidence'], 'log_hash': record['log_hash']}, root)
 
 
 def outcomes(data, revision, checks, axis, contracts):
@@ -384,6 +380,7 @@ def scenario_report(data, axes, adopted, tests):
             for tag in tags:
                 scenario(tag, name)['tests'][name] = test['status']
     execution = {'design': Counter(), 'properties': Counter(), 'tests': Counter(), 'linked_without_checks': []}
+    completeness = {axis: Counter() for axis in axes}
     for tag, entry in scenarios.items():
         entry['test_status'] = verdict(entry['tests'].values()) if tests is not None else 'not_reported'
         execution['tests'][entry['test_status']] += 1
@@ -393,9 +390,18 @@ def scenario_report(data, axes, adopted, tests):
             linked = [row['status'] for row in applicable if row.get('checks')]
             state = verdict(linked)
             if not applicable and entry['review'] != 'unreviewed':
-                state = 'not_applicable'
-            entry['verification'][axis] = {'mapped_status': state, 'mapped_rows': len(linked),
-                                           'unmapped_rows': len(applicable) - len(linked)}
+                level = state = 'not_applicable'
+            elif not linked:
+                level = 'no_checks'
+            elif len(linked) < len(applicable):
+                level = 'has_unmapped'
+            elif any(row['coverage'] == 'partial' for row in applicable):
+                level = 'has_partial'
+            else:
+                level = 'all_direct'
+            completeness[axis][level] += 1
+            entry['verification'][axis] = {'completeness': level, 'mapped_status': state,
+                                           'mapped_rows': len(linked), 'unmapped_rows': len(applicable) - len(linked)}
             execution[axis][state] += 1
         if entry['review'] == 'linked' and not any(v['mapped_rows'] for v in entry['verification'].values()):
             execution['linked_without_checks'].append(tag)
@@ -405,7 +411,8 @@ def scenario_report(data, axes, adopted, tests):
     summary = {'total': total, 'linked': counts['linked'], 'not_applicable': counts['not_applicable'],
                'unreviewed': counts['unreviewed'],
                'reviewed_percent': round(100 * (total - counts['unreviewed']) / total, 2) if total else None}
-    return {'scenario_summary': summary, 'scenario_execution': execution, 'scenarios': scenarios,
+    return {'scenario_summary': summary, 'scenario_execution': execution,
+            'scenario_completeness': completeness, 'scenarios': scenarios,
             'test_results': tests['tests'] if tests is not None else None,
             'scenario_run': tests.get('run_id') if tests is not None else None}
 
@@ -571,6 +578,16 @@ def print_costs(costs):
             print_cost(f'  {number}회차({first} 먼저) {label}', sample[name])
 
 
+def _checks_passed(result):
+    """Strict verdict on the submitted normal checks, independent of the protection delta."""
+    tests = result['test_results']
+    axes = (result, result['properties'])
+    return ((tests is None or all_passed(tests))
+            and any(axis['results'] for axis in axes)
+            and all(not axis['missing_results'] and (not axis['results'] or all_passed(axis['results']))
+                    for axis in axes))
+
+
 def main(argv=None, *, attempt=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('inventory', type=Path, nargs='?', help='규칙 목록 (기본: formal-coverage.json)')
@@ -657,9 +674,17 @@ def main(argv=None, *, attempt=None):
         if parts:
             verify_receipts(run, expected, inventory_hash, complete=bool(required_properties))
         verify_evidence_files(result, mutations, args.output)
+        checks_passed = (args.strict or guard is not None) and _checks_passed(result)
         if guard is not None:
             from formal_guard import regressions
             result['regressions'] = regressions(guard, result)
+            # Compare the same submitted evidence. Never simulate a successful unprotected product run.
+            normal = (checks_passed and not result['scenario_summary']['unreviewed']
+                      and not result.get('mutations', {}).get('unmet'))
+            result['protection_effect'] = {
+                'normal_checks_passed': normal,
+                'blocked_only_by_guard': normal and bool(result['regressions']),
+            }
         if args.check:
             if not args.output.is_file() or read(args.output) != result:
                 print(f'formal-coverage: 보고서 누락 또는 불일치: {args.output}', file=sys.stderr)
@@ -677,6 +702,10 @@ def main(argv=None, *, attempt=None):
     print(f"채택 시나리오 {counts['total']}개: 연결 {counts['linked']}, 대상 외 {counts['not_applicable']}, "
           f"미검토 {counts['unreviewed']}")
     execution = result['scenario_execution']
+    for axis, label in (('design', '설계'), ('properties', '구현')):
+        levels = result['scenario_completeness'][axis]
+        print(f"{label} 시나리오: 모두 직접 {levels['all_direct']} · 부분 포함 {levels['has_partial']} · "
+              f"미연결 포함 {levels['has_unmapped']} · 검사 없음 {levels['no_checks']} · 대상 외 {levels['not_applicable']}")
     print(f"시나리오의 연결 검사 판정: 설계 {dict(execution['design'])} · 구현 {dict(execution['properties'])}")
     print(f"일반 시험 제출·판정: {dict(execution['tests'])} · 규칙만 연결 {len(execution['linked_without_checks'])}개")
     for tag, entry in result['scenarios'].items():
@@ -693,6 +722,8 @@ def main(argv=None, *, attempt=None):
     for rule, change in result.get('review_changes', {}).items():
         print(f"보호 규칙 재검토 {rule} ({change['status']}): {change['change_hash']} · "
               f"설계 {change['design']}, 구현 {change['properties']}")
+        if 'tests' in change:
+            print(f"  함께 검토할 일반 시험: {change['tests']}")
         for check in change['inputs']:
             print(f"  필수 검토 입력 {check}: {result['check_policy'][check]['review_inputs']}")
     if tests is not None:
@@ -716,6 +747,8 @@ def main(argv=None, *, attempt=None):
     for alert in result.get('exploration_warnings', []):
         print(f"탐색 범위 급감: {alert['check']} {alert['metric']} {alert['before']} → {alert['after']}", file=sys.stderr)
     if result.get('regressions'):
+        if result['protection_effect']['blocked_only_by_guard']:
+            print('제출한 정상 검사와 시나리오 검토는 통과했지만 보호 기준에서 추가로 차단했습니다.', file=sys.stderr)
         for violation in result['regressions']:
             print(f'보호 기준 위반: {violation}', file=sys.stderr)
         return 1
@@ -725,13 +758,7 @@ def main(argv=None, *, attempt=None):
         if unmet := result.get('mutations', {}).get('unmet'):
             print(f'필수 결함 검출 누락: {", ".join(unmet)}', file=sys.stderr)
             return 1
-        if tests is not None and (not tests['tests'] or any(item['status'] != 'passed' for item in tests['tests'].values())):
-            return 1
-        axes = (result, result['properties'])
-        if not any(axis['results'] for axis in axes):
-            return 1
-        if any(axis['missing_results'] or any(item['status'] != 'passed' for item in axis['results'].values())
-               for axis in axes):
+        if not checks_passed:
             return 1
     return 0
 

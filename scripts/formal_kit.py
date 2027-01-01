@@ -305,9 +305,134 @@ def setup_lines(data):
     return lines
 
 
+def _saved_summary(root, data, digest):
+    """Return (report, None) only for the summary of this exact rule list, otherwise (None, why not)."""
+    from formal_contract import read
+    source = root / '.work/reports/formal-coverage/summary.json'
+    if not source.is_file():
+        return None, '집계 보고서 없음'
+    try:
+        report = read(source)
+    except (OSError, ValueError) as error:
+        return None, f'보고서를 읽을 수 없음 ({error})'
+    if (not isinstance(report, dict) or report.get('inventory_hash') != digest
+            or report.get('revision') != data['revision']):
+        return None, '현재 규칙 목록과 일치하는 보고서 없음'
+    return report, None
+
+
+def _observed(report):
+    """What the summary's own runs reported per check. A missing or malformed field offers no candidate."""
+    def names(value):
+        return sorted(value) if isinstance(value, list) and all(isinstance(name, str) for name in value) else []
+
+    def keys(value):
+        return sorted(value) if isinstance(value, dict) else []
+
+    found = {}
+    for axis in (report, report.get('properties')):
+        results = axis.get('results') if isinstance(axis, dict) else None
+        if not isinstance(results, dict):
+            continue
+        for check, item in results.items():
+            run = item.get('run') if isinstance(item, dict) else None
+            if not isinstance(run, dict) or run.get('origin') not in ('executed', 'reused'):
+                continue  # Results carried over from an earlier selection describe older inputs.
+            workload = run.get('workload') if isinstance(run.get('workload'), dict) else {}
+            per_test = workload.get('test_class_hits')
+            count, duration = item.get('collected'), run.get('duration_ms')
+            found[check] = {
+                'tests': names(item.get('test_ids')) or keys(workload.get('test_cases')),
+                'collected': count if type(count) is int else 0,
+                'predicates': names(workload.get('checked_predicates')),
+                'classes': keys(workload.get('class_hits')),
+                'test_classes': {test: keys(value) for test, value in per_test.items()}
+                if isinstance(per_test, dict) else {},
+                'duration_ms': duration if type(duration) in (int, float) else None}
+    return found
+
+
+def _some(values):
+    return ', '.join(values[:5]) + (f' 외 {len(values) - 5}개' if len(values) > 5 else '')
+
+
+def _candidate_lines(data, groups, observed):
+    """Opt-in protection work in priority order. Names are for review; nothing is adopted or ranked by risk."""
+    protected = set(data.get('protection', {}).get('rules', []))
+    links, unmapped = {}, {}
+    for axis, label in (('formal', '설계'), ('properties', '구현')):
+        for rows in groups[axis].values():
+            for key, row in rows.items():
+                rule = key.partition('/')[0]
+                for check in row.get('checks', ()):
+                    links.setdefault(check, []).append((rule, row))
+                if row['coverage'] in ('none', 'unclassified'):
+                    unmapped.setdefault(rule, []).append(f"{label} {key}({row['coverage']})")
+
+    proofs, wide, floors = [], [], []
+    for check, policy in sorted(data['check_policy'].items()):
+        kind, seen = policy['kind'], observed.get(check, {})
+        predicate = kind in ('model', 'proof')
+        field, unit = ('required_predicates', '명제') if predicate else ('test_ids', '시험')
+        declared = policy.get(field, [])
+        known = declared or seen.get('predicates' if predicate else 'tests', [])
+        if kind == 'proof' and not declared:
+            proofs.append(check + (f' · 보고된 명제: {_some(known)}' if known else ''))
+
+        count = len(known) or (0 if predicate else seen.get('collected', 0))
+        rules = sorted({rule for rule, _ in links[check]})
+        if len(rules) > 1 or count > 1:
+            duration = seen.get('duration_ms')
+            actions = []
+            if not declared:
+                actions.append(f'{field} 지정' + (f' (보고된 ID: {_some(known)})' if known else ''))
+            if len(declared) != 1 and any(rule not in protected or check not in row.get('bindings', {})
+                                          for rule, row in links[check]):
+                actions.append('보호하려면 규칙·경계조건별 bindings 지정')
+            if duration is not None:
+                actions.append('실행 비용이 크면 명령 분할 검토')
+            if blocked := [gap for rule in rules if rule not in protected for gap in unmapped.get(rule, ())]:
+                actions.append(f'보호 전 대응 필요: {_some(blocked)}')
+            if actions:
+                size = f'규칙 {len(rules)}개' + (f' · {unit} {count}개' if count else '')
+                cost = '' if duration is None else f' · {duration / 1000:.1f}s'
+                wide.append((-(duration or 0), -len(rules), -count, check,
+                             f"{check} ({kind}) · {size}{cost}: {'; '.join(actions)}"))
+
+        if kind == 'generated':
+            per_test = policy.get('required_test_classes', {})
+            # A check-wide floor already pins the only test of a single-test command.
+            if len(known) <= 1 and 'required_classes' in policy:
+                continue
+            if missing := [test for test in known if test not in per_test]:
+                details = []
+                for test in missing[:5]:
+                    classes = seen.get('test_classes', {}).get(test)
+                    details.append(f'{test} [보고된 분류: {_some(classes)}]' if classes else test)
+                extra = f' 외 {len(missing) - 5}개' if len(missing) > 5 else ''
+                floors.append(f"{check}: required_test_classes 없는 시험 {', '.join(details)}{extra}")
+            elif not known and not per_test:
+                classes = seen.get('classes')
+                floors.append(f'{check}: 분류 하한 없음' + (f' (보고된 분류: {_some(classes)})' if classes else ''))
+
+    guard = [gap for rule in sorted(protected) for gap in unmapped.get(rule, ())]
+    sections = (('required_predicates 없는 증명 (보호 여부와 관계없이 통과할 수 없음)', proofs),
+                ('보호 규칙의 대응 없는 행 (보호 기준 대조에서 실패)', guard),
+                ('여러 규칙·시험을 묶은 명령 (실행 시간이 긴 순)', [entry[-1] for entry in sorted(wide)]),
+                ('도달 분류 하한이 없는 생성 검사', floors))
+    if not any(entries for _, entries in sections):
+        return
+    yield '보호 정책 후보 (우선순위순. 채택은 선택이며 규칙 목록을 바꾸지 않음, 위험도는 업무 규칙별로 판단):'
+    for priority, (title, entries) in enumerate(sections, 1):
+        if entries:
+            yield f'  {priority}. {title}: {len(entries)}개'
+            yield from (f'     - {entry}' for entry in entries[:5])
+            if len(entries) > 5:
+                yield f'     - 외 {len(entries) - 5}개'
+
+
 def _adoption_lines(root, adopted):
     """Inspect scope even without a runner installation. A saved summary is never a fresh verdict."""
-    from formal_contract import read
     data, checks, groups, contracts, digest = adopted
     protection = data.get('protection', {})
     yield f"규칙 목록: 설계 검사 {len(checks['formal'])}개, 구현 검사 {len(checks['properties'])}개"
@@ -339,18 +464,10 @@ def _adoption_lines(root, adopted):
         yield f"보호 근거 부족 {len(gaps)}개 검사 (최대 5개 표시):"
         yield from gaps[:5]
 
-    source = root / '.work/reports/formal-coverage/summary.json'
-    if not source.is_file():
-        yield '실행 근거: 집계 보고서 없음'
-        return
-    try:
-        report = read(source)
-    except (OSError, ValueError) as error:
-        yield f'실행 근거: 보고서를 읽을 수 없음 ({error})'
-        return
-    if (not isinstance(report, dict) or report.get('inventory_hash') != digest
-            or report.get('revision') != data['revision']):
-        yield '실행 근거: 현재 규칙 목록과 일치하는 보고서 없음'
+    report, unavailable = _saved_summary(root, data, digest)
+    yield from _candidate_lines(data, groups, _observed(report) if report else {})
+    if unavailable:
+        yield f'실행 근거: {unavailable}'
         return
     yield '저장된 보고서 기준 (현재 코드·로그는 재검증하지 않음):'
     for scope, label, axis in (('formal', '설계', report), ('properties', '구현', report.get('properties'))):

@@ -9,10 +9,11 @@
       "baseline_input_hash": "514d1ece3511f22fdabade804c0c075d7a262b8bc945c410ce56f426feb69be2",
       "status": "failed",
       "failure": "RefundOnce",
+      "failed_id": "RefundOnce",
       "duration_ns": 10000000,
       "evidence": "ci/42/mutations/retry-without-history.log",
       "mutant_hash": "c4ad903ba49be784769ea0e3744db410ecaab1f975917f7d3858a69fd42f183d",
-      "log_hash": "699e98724883411b576709b30c05a1cf21b0060f501c5fcf59e3024bbb9e0e90"
+      "log_hash": "85f3c095be9fd98dc91a8d7cdc69e963630509de8707b0c2bf96588eecd7586b"
     },
     "remove-refund-check": {
       "check": "orders/refund-once",

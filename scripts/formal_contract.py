@@ -225,6 +225,17 @@ def _tool_observations(values, key):
     raise ValueError(f'{where}: 도구별 버전 또는 관측한 건수 쌍이 필요합니다')
 
 
+def all_passed(items):
+    """A submitted group is evidence only when nonempty and every member passed."""
+    return bool(items) and all(isinstance(item, dict) and item.get('status') == 'passed' for item in items.values())
+
+
+def workload_ms(workload):
+    """Keep an unmeasured phase distinct from a measured zero."""
+    return {name[:-2] + 'ms': workload[name] / 1_000_000 if name in workload else None
+            for name in ('setup_ns', 'judge_ns', 'build_ns', 'wait_ns')}
+
+
 def validate_counts(item, key):
     status = item['status']
     if status not in STATUSES:
@@ -272,10 +283,10 @@ def _validate_reviews(data, section, allowed, axes):
     fields(reviews, set(), allowed, section)
     for key, review in reviews.items():
         where = f'{section}.{key}'
-        fields(review, {'change_hash', *axes}, set(), where)
+        fields(review, {'change_hash', *axes}, {'tests'} if section == 'rule_reviews' else set(), where)
         if not re.fullmatch('[0-9a-f]{64}', text(review['change_hash'], f'{where}.change_hash')):
             raise ValueError(f'{where}: 소문자 SHA-256 지문이 필요합니다')
-        for axis in axes:
+        for axis in review.keys() - {'change_hash'}:
             notes = review[axis]
             if not isinstance(notes, dict):
                 raise ValueError(f'{where}.{axis}: ID별 대조 근거가 필요합니다')
@@ -284,18 +295,24 @@ def _validate_reviews(data, section, allowed, axes):
                 text(note, f'{where}.{axis}.{name}')
 
 
-def _bind_rows(groups, contracts, protected):
+def _bind_rows(groups, contracts, protected, mutation_checks):
     """Resolve singletons once. A command with many assertions cannot choose a rule's witnesses for us."""
-    for tables in groups.values():
+    for scope, tables in groups.items():
         for rows in tables.values():
             for key, row in rows.items():
-                if key.partition('/')[0] not in protected:
-                    if 'bindings' in row:
-                        raise ValueError(f'{key}.bindings: 보호 규칙과 그 경계조건에만 지정하세요')
-                    continue
+                rule_protected = key.partition('/')[0] in protected
+                targets = None if rule_protected else mutation_checks.get((scope, key))
+                if not rule_protected:
+                    if not targets and 'bindings' not in row:
+                        continue
+                    if not targets or row.get('bindings', {}).keys() - targets:
+                        raise ValueError(f'{key}.bindings: 보호 규칙·경계조건 또는 필수 변형의 검사에만 지정하세요')
                 for check in row.get('checks', ()):
+                    if targets is not None and check not in targets:
+                        continue
                     contract = contracts[check]
-                    contract['protected'] = True
+                    if rule_protected:
+                        contract['protected'] = True
                     policy = contract['policy']
                     field = 'required_predicates' if policy['kind'] in ('model', 'proof') else 'test_ids'
                     names = policy.get(field, [])
@@ -377,7 +394,18 @@ def catalog(data):
     _validate_reviews(data, 'scenario_reviews', tags, ('tests',))
     contracts = {check: {'policy': entry, 'minimums': minimums.get(check, {})}
                  for check, entry in policy.items()}
-    _bind_rows(groups, contracts, protected)
+    # Mutation protection needs the target's witnesses, not every check on the parent rule.
+    mutation_checks = {}
+    for name in unique_ids(protection.get('mutations', []), 'protection.mutations'):
+        definitions = data.get('mutations')
+        spec = definitions.get(name) if isinstance(definitions, dict) else None
+        if not isinstance(spec, dict):
+            raise ValueError(f'protection.mutations: 등록하지 않은 변형: {name}')
+        scope = 'formal' if spec.get('axis') == 'design' else 'properties'
+        target = text(spec.get('target'), f'{name}.target')
+        mutation_checks.setdefault((scope, target), set()).update(
+            text(spec[field], f'{name}.{field}') for field in ('check', 'unit_check') if field in spec)
+    _bind_rows(groups, contracts, protected, mutation_checks)
     for check, entry in policy.items():
         if 'review_inputs' in entry:
             where = f'check_policy.{check}.review_inputs'
@@ -410,8 +438,9 @@ def pass_problem(item, workload, contract):
         if workload.get(name) == 0:
             return f'{name}: 실제 검사 0건'
     predicate_check = policy.get('kind') in ('model', 'proof')
-    if contract.get('protected') and predicate_check and not policy.get('required_predicates'):
-        return '보호 모델·증명에는 required_predicates와 명제별 실행 근거가 필요합니다'
+    needs_names = contract.get('protected') or contract.get('unbound')
+    if (policy.get('kind') == 'proof' or (predicate_check and needs_names)) and not policy.get('required_predicates'):
+        return '모든 증명과 보호 모델에는 required_predicates와 명제별 실행 근거가 필요합니다'
     if 'required_predicates' in policy:
         missing = set(policy['required_predicates']).difference(workload.get('checked_predicates', []))
         if missing:
@@ -423,7 +452,7 @@ def pass_problem(item, workload, contract):
         expected, found = set(policy['test_ids']), set(actual)
         if expected != found:
             return f'시험 ID 불일치: 누락 {sorted(expected - found)}, 미등록 {sorted(found - expected)}'
-    elif (contract.get('protected') and not predicate_check) or (policy.get('kind') == 'generated' and item['collected'] > 1):
+    elif (needs_names and not predicate_check) or (policy.get('kind') == 'generated' and item['collected'] > 1):
         return '보호 규칙의 고정·생성 시험 또는 여러 생성 시험에는 전체 test_ids를 등록해야 합니다'
     if contract.get('unbound'):
         return f'bindings: 보호 규칙·경계조건별 시험 또는 명제 선택 누락: {sorted(contract["unbound"])}'

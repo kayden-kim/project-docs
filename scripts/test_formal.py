@@ -963,6 +963,10 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text(json.dumps(
         self.assertIn('proofs', self.formal(expected=2))
         self.runs(A)
         self.put(self.file(A, 'check.py'), CHECK.replace('"states"', '"proofs"'))
+        self.assertIn('required_predicates', self.formal(expected=2))
+        self.runs(A)
+        data['check_policy'][A]['required_predicates'] = ['Limit']
+        self.put(formal.INVENTORY, data)
         self.formal()
         self.runs(A)
         self.coverage('--strict')
@@ -1411,6 +1415,12 @@ Path(sys.argv[1]).write_text(json.dumps(dict(revision='v1', tests={'limit': case
             self.put(summary, dict(original, **update))
             self.put(receipt, dict(formal.read(receipt), summary_hash=formal.file_hash(summary)))
             self.assertIn('run_id', self.cmd(*trend, expected=2))
+        for tests in (None, {}, ['limit'], {'limit': None},
+                      {'limit': {'status': 'passed'}, 'edge': {'status': 'failed'}}):
+            self.put(summary, dict(original, test_results=tests))
+            self.put(receipt, dict(formal.read(receipt), summary_hash=formal.file_hash(summary)))
+            with self.subTest(tests=tests):
+                self.assertIn('일반 시험 통과 근거', self.cmd(*trend, expected=2))
 
     def test_completion_reuses_design_but_requires_fresh_mutation_results_and_logs(self):
         data = formal.read(self.root / formal.INVENTORY)
@@ -1428,12 +1438,14 @@ Path(sys.argv[1]).write_text(json.dumps(dict(revision='v1', tests={'limit': case
 
         def produce(run_id):
             header = dict(run_id=run_id, execution_id=run_id + '-trial', mutation='lower', round=1, check=A,
-                          mutant_hash=hashlib.sha256(b'limit = 2').hexdigest())
+                          mutant_hash=hashlib.sha256(b'limit = 2').hexdigest(),
+                          failure='limit-exceeded', failed_id='Limit')
             log = f'.work/{run_id}.log'
             self.put(log, json.dumps(header) + '\nlimit-exceeded')
             row = dict(check=A, execution_id=header['execution_id'], mutant_hash=header['mutant_hash'],
                        baseline_run=baseline['id'], baseline_input_hash=baseline['input_hash'],
-                       status='failed', failure='limit-exceeded', evidence=log, log_hash=formal.file_hash(self.root / log))
+                       status='failed', failure=header['failure'], failed_id=header['failed_id'],
+                       evidence=log, log_hash=formal.file_hash(self.root / log))
             self.put('.work/defects.json', dict(revision='v1', run_id=run_id, mutations={'lower': row}))
 
         produce('first')
@@ -1518,7 +1530,9 @@ Path(sys.argv[1]).write_text(json.dumps(dict(revision='v1', tests={'limit': case
         self.formal('--scope', 'required')
         output = self.coverage('--strict', '--guard', str(before), expected=1)
         self.assertIn('필수 검토 입력 orders/limit', output)
-        change = formal.read(summary)['review_changes']['limit']
+        guarded = formal.read(summary)
+        self.assertEqual(guarded['protection_effect'], {'normal_checks_passed': True, 'blocked_only_by_guard': True})
+        change = guarded['review_changes']['limit']
         self.assertEqual(change['inputs'], [key])
         self.assertEqual(change['status'], 'missing')
         data['rule_reviews'] = {'limit': {'change_hash': change['change_hash'],
@@ -1594,8 +1608,17 @@ Path(sys.argv[1]).write_text(json.dumps(dict(revision='v1', tests={'limit': case
         self.scenario_results(tag, 'a')
         self.cmd('just', *args)
         self.cmd('just', *args, '--guard', before, expected=1)
-        self.assertIn(tag, formal.read(summary)['regressions'][0])
+        guarded = formal.read(summary)
+        self.assertIn(tag, guarded['regressions'][0])
+        self.assertTrue(guarded['protection_effect']['blocked_only_by_guard'])
         self.coverage('--guard', before, expected=1)
+        # The loss still matters, but not as an extra catch if another test failed too.
+        suite = formal.read(self.root / tests)
+        self.put('.work/suite.log', 'a: failed')
+        suite['tests']['a'].update(status='failed', log_hash=formal.file_hash(self.root / '.work/suite.log'))
+        self.put(tests, suite)
+        self.coverage('--strict', '--scenario-results', tests, '--guard', before, expected=1)
+        self.assertFalse(formal.read(summary)['protection_effect']['blocked_only_by_guard'])
         self.coverage('--guard', 'formal-coverage.json', expected=2)
 
     def test_timeout_stops_workers_and_keeps_partial_output_out_of_passes(self):
@@ -1702,13 +1725,23 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text('{"states": 1}')
         batch = formal.read(receipt)
         self.assertEqual(list(batch['results']), [*checks, A])
         self.assertEqual(batch['metrics']['jobs'], 2)
+        times = batch['metrics']['timeline']
+        self.assertEqual(set(times), {*checks, A})
+        for left, right in (('one', 'two'), ('three', 'four')):
+            self.assertLess(max(times[k]['start_ms'] for k in (left, right)),
+                            min(times[k]['end_ms'] for k in (left, right)))
+        self.assertLessEqual(max(times[k]['end_ms'] for k in checks[:-1]), times['exclusive']['start_ms'])
+        self.assertLessEqual(times['exclusive']['end_ms'], times[A]['start_ms'])
+        self.assertLessEqual(times[A]['end_ms'], batch['metrics']['execute_ms'])
         for key in checks:
             log = self.root / batch['results'][key]['evidence']
             self.assertEqual(log.read_text().splitlines()[-1], key)
         self.assertTrue(all(not path.exists() for path in folders))
         self.runs(A)
         self.formal(*args)
-        self.assertEqual(formal.read(receipt)['metrics']['reused'], 6)
+        reused = formal.read(receipt)['metrics']
+        self.assertEqual(reused['reused'], 6)
+        self.assertEqual(reused['timeline'], {})
         self.coverage('--strict')
         self.put(f'config/{B}.txt', '6')
         self.formal(*args, expected=1)

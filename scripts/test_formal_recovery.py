@@ -150,6 +150,7 @@ class RecoveryTest(DeploymentCase):
                   'expected': f'Invariant {invariant} is violated'}
             for key, (description, _, _, invariant, _) in DEFECTS.items()}
         data['protection'] = {'rules': [], 'scenarios': [], 'mutations': list(DEFECTS)}
+        data['rules'][0]['bindings'] = {self.check: INVARIANTS}
         self.write('formal-coverage.json', json.dumps(data, ensure_ascii=False))
         baseline, _ = self.verify('passed')
         self.assertEqual(baseline['run']['workload']['checked_predicates'], INVARIANTS)
@@ -280,7 +281,9 @@ class RecoveryTest(DeploymentCase):
             # The next run overwrites the numbered log, so keep the one that shows this defect.
             evidence = f'.work/mutants/{key}.log'
             execution_id = item['run']['id']
-            header = execution_header(run_id, execution_id, key, 1, self.check, mutant_hash)
+            violation = re.search(r'Invariant (\w+) is violated', log)
+            header = execution_header(run_id, execution_id, key, 1, self.check, mutant_hash,
+                                      violation[0], violation[1])
             with (self.root / evidence).open('xb') as dest, (self.root / item['evidence']).open('rb') as src:
                 dest.write(json.dumps(header).encode() + b'\n')
                 shutil.copyfileobj(src, dest)
@@ -288,7 +291,7 @@ class RecoveryTest(DeploymentCase):
                 digest = hashlib.file_digest(saved, 'sha256').hexdigest()
             observed[key] = {
                 'status': item['status'], 'evidence': evidence, 'mutant_hash': mutant_hash,
-                'failure': re.search(r'Invariant \w+ is violated', log)[0],
+                'failure': violation[0], 'failed_id': violation[1],
                 'execution_id': execution_id, 'log_hash': digest}
 
         return observed, counterexamples

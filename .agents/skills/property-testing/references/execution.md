@@ -31,6 +31,7 @@
 
 1. **정책은 루트 `formal-coverage.json`에 둔다.** `check_policy[검사 ID]`에 `kind`(`generated` 생성, `test` 고정 입력, `proof` 직접 증명)와 필수 시험 목록 `test_ids`를, `minimums[검사 ID]`에 하한을 적는다. 기본 `manifest.json`은 실행 명령·입력·도구·환경만 정의한다. 양쪽의 검사 ID를 대조하고, `test_ids`는 어댑터가 수집한 전체 시험 이름과 대조한다.
    생성 검사는 필터를 통과해 실제로 판정한 `cases`를, 직접 증명은 확인한 `proofs`를 `FORMAL_WORKLOAD`에 기록한다. 별도 하한이 없어도 필수다. 필수 분류별 하한은 정책의 `required_classes`에, 실제 판정한 분류별 건수는 `class_hits`에 둔다. 이 기능이 없으면 시험에서 직접 하한을 단언한다.
+   모든 직접 증명은 `required_predicates`에 필수 이름을 등록하고 `checked_predicates`에는 실제 증명한 이름만 남긴다. 보호 여부와 무관하다. `formal_kit.py diagnose`의 미등록 명제와 분류 하한 후보를 업무 기준과 대조한다.
    보호 규칙(`protection.rules`)이나 그 경계조건의 `test`·`generated`는 시험이 하나여도 `test_ids`가 필수다. 변경 전에 채택한 전체 목록을 등록한다. 실행한 시험이 바뀌어도 건수는 같을 수 있으므로 새 결과에서 기대 목록을 복사하지 않는다.
 
    `generated` 한 명령이 여러 시험을 수집하면 `test_ids`와 시험별 실측치 `test_cases`가 모두 필수다. `FORMAL_WORKLOAD` 파일의 최상위에 `{"cases":31,"test_cases":{"Refund.test_once":30,"Refund.test_retry":1}}`처럼 쓴다. 실행기가 이를 결과의 `run.workload`에 넣는다. 이름 집합이 같고 모두 1건 이상이며 합이 `cases`와 같아야 한다. 한 시험이 0건이면 총량이 충분해도 미실행이다. 구별할 수 없다면 명령을 분리한다.
@@ -76,6 +77,8 @@
 
 필수 변형은 저장소 내 개별 로그 첫 줄에 프로젝트 how-to의 `run_id`, `execution_id`, `mutation`, `round`, `check`, `mutant_hash`를 기록하고 원본 출력을 붙인다. `log_hash`는 첫 줄을 포함한 전체 SHA-256이다. 별도 실행의 출력 본문이 같은 것은 문제가 아니다.
 
+실패한 필수 변형은 실제 위반 `failure`와 실패한 시험 ID `failed_id`를 결과와 로그 첫 줄에 함께 남긴다. 반복과 `unit`도 따로 대조한다. 대상 행에 같은 검사로 시험을 여럿 실행하면 `bindings`로 해당 시험을 정한다. 위반 문구가 같아도 다른 시험의 실패는 검출이 아니다.
+
 ### 단위 테스트와 검출 비용을 비교할 때
 
 실제 결함을 알기 전이라면 `formal_history.py --freeze`로 정상 판정 로그의 검사·입력·시드·소스를 고정하고 반영한 커밋을 `--prove`로 대조한다. 발견 기록이 없으면 발견 전 검출로 주장하지 않는다. 같은 작성 시점의 시험만 `--compare`로 비교하고 `comparison.cost.defects`의 결함별 시간·판정량과 제외 이유를 함께 본다.
@@ -86,9 +89,11 @@
 
 유지보수 비용을 측정하면 `formal_effort.py <기록> --rule <ID>`의 `--start --product <제품 ID>`·`--stop`으로 같은 규칙의 변경 건별 실제 구간을 기록한다. 사람·에이전트·자동 실행·대기를 구분한다. `--status`의 미종료 구간은 집계하지 않는다.
 
-제품 도입 효과를 비교하면 `formal_history.py --compare`에서 같은 작성 시점의 두 검사 모두 판정한 결함과 제외된 결함을 구분한다. `formal_effort.py --compare`에서는 같은 제품·규칙·범위·기존 결함 검출을 유지한 변경만 짝짓는다. `activity_changes`에서 조사·수정·검토 중 한쪽에서만 기록한 활동을 확인한다. 그 종류의 `delta`는 `null`이다. 실행 시간 차이를 사람의 작업 시간 절감으로 해석하지 않는다.
+`formal_history.py --cohorts`에서 발견 전 고정한 검사와 당시·사후 검사가 공통으로 판정한 결함, 제외한 결함을 구분한다. `formal_effort.py --compare`에서는 같은 제품·규칙·범위·검출을 유지한 변경만 짝짓고 `not_measured`에서 누락 구간과 활동 차이, 비교 보류를 확인한다. 실행 시간 차이를 사람의 작업 시간 절감으로 해석하지 않는다.
 
 `formal_bench.py --trend`에서는 선택 방식·설정 한도·시험별 판정량이 같은 구간을 비교한다. `completion: true`로 필수 검사와 집계 원본을 연결하고 제품 전체는 상위 CI 결과와 대조한다. `builds`의 신고값(`declared`)과 구현 원본의 도구 관측값(`observed`)을 구분한다. Python·Node·JVM 실행 버전, Cargo 산출물 재사용, Go 시험 결과 재사용은 각각 다른 근거다. 실제 병렬도와 빌드 캐시 조건은 별도로 확인한다. 누락된 주의 비용을 0으로 채우지 않는다.
+
+`hotspots.review`의 고정 시험·반복 준비·빌드·일괄 실행 후보는 시험 격리와 시험별 판정량을 유지할 수 있을 때만 조정한다. `hotspots.schedule`의 작업자 유휴와 마지막 검사만 남은 시간은 절감량이 아니다. 장기 비교는 같은 조건에서 커밋이 확인된 전체 직접 실행이 매주 28일 이상 이어졌는지 확인한다.
 
 - 같은 규칙과 위반을 확인하는 고정 입력·생성 입력 검사가 정상 구현에서 모두 통과했는지 확인한다. 각 검사에 같은 변형을 적용하고 입력·시드·환경과 시간 측정 구간은 회차 안에서 유지한다. 임의의 실패를 검출로 세지 않는다.
 - 템플릿이 지원하면 구현 변형 하나에 `check`(`generated`)와 `unit_check`(`test`)를 연결한다. 단위 결과는 `unit`에 두고 `unit.check`에는 `unit_check`의 실제 검사 ID를 쓴다. 각자의 정상 실행 근거와 같은 변형의 `mutant_hash`, 명령 전체 `duration_ns`, 별도 로그·지문과 관찰한 위반을 남긴다.

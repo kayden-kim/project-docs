@@ -14,10 +14,26 @@ SIDES = ('unit', 'generated')
 ORDERS = ('unit_first', 'generated_first')
 
 
-def execution_header(run_id, execution_id, mutation, number, check, mutant_hash):
-    """The producer writes this JSON line before the original command output."""
-    return {'run_id': run_id, 'execution_id': execution_id, 'mutation': mutation,
-            'round': number, 'check': check, 'mutant_hash': mutant_hash}
+def execution_header(run_id, execution_id, mutation, number, check, mutant_hash, failure=None, failed_id=None):
+    """The producer writes this JSON line before the original command output.
+
+    A failure that names its failing test or predicate also binds both observations to the log.
+    """
+    header = {'run_id': run_id, 'execution_id': execution_id, 'mutation': mutation,
+              'round': number, 'check': check, 'mutant_hash': mutant_hash}
+    if failed_id is not None:
+        header.update(failure=failure, failed_id=failed_id)
+    return header
+
+
+def _witnesses(row, policy, check, required):
+    """IDs allowed to report this failure. None means an optional report has nothing to compare against."""
+    if bound := row.get('bindings', {}).get(check):
+        return set(bound)
+    names = policy.get('required_predicates' if policy['kind'] in ('model', 'proof') else 'test_ids', [])
+    if required:
+        return set(names) if len(names) == 1 else set()
+    return set(names) or None
 
 
 def minimum_rounds(key, spec):
@@ -38,7 +54,8 @@ def detection_problem(item):
     return None
 
 
-def _judge(key, record, check, result, expected, used_evidence, *, policy, paired, allow_unit=False):
+def _judge(key, record, check, result, expected, used_evidence, *, row, policy, protected, paired,
+           allow_unit=False):
     """Apply the same binding, baseline, failure and evidence rules to either side of a comparison.
 
     One batch gives every check the same run ID, so a record also names its check and normal input.
@@ -51,6 +68,7 @@ def _judge(key, record, check, result, expected, used_evidence, *, policy, paire
         required = {'status', 'evidence', 'check', 'baseline_run', 'baseline_input_hash'}
         if record.get('status') == 'failed':
             required.add('failure')
+            required.update(record.keys() & {'failed_id'})
         if record.get('status') != 'not_run':
             if 'execution_id' in record:
                 required.update(('execution_id', 'mutant_hash', 'log_hash'))
@@ -89,6 +107,8 @@ def _judge(key, record, check, result, expected, used_evidence, *, policy, paire
     else:
         record = {}
 
+    witnesses = _witnesses(row, policy, check, protected)
+    failed_id = record.get('failed_id')
     if status == 'not_run':
         verdict, reason = 'not_run', record.get('evidence', '변이 실행 결과가 없습니다')
     elif normal != 'passed':
@@ -97,12 +117,18 @@ def _judge(key, record, check, result, expected, used_evidence, *, policy, paire
         verdict, reason = 'survived', '결함을 주입해도 검사가 통과했습니다'
     elif record['failure'] != expected:
         verdict, reason = 'inconclusive', '실패 서명이 예상과 다릅니다'
+    elif protected and not witnesses:
+        verdict, reason = 'inconclusive', '대상 행에 실패를 확인할 bindings가 없습니다'
+    elif protected and failed_id is None:
+        verdict, reason = 'inconclusive', '실패한 시험 또는 명제의 failed_id가 없습니다'
+    elif failed_id is not None and witnesses is not None and failed_id not in witnesses:
+        verdict, reason = 'inconclusive', f'failed_id가 대상 행에 연결한 시험 또는 명제가 아닙니다: {failed_id}'
     else:
         verdict, reason = 'detected', None
     item = {'verdict': verdict, 'normal_status': normal, 'mutant_status': status,
             'evidence': None if status == 'not_run' else record['evidence'], 'reason': reason,
-            'failure': record.get('failure'), 'check': check, 'baseline_run': record.get('baseline_run'),
-            'baseline_input_hash': record.get('baseline_input_hash')}
+            'failure': record.get('failure'), 'failed_id': failed_id, 'check': check,
+            'baseline_run': record.get('baseline_run'), 'baseline_input_hash': record.get('baseline_input_hash')}
     if 'execution_id' in record:
         item.update(execution_id=record['execution_id'], log_hash=record['log_hash'])
     if paired or 'mutant_hash' in record:
@@ -112,7 +138,7 @@ def _judge(key, record, check, result, expected, used_evidence, *, policy, paire
     return item
 
 
-def _attempt(label, records, key, spec, results, policies, used_evidence):
+def _attempt(label, records, key, spec, results, policies, used_evidence, *, row, protected):
     """Judge one recorded run of a defect: its check and, for a comparison, the unit check beside it."""
     record = records.get(key)
     if key in records and not isinstance(record, dict):
@@ -126,11 +152,11 @@ def _attempt(label, records, key, spec, results, policies, used_evidence):
 
     check = spec['check']
     item = _judge(label, record, check, results.get(check), spec['expected'], used_evidence,
-                  policy=policies[check], paired=paired, allow_unit=paired)
+                  row=row, policy=policies[check], protected=protected, paired=paired, allow_unit=paired)
     if paired:
         check = spec['unit_check']
         item['unit'] = _judge(f'{label}.unit', unit, check, results.get(check), spec['expected'], used_evidence,
-                              policy=policies[check], paired=True)
+                              row=row, policy=policies[check], protected=protected, paired=True)
     return item
 
 
@@ -276,11 +302,15 @@ def summarize(catalog, runs, report):
         spec = catalog[key]
         results = axes[spec['axis']]['results']
         policies = report['check_policy']
-        item = items[key] = {**spec, **_attempt(key, records, key, spec, results, policies, used_evidence)}
+        target = spec['target']
+        bound = {'row': axes[spec['axis']]['boundaries' if '/' in target else 'rules'][target],
+                 'protected': key in protected}
+        item = items[key] = {**spec, **_attempt(key, records, key, spec, results, policies, used_evidence, **bound)}
         counts[spec['axis']][item['verdict']] += 1
         attempts = [item]
         if order is not None:
-            item['repeats'] = [_attempt(f'repeats[{index}].{key}', repeat, key, spec, results, policies, used_evidence)
+            item['repeats'] = [_attempt(f'repeats[{index}].{key}', repeat, key, spec, results, policies, used_evidence,
+                                        **bound)
                                for index, repeat in enumerate(repeats)]
             attempts.extend(item['repeats'])
             item['unmet_rounds'] = [number for number, attempt in enumerate(attempts, 1)

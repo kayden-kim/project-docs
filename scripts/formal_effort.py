@@ -16,12 +16,15 @@ Record while working, with the current UTC clock:
   FILE --rule credit --status          unfinished entries of the rule
   FILE --rule credit                   time per change; reads only
   FILE --rule credit --compare PLAN    paired changes before and after adoption; reads only
+Summary and --compare also accept several record files (FILE FILE ...) and read them as one record.
 
 PLAN (JSON): {"product":"store","rule":"credit","adopted_at":"2026-01-01T00:00Z",
  "pairs":[{"basis":"same retry rule and review steps","before":SIDE,"after":SIDE}]}
 SIDE: {"change":"retry","scope":["R1"],"detected":["D1"],"evidence":"run ID or report path"}.
 Both sides need the same scope and known detections. Compare a kind only for the same set
 of recorded activities. Unrecorded categories stay null.
+Each pair's `not_measured` names why a kind has no delta: a change without a finished interval of that kind
+(record it during the next change; past time is not reconstructed), different activities, or a blocked pair.
 The intervals of both changes must name the plan's product, otherwise the pair is blocked.
 One evidence value cannot support both a before and an after side, in any pair.
 An actor has at most one unfinished entry. To record a pause, stop, then start kind wait
@@ -197,17 +200,25 @@ def compare(records, rule, plan):
             if set(pair['before'][name]) != set(pair['after'][name]):
                 blocked.append(f'도입 전후 {name} 불일치')
 
-        delta, activity_changes = {}, {}
+        delta, activity_changes, not_measured = {}, {}, {}
         for kind in KINDS:
             prior, latest = (activities[pair[key]['change'], kind] for key in ('before', 'after'))
             if prior != latest:
                 activity_changes[kind] = {'before_only': sorted(prior - latest), 'after_only': sorted(latest - prior)}
             before, after = (costs[key].get(kind) for key in ('before', 'after'))
-            delta[kind] = None if blocked or not before or not after or kind in activity_changes else {
+            missing = [pair[key]['change'] for key, found in (('before', before), ('after', after)) if not found]
+            if missing:
+                not_measured[kind] = f'완료 구간 없음: {", ".join(missing)}'
+            elif kind in activity_changes:
+                not_measured[kind] = '활동 불일치'
+            elif blocked:
+                not_measured[kind] = '쌍 보류'
+            delta[kind] = None if kind in not_measured else {
                 metric: round(after[metric] - before[metric], 6) for metric in ('actor_seconds', 'elapsed_seconds')}
         if not blocked and not any(delta.values()):
             blocked.append('양쪽에서 같은 활동을 측정한 작업 종류 없음')
-        pairs.append({**pair, 'costs': costs, 'activity_changes': activity_changes, 'blocked': blocked, 'delta': delta})
+        pairs.append({**pair, 'costs': costs, 'activity_changes': activity_changes, 'blocked': blocked,
+                      'delta': delta, 'not_measured': not_measured})
     return {**plan, 'pairs': pairs}
 
 
@@ -329,7 +340,7 @@ def run(path, command, *, rule, change, actor, activity, waiter=None, product=No
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('file', type=Path)
+    parser.add_argument('files', nargs='+', type=Path, metavar='FILE')
     parser.add_argument('--rule', required=True)
     mode = parser.add_mutually_exclusive_group()
     for name in ('start', 'stop', 'status'):
@@ -353,32 +364,45 @@ def main():
     required, optional = {'start': (('change', 'actor', 'kind', 'activity'), ('product',)),
                           'run': (('change', 'actor', 'activity'), ('product', 'waiter')),
                           'stop': (('actor',), ('change',))}.get(action, ((), ()))
+    if action in ('start', 'stop', 'run') and len(args.files) != 1:
+        parser.error(f'--{action}은 기록 파일 하나에 씁니다')
+    file = args.files[0]
     for name in ('change', 'actor', 'kind', 'activity', 'product', 'waiter'):
         given = getattr(args, name) is not None
         if name in required and not given:
             parser.error(f'--{action}에는 --{name}이 필요합니다')
         if given and name not in required + optional:
             parser.error(f'--{name}은 {"요약" if action == "summary" else f"--{action}"}에 쓸 수 없습니다')
+
+    def records():
+        rows = []
+        for path in args.files:
+            found = read(path)
+            if not isinstance(found, list):
+                raise ValueError(f'{path}: 작업 기록은 배열이어야 합니다')
+            rows.extend(found)
+        return rows
+
     try:
         if action == 'run':
-            code, rows = run(args.file, command, rule=args.rule, change=args.change, actor=args.actor,
+            code, rows = run(file, command, rule=args.rule, change=args.change, actor=args.actor,
                              activity=args.activity, waiter=args.waiter, product=args.product)
             print(json.dumps({'recorded': rows}, ensure_ascii=False), file=sys.stderr)
             return code if code >= 0 else 128 - code
         if action == 'start':
-            report = {'started': update(args.file, lambda records, now: start(
-                records, args.rule, args.change, args.actor, args.kind, args.activity, now,
+            report = {'started': update(file, lambda rows, now: start(
+                rows, args.rule, args.change, args.actor, args.kind, args.activity, now,
                 product=args.product), create=True)}
         elif action == 'stop':
-            report = {'stopped': update(args.file, lambda records, now: stop(
-                records, args.rule, args.actor, args.change, now))}
+            report = {'stopped': update(file, lambda rows, now: stop(
+                rows, args.rule, args.actor, args.change, now))}
         elif action == 'compare':
-            report = compare(read(args.file), args.rule, read(args.compare))
+            report = compare(records(), args.rule, read(args.compare))
         elif action == 'status':
-            report = {'rule': args.rule, 'unfinished': [row for row, _, end in parse(read(args.file))
+            report = {'rule': args.rule, 'unfinished': [row for row, _, end in parse(records())
                                                         if end is None and row['rule'] == args.rule]}
         else:
-            report = measure(read(args.file), args.rule)
+            report = measure(records(), args.rule)
     except (ValueError, OSError) as error:
         print(f'formal-effort: {error}', file=sys.stderr)
         return 2

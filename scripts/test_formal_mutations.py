@@ -26,8 +26,11 @@ from test_formal_workspace import ci_checkout
 
 SCRIPT = Path(__file__).with_name('formal_coverage.py').resolve()
 SCENARIO = 'orders.md:SCN-1'
-DATA = {'revision': 'v2', 'check_policy': {'model': {'kind': 'model'}, 'race': {'kind': 'model'},
-                                          'prop': {'kind': 'test'}}, 'rules': [{
+# The one predicate or test of each check that can report its failure.
+WITNESS = {'model': 'NoDoubleRefund', 'prop': 'Refund.test_once', 'unit': 'Refund.test_unit'}
+DATA = {'revision': 'v2', 'check_policy': {
+    'model': {'kind': 'model', 'required_predicates': [WITNESS['model']]}, 'race': {'kind': 'model'},
+    'prop': {'kind': 'test', 'test_ids': [WITNESS['prop']]}}, 'rules': [{
     'id': 'refund', 'description': '중복 환불 금지', 'source': 'orders:cancel', 'scenarios': [SCENARIO],
     'coverage': 'direct', 'checks': ['model', 'race'],
     'properties': {'coverage': 'direct', 'checks': ['prop']},
@@ -46,6 +49,10 @@ def normal(check, status='passed', scope='formal', origin='executed'):
                                       origin=origin, observed=True, input_hash=input_hash(check), log_hash='log'))
     if scope == 'formal':
         result['run']['workload'] = {'states': 3}
+        if check in WITNESS:
+            result['run']['workload']['checked_predicates'] = [WITNESS[check]]
+    elif check in WITNESS:
+        result['test_ids'] = [WITNESS[check]]
     if status == 'not_run':
         result['reason'] = 'filtered'
     return result
@@ -72,6 +79,8 @@ def record(status='failed', check='model', name='m', failure='Invariant NoDouble
         row['log_hash'] = input_hash(name)
     if status == 'failed':
         row['failure'] = failure
+        if check in WITNESS:
+            row['failed_id'] = WITNESS[check]
     return row
 
 
@@ -80,14 +89,17 @@ def runs(**records):
 
 
 def log_bytes(row, key='m', number=1, body=b'Invariant NoDoubleRefund', **changes):
-    header = execution_header('injection-1', row['execution_id'], key, number, row['check'], row['mutant_hash'])
+    header = execution_header('injection-1', row['execution_id'], key, number, row['check'], row['mutant_hash'],
+                              row.get('failure'), row.get('failed_id'))
     return json.dumps({**header, **changes}).encode() + b'\n' + body
 
 
 class DetectionCostTest(unittest.TestCase):
     def setUp(self):
         self.base = make_report()
-        self.base['check_policy'].update(prop={'kind': 'generated'}, unit={'kind': 'test', 'timeout_seconds': 1})
+        self.base['check_policy'].update(
+            prop={'kind': 'generated', 'test_ids': [WITNESS['prop']]},
+            unit={'kind': 'test', 'test_ids': [WITNESS['unit']], 'timeout_seconds': 1})
         self.base['properties']['rules']['refund']['checks'] = ['prop', 'unit']
         self.base['properties']['results']['unit'] = normal('unit', scope='properties')
         self.base['properties']['results']['unit']['run']['duration_ms'] = 10
@@ -312,7 +324,8 @@ class DetectionCostTest(unittest.TestCase):
                     verify()
             second['execution_id'] = trial
             for change in ({'run_id': 'old'}, {'round': 1}, {'round': 2.0}, {'mutation': 'other'},
-                           {'check': 'unit'}, {'mutant_hash': '0' * 64}, {'execution_id': 'other'}, {'body': b''}):
+                           {'check': 'unit'}, {'mutant_hash': '0' * 64}, {'execution_id': 'other'},
+                           {'failure': 'other'}, {'failed_id': 'other'}, {'body': b''}):
                 save(second, log_bytes(second, number=2, **change))
                 with self.subTest(change=change), self.assertRaises(ValueError):
                     verify()
@@ -494,6 +507,32 @@ class MutationTest(unittest.TestCase):
         self.assertEqual(output['mutations']['unmet'], [])
         for axis in (output, output['properties']):
             self.assertEqual(axis['rules'][rule['id']]['status'], 'passed')
+
+    def test_protected_failure_counts_only_with_the_failing_id_bound_to_its_target(self):
+        base = make_report()
+        base['protection']['mutations'] = ['m']
+
+        def judge(second):
+            batch = dict(runs(m=record()), rounds=['check_only'] * 2, repeats=[{'m': second}])
+            return summarize({'m': mutant()}, batch, base)
+
+        good = record(name='second')
+        unnamed = {key: value for key, value in good.items() if key != 'failed_id'}
+        for row, unmet in ((good, []), (unnamed, ['m']), (dict(good, failed_id='Other'), ['m'])):
+            with self.subTest(row=row):
+                self.assertEqual(judge(row)['unmet'], unmet)
+        # With several predicates the command alone cannot tell which one the row relies on.
+        base['check_policy']['model'] = {'kind': 'model', 'required_predicates': [WITNESS['model'], 'Other']}
+        self.assertEqual(judge(good)['items']['m']['verdict'], 'inconclusive')
+        base['rules']['refund']['bindings'] = {'model': [WITNESS['model']]}
+        self.assertEqual(judge(good)['unmet'], [])
+        self.assertEqual(judge(dict(good, failed_id='Other'))['unmet'], ['m'])
+
+    def test_optional_failure_needs_no_failing_id_but_a_reported_one_must_match(self):
+        row = record()
+        del row['failed_id']
+        self.assertEqual(self.judge(row)['verdict'], 'detected')
+        self.assertEqual(self.judge(dict(row, failed_id='Other'))['verdict'], 'inconclusive')
 
     def test_independent_mutation_protection_requires_the_original_detection(self):
         catalog = dict(DATA, mutations={'m': mutant()}, protection={'rules': [], 'scenarios': [], 'mutations': ['m']})
@@ -691,6 +730,7 @@ class MutationTest(unittest.TestCase):
                       runs(m={**good, 'evidence': ' '}), runs(m={**good, 'baseline_run': 'run-old'}),
                       runs(m={key: v for key, v in good.items() if key != 'failure'}),
                       runs(m={**record('passed'), 'failure': 'x'}),
+                      runs(m={**record('passed'), 'failed_id': 'x'}), runs(m={**good, 'failed_id': ''}),
                       runs(m={**good, 'evidence': 'ci/model.log'}),
                       runs(m={**good, 'evidence': 'ci/prop.log'}),
                       runs(m={**good, 'log_hash': 'abc'}), runs(m={**good, 'log_hash': 'A' * 64}),
@@ -718,7 +758,7 @@ class MutationTest(unittest.TestCase):
             rule = {'id': 'refund', 'description': '중복 환불 금지', 'source': 'orders:cancel', 'scenarios': [],
                     'basis': 'contract', 'coverage': 'direct', 'checks': ['model']}
             inventory = write('formal-coverage.json', {
-                'revision': 'v2', 'check_policy': {'model': {'kind': 'model'}}, 'rules': [rule],
+                'revision': 'v2', 'check_policy': {'model': DATA['check_policy']['model']}, 'rules': [rule],
                 'mutations': {'m': mutant(), 'other': mutant()},
                 'protection': {'rules': [], 'scenarios': [], 'mutations': ['m']}})
             model = write('logs/model.log', b'2 states')
