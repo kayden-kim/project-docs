@@ -52,14 +52,14 @@ class SuiteTest(unittest.TestCase):
     def module(self, name, body):
         return self.put(f'tests/{name}.py', HEADER + body)
 
-    def run_adapter(self, *args, scope='properties'):
+    def run_adapter(self, *args, scope='properties', **extra):
         out = {key: self.root / '.work' / f'{key}.json' for key in ('reads', 'result', 'workload')}
         for path in out.values():
             path.unlink(missing_ok=True)
         env = {key: value for key, value in os.environ.items() if not key.startswith('FORMAL_')}
         env.update(PYTHONDONTWRITEBYTECODE='1', PYTHONUTF8='1', FORMAL_CHECK_ID='suite', FORMAL_SCOPE=scope,
                    FORMAL_READS=str(out['reads']), FORMAL_RESULT=str(out['result']),
-                   FORMAL_WORKLOAD=str(out['workload']))
+                   FORMAL_WORKLOAD=str(out['workload']), **extra)
         proc = subprocess.run([sys.executable, str(ADAPTER), *args], cwd=self.root, env=env,
                               capture_output=True, text=True, encoding='utf-8', timeout=60)
         self.assertTrue(out['result'].is_file(), proc.stderr)
@@ -122,6 +122,34 @@ class Rule(unittest.TestCase):
 
         reused, _, reads = self.run_adapter('--no-reuse', '--suite', first, second, '--', '--extended', '-v')
         self.assertEqual((reused['status'], reads['complete']), ('passed', False))
+
+    def test_fixed_durations_cover_each_method_of_every_module_in_nanoseconds(self):
+        slow = self.module('test_a', '''
+import time
+
+class Rule(unittest.TestCase):
+    def setUp(self):
+        time.sleep(0.03)
+
+    def test_once(self):
+        pass
+''')
+        quick = self.module('test_b', PASSING.replace('report(cases=1)', 'pass'))
+        timing = dict(FORMAL_FIXED_TIMING='1', FORMAL_COLLECT_IDS='1')
+        ids = [f'{slow}::Rule.test_once', f'{quick}::Good.test_once']
+        for args, expected in (((slow,), ['Rule.test_once']), (('--suite', slow, quick), ids)):
+            with self.subTest(args=args):
+                result, _, _ = self.run_adapter(*args, **timing)
+                self.assertEqual((result['status'], list(result['test_ns'])), ('passed', expected), result)
+                slowest = result['test_ns'][expected[0]]
+                self.assertIs(type(slowest), int)
+                # setUp is part of the method's time; a wrong unit would be off by orders of magnitude.
+                self.assertTrue(20_000_000 <= slowest < 10_000_000_000, result)
+        # Repeated names passed before a fixed check started collecting IDs, and still do.
+        result, _, _ = self.run_adapter(self.module('test_alias', PASSING.replace('report(cases=1)', 'pass')
+                                                    + '\nAlias = Good\n'), **timing)
+        self.assertEqual((result['status'], result['collected']), ('passed', 2), result)
+        self.assertFalse({'test_ids', 'test_ns'} & result.keys(), result)
 
     def test_a_module_that_did_not_run_cannot_pass_and_cannot_hide_a_violation(self):
         good = self.module('test_good', PASSING)

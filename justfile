@@ -51,7 +51,7 @@ properties-extended *args:
 
 # 채택 시나리오·검증 규칙·경계조건 집계. 검증기를 실행하지 않는다.
 formal-coverage *args:
-    @{{formal_python}} scripts/formal_coverage.py {{ if args =~ '^(--(complete|current|strict|check|require-reviewed|(guard|results|expected-runs|mutations|scenario-baseline|scenario-results) [[:alnum:]_./-]+)( |$))*$' { args } else { error("집계 옵션과 보고서 경로를 확인하세요.") } }}
+    @{{formal_python}} scripts/formal_coverage.py {{ if args =~ '^(--(complete|current|strict|check|require-reviewed|(guard|guard-history|results|expected-runs|mutations|scenario-baseline|scenario-results) [[:alnum:]_./-]+)( |$))*$' { args } else { error("집계 옵션과 보고서 경로를 확인하세요.") } }}
 
 # formal_evidence는 명령줄에 펼치지 않고 환경 변수로 넘기며 formal_guard.py만 해석한다.
 # 제품 verify에 연결한다. 정상 검사 → 일반 시험·결함 주입 → 완료 판정

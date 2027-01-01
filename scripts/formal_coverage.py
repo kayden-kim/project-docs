@@ -18,12 +18,14 @@ if __name__ == '__main__':
     sys.dont_write_bytecode = True
 
 if __package__:
-    from .formal_contract import (LEVELS, STATUSES, all_passed, catalog, fields, read, read_inventory,
+    from .formal_contract import (LEVELS, STATUSES, catalog, checks_passed, fields, normal_passed,
+                                  read, read_inventory,
                                   text, unique_ids, unique_keys, validate_batch_id, validate_evidence,
                                   validate_scenario_run, validate_selection, validate_workload)
     from .formal_mutations import execution_header, summarize as mutation_summary
 else:
-    from formal_contract import (LEVELS, STATUSES, all_passed, catalog, fields, read, read_inventory,
+    from formal_contract import (LEVELS, STATUSES, catalog, checks_passed, fields, normal_passed,
+                                 read, read_inventory,
                                  text, unique_ids, unique_keys, validate_batch_id, validate_evidence,
                                  validate_scenario_run, validate_selection, validate_workload)
     from formal_mutations import execution_header, summarize as mutation_summary
@@ -578,18 +580,32 @@ def print_costs(costs):
             print_cost(f'  {number}회차({first} 먼저) {label}', sample[name])
 
 
-def _checks_passed(result):
-    """Strict verdict on the submitted normal checks, independent of the protection delta."""
-    tests = result['test_results']
-    axes = (result, result['properties'])
-    return ((tests is None or all_passed(tests))
-            and any(axis['results'] for axis in axes)
-            and all(not axis['missing_results'] and (not axis['results'] or all_passed(axis['results']))
-                    for axis in axes))
+def _guard_history(root):
+    """Only verified completion submissions saved at the guard decision, never a count of product bugs."""
+    entries, seen = [], set()
+    for path in sorted(root.rglob('guard-blocks/*.json')):
+        digest = path.stem
+        if not re.fullmatch('[0-9a-f]{64}', digest):
+            raise ValueError(f'{path}: 보호 차단 보고서 지문이 없습니다')
+        report = read(path, expected_hash=digest)
+        if digest in seen:
+            continue
+        seen.add(digest)
+        if (not isinstance(report, dict) or not re.fullmatch('[0-9a-f]{64}', str(report.get('guard_hash')))
+                or not report.get('regressions') or not report.get('protection_effect', {}).get('blocked_only_by_guard')
+                or not normal_passed(report)):
+            raise ValueError(f'{path}: 정상 검사를 통과한 보호 기준 단독 차단 근거가 아닙니다')
+        entries.append({'report': path.as_posix(), 'revision': report['revision'], 'ci': report.get('ci'),
+                        'inventory_hash': report['inventory_hash'], 'guard_hash': report['guard_hash'],
+                        'regressions': report['regressions']})
+    if not entries:
+        raise ValueError(f'{root}: 보존한 보호 기준 단독 차단 보고서가 없습니다')
+    return {'blocked_submissions': len(entries), 'reports': entries}
 
 
 def main(argv=None, *, attempt=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--guard-history', type=Path, help='폴더 아래 보관한 guard-blocks의 단독 차단 사례만 조회')
     parser.add_argument('inventory', type=Path, nargs='?', help='규칙 목록 (기본: formal-coverage.json)')
     sources = parser.add_mutually_exclusive_group()
     sources.add_argument('--results', type=Path, action='append', help='이번 실행 결과 JSON (여러 파일은 옵션 반복)')
@@ -608,6 +624,15 @@ def main(argv=None, *, attempt=None):
     parser.add_argument('--output', type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument('--strict', action='store_true', help='검사 0건, 실패·미실행 또는 필수 결함 미검출이면 종료 코드 1')
     args = parser.parse_args(argv)
+    if args.guard_history:
+        if any(value != parser.get_default(name) for name, value in vars(args).items() if name != 'guard_history'):
+            parser.error('--guard-history는 보관한 차단 사례만 조회합니다')
+        try:
+            print(json.dumps(_guard_history(args.guard_history), ensure_ascii=False, indent=2))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            print(f'formal-coverage: --guard-history: {error}', file=sys.stderr)
+            return 2
+        return 0
     results = args.results
     if args.complete:
         if args.current or args.inventory:
@@ -674,24 +699,35 @@ def main(argv=None, *, attempt=None):
         if parts:
             verify_receipts(run, expected, inventory_hash, complete=bool(required_properties))
         verify_evidence_files(result, mutations, args.output)
-        checks_passed = (args.strict or guard is not None) and _checks_passed(result)
+        passed = args.strict and guard is None and checks_passed(result)
         if guard is not None:
             from formal_guard import regressions
             result['regressions'] = regressions(guard, result)
             # Compare the same submitted evidence. Never simulate a successful unprotected product run.
-            normal = (checks_passed and not result['scenario_summary']['unreviewed']
-                      and not result.get('mutations', {}).get('unmet'))
+            passed = normal = normal_passed(result)
             result['protection_effect'] = {
                 'normal_checks_passed': normal,
                 'blocked_only_by_guard': normal and bool(result['regressions']),
             }
+        blocked = guard_hash and result['protection_effect']['blocked_only_by_guard']
+        if blocked and expected is None and parts and parts[0].get('ci'):
+            result['ci'] = parts[0]['ci']
         if args.check:
             if not args.output.is_file() or read(args.output) != result:
                 print(f'formal-coverage: 보고서 누락 또는 불일치: {args.output}', file=sys.stderr)
                 return 1
         else:
             args.output.parent.mkdir(parents=True, exist_ok=True)
-            args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+            raw = (json.dumps(result, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+            args.output.write_bytes(raw)
+            if blocked:
+                # No completion.json is issued for this decision. Preserve the evidence before the next run.
+                folder = DEFAULT_OUTPUT.parent / 'guard-blocks'
+                folder.mkdir(parents=True, exist_ok=True)
+                saved = folder / f'{hashlib.sha256(raw).hexdigest()}.json'
+                if not saved.exists():
+                    saved.write_bytes(raw)
+                print(f'보호 기준 단독 차단 원본: {saved}', file=sys.stderr)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f'formal-coverage: {error}', file=sys.stderr)
         return 2
@@ -758,7 +794,7 @@ def main(argv=None, *, attempt=None):
         if unmet := result.get('mutations', {}).get('unmet'):
             print(f'필수 결함 검출 누락: {", ".join(unmet)}', file=sys.stderr)
             return 1
-        if not checks_passed:
+        if not passed:
             return 1
     return 0
 

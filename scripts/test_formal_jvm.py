@@ -11,6 +11,7 @@ run downloads pinned plugins and libraries from Maven Central into MAVEN_REPO, b
 
 import os
 from pathlib import Path
+import re
 import sys
 import unittest
 
@@ -31,7 +32,9 @@ class JvmDeployment(DeploymentCase):
             accept='return keys.add(key);',
             defect='keys.add(key);\n        return true;',
             error='throw new IllegalStateException("store unavailable");',
-            broken='return absent;')
+            broken='return absent;',
+            # Every sequence of 1..4 keys out of 4, shortest first.
+            cases=340, class_hits={'duplicate': 276, 'retry': 180}, replay='keys=[0, 0]')
 
     def test_kotlin_junit(self):
         self.judge_language(
@@ -40,7 +43,10 @@ class JvmDeployment(DeploymentCase):
             accept='= keys.add(key)',
             defect='= keys.add(key) || true',
             error='= throw IllegalStateException("store unavailable")',
-            broken='= absent')
+            broken='= absent',
+            # The sequences that Kotest Property generates from the fixed seed with the pinned versions.
+            cases=1000, class_hits={'duplicate': 440, 'retry': 314}, replay='keys=[1, 1] seed=20270101',
+            shrunk_from='[1, 1, 0]')
 
     def test_maven_modules(self):
         """The product defect sits in the core module; only the test of the service module can see it."""
@@ -103,7 +109,8 @@ class JvmDeployment(DeploymentCase):
              'required_test_classes': {test: {'duplicate': 10, 'retry': 5}}},
             env=['MAVEN_HOME', 'MAVEN_REPO', 'JAVA_HOME'], minimums={'cases': 50})
 
-    def judge_language(self, language, product, test, meter, *, accept, defect, error, broken):
+    def judge_language(self, language, product, test, meter, *, accept, defect, error, broken,
+                       cases, class_hits, replay, shrunk_from=None):
         folder = f'tests/native/jvm/{language}'
         files = [f'{folder}/{name}' for name in ('pom.xml', product, test, meter)]
         for name in files:
@@ -113,15 +120,22 @@ class JvmDeployment(DeploymentCase):
 
         item, _ = self.verify('passed')
         self.assertEqual((item['test_ids'], item['collected'], item['executed']), ([CHECK_TEST], 1, 1))
-        # Every sequence of 1..4 keys out of 4.
         stats = self.judged(item, CHECK_TEST, limit=4)
-        self.assertEqual((stats['cases'], stats['class_hits']), (340, {'duplicate': 276, 'retry': 180}))
+        self.assertEqual((stats['cases'], stats['class_hits']), (cases, class_hits))
 
         undo = self.mutate(product, accept, defect)
         item, log = self.verify('failed')
-        self.assertIn('keys=[0, 0]', item['replay'])
+        self.assertIn(replay, item['replay'])
         self.assertIn('acceptsEachKeyOnce', log)
         self.assertEqual((item['collected'], item['executed']), (1, 1))
+        if shrunk_from:
+            # The record counts generated cases up to the failing one, not the shrink candidates run after it.
+            self.assertIn(f'(shrunk from {shrunk_from})', log)
+            attempts = int(re.search(r'Property failed after (\d+) attempts', log)[1])
+            self.assertEqual(item['run']['workload']['cases'], attempts)
+            again, _ = self.verify('failed')
+            self.assertEqual(again['run']['origin'], 'executed')
+            self.assertEqual((again['replay'], again['run']['workload']['cases']), (item['replay'], attempts))
         undo()
 
         # The test ran, but an exception other than an assertion is not a verdict.

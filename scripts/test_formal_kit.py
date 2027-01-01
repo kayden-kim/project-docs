@@ -373,8 +373,11 @@ import 'formal-kit.just'
         report = '.work/reports/formal-coverage/summary.json'
         self.write(report, summary)
         output = self.diagnose('not-installed', 1)
-        self.assertIn('통과할 수 없음): 1개\n     - theorem · 보고된 명제: Safe', output)
-        self.assertIn('     - 설계 paid/lost(none)\n     - 구현 paid/lost(unclassified)', output)
+        self.assertIn('theorem · required_predicates 누락 (proof; 설계 paid; 보호 규칙 paid; 보고된 명제: Safe)', output)
+        self.assertIn('random · bindings 누락 (generated; 구현 paid; 보호 규칙 paid)', output)
+        self.assertNotIn('lemma · ', output)
+        self.assertIn('     - 설계 paid/lost(none) · 보호 규칙의 대응 없는 행\n'
+                      '     - 구현 paid/lost(unclassified) · 보호 규칙의 대응 없는 행', output)
         self.assertIn('suite (test) · 규칙 2개 · 시험 3개 · 9.0s: test_ids 지정', output)
         self.assertIn('보호 전 대응 필요: 설계 ship(none)', output)
         self.assertLess(output.index('suite (test)'), output.index('quick (test)'))
@@ -391,8 +394,83 @@ import 'formal-kit.just'
         self.write(report, summary | {'inventory_hash': 'f' * 64})
         output = self.diagnose('not-installed', 1)
         self.assertNotIn('1.0s', output)
-        self.assertIn('     - theorem\n', output)
+        self.assertIn('theorem · required_predicates 누락 (proof; 설계 paid; 보호 규칙 paid)\n', output)
         self.assertIn('설계 paid/lost(none)', output)
+
+    def preflight(self, code, *args):
+        before = self.files()
+        output = self.kit('diagnose', self.root, '--json', *args, code=code)
+        self.assertEqual(self.files(), before)
+        return json.loads(output)
+
+    def test_impossible_policy_fails_preflight_of_a_configured_product_with_every_id(self):
+        self.install('formal', 'formal-verify')
+        self.wire()
+        names = [f'theorem-{index}' for index in range(7)]
+        self.write('formal-coverage.json', {
+            'revision': 'v1', 'check_policy': {name: {'kind': 'proof'} for name in names},
+            'rules': [{'id': 'r', 'source': 's', 'description': 'd', 'scenarios': [], 'basis': 'b',
+                       'coverage': 'direct', 'checks': names}]})
+        self.kit('check')  # Wiring alone is complete.
+        output = self.diagnose('blocked', 1)
+        self.assertIn('     - 외 2개', output)
+        report = self.preflight(1)
+        self.assertEqual(report['status'], 'blocked')
+        self.assertEqual([(entry['check'], entry['missing'], entry['rows']) for entry in report['blockers']],
+                         [(name, 'required_predicates', [{'axis': 'formal', 'id': 'r'}]) for name in names])
+
+    def test_baseline_blocks_protected_narrowing_and_only_reports_the_rest(self):
+        self.write('justfile', 'verify:\n    echo ran > marker\n')
+        tag = 'orders.md:SCN-1'
+
+        def row(name, checks, **extra):
+            mapped = ({'coverage': 'direct', 'checks': checks} if checks else {'coverage': 'none', 'note': 'n'})
+            return {'id': name, 'source': 's', 'description': 'd', 'scenarios': [], 'basis': 'b',
+                    'coverage': 'not_applicable', 'note': 'n', 'properties': mapped, **extra}
+
+        paid = row('paid', ['random'], boundaries=[{
+            'id': 'lost', 'description': 'd', 'coverage': 'not_applicable', 'note': 'n',
+            'properties': {'coverage': 'direct', 'checks': ['random'], 'bindings': {'random': ['t.two']}}}])
+        paid['properties']['bindings'] = {'random': ['t.one']}
+        old = {'revision': 'v1', 'protection': {'rules': ['paid'], 'scenarios': []},
+               'check_policy': {'random': {'kind': 'generated', 'test_ids': ['t.one', 't.two'],
+                                           'required_test_classes': {'t.one': {'retry': 2}}},
+                                'unit': {'kind': 'test'}},
+               'minimums': {'random': {'cases': 100}},
+               'rules': [paid, row('stock', ['unit'])]}
+        self.write('.work/old.json', old)
+        self.write('formal-coverage.json', old)
+        baseline = ('--baseline', self.root / '.work/old.json')
+        unchanged = self.preflight(1, *baseline)  # Not installed, but nothing is impossible or narrowed.
+        self.assertEqual(unchanged['blockers'], [])
+        self.assertNotIn('baseline-narrowed', [entry['type'] for entry in unchanged['recommendations']])
+
+        new = json.loads(json.dumps(old))
+        del new['rules'][0]['boundaries']
+        del new['rules'][0]['properties']['bindings']
+        new['check_policy']['random']['required_test_classes']['t.one']['retry'] = 1
+        new['minimums']['random']['cases'] = 99
+        new['protection'] = {'rules': [], 'scenarios': [tag]}
+        new['rules'][1] = row('stock', [], scenarios=[tag])
+        new['rules'].insert(1, row('ship', []))  # Listed first, but nobody marked it.
+        del new['check_policy']['unit']
+        self.write('formal-coverage.json', new)
+        report = self.preflight(1, *baseline)
+        narrowed = {(entry['id'], entry['message']) for entry in report['blockers']}
+        self.assertEqual(narrowed, {
+            ('paid', 'protection.rules에서 제거'), ('paid/lost', '행 삭제'),
+            ('paid', 'random 연결 시험·명제 삭제: t.one'),
+            ('random', 'required_test_classes.t.one.retry 하한 축소 (2 → 1)'),
+            ('random', 'minimums.cases 하한 축소 (100 → 99)')})
+        advisory = {(entry['axis'], entry['id']) for entry in report['recommendations']
+                    if entry['type'] == 'baseline-narrowed'}
+        self.assertEqual(advisory, {('properties', 'stock')})
+        # A person's mark puts a gap first; the unmarked one is still listed.
+        gaps = [(entry['id'], entry['why']) for entry in report['recommendations'] if entry['type'] == 'unmapped']
+        self.assertEqual(gaps, [('stock', [f'보호 시나리오 {tag}']), ('ship', [])])
+
+        self.write('.work/old.json', '{}')
+        self.assertIn('--baseline', self.kit('diagnose', self.root, *baseline, code=2))
 
     def test_diagnosis_of_a_partial_installation_keeps_installed_features(self):
         self.rules()

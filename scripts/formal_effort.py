@@ -24,9 +24,16 @@ SIDE: {"change":"retry","scope":["R1"],"detected":["D1"],"evidence":"run ID or r
 Both sides need the same scope and known detections. Compare a kind only for the same set
 of recorded activities. Unrecorded categories stay null.
 Each pair's `not_measured` names why a kind has no delta: a change without a finished interval of that kind
-(record it during the next change; past time is not reconstructed), different activities, or a blocked pair.
+(record it during the next change; past time is not reconstructed), a declared participant without one,
+different activities, or a blocked pair.
 The intervals of both changes must name the plan's product, otherwise the pair is blocked.
 One evidence value cannot support both a before and an after side, in any pair.
+A SIDE may also declare who took part: "actors": {"human":["A"], "agent":["main","worker"]}. A declared person
+or agent without a finished interval of that kind withholds its delta and is listed in
+`coverage.missing_actors` with the reason. Without a declaration on both sides a delta covers only the recorded
+actors, and the pair is listed in `recorded_actors_only`. No time is filled in for a missing actor, idle time
+or automation. `coverage.kinds` totals `before`, `after` and `delta` over the `measured` pairs of each kind
+only, and names why each other pair is not in the total. Elapsed totals add the changes' own elapsed times.
 An actor has at most one unfinished entry. To record a pause, stop, then start kind wait
 with the same actor identifier. No inference from Git history.
 
@@ -61,6 +68,9 @@ from formal_contract import fields, read, text, unique_ids
 
 
 KINDS = ('human', 'agent', 'automation', 'wait')
+PEOPLE = KINDS[:2]
+SIDES = ('before', 'after')
+METRICS = ('actor_seconds', 'elapsed_seconds')
 KEYS = {'rule', 'change', 'actor', 'kind', 'activity', 'start'}
 UNBOUNDED = datetime.max.replace(tzinfo=timezone.utc)
 WAIT_SECONDS = 10
@@ -157,22 +167,26 @@ def compare(records, rule, plan):
     parsed = parse(records)
     changes = _summary(parsed, rule)['changes']
     periods, products, activities = defaultdict(list), {}, defaultdict(set)
+    finished, running = defaultdict(set), defaultdict(set)
     for row, start, end in parsed:
         if row['rule'] == rule:
             change = row['change']
             periods[change].append((start, end))
             products[change] = row.get('product')
-            if end is not None:
+            if end is None:
+                running[change, row['kind']].add(row['actor'])
+            else:
+                finished[change, row['kind']].add(row['actor'])
                 activities[change, row['kind']].add(row['activity'])
 
     pairs, seen, evidence_sides = [], set(), {}
     for pair in plan['pairs']:
         fields(pair, {'basis', 'before', 'after'}, set(), '변경 쌍')
         text(pair['basis'], 'basis')
-        blocked, costs = [], {}
-        for key in ('before', 'after'):
+        blocked, costs, missing_actors = [], {}, []
+        for key in SIDES:
             side = pair[key]
-            fields(side, {'change', 'scope', 'detected', 'evidence'}, set(), key)
+            fields(side, {'change', 'scope', 'detected', 'evidence'}, {'actors'}, key)
             change = text(side['change'], f'{key}.change')
             evidence = text(side['evidence'], f'{key}.evidence')
             if evidence_sides.setdefault(evidence, key) != key:
@@ -180,6 +194,23 @@ def compare(records, rule, plan):
             for name in ('scope', 'detected'):
                 if not unique_ids(side[name], f'{key}.{name}'):
                     blocked.append(f'{change}: {name} 근거 없음')
+            if 'actors' in side:
+                declared = side['actors']
+                fields(declared, set(), set(PEOPLE), f'{key}.actors')
+                if not declared:
+                    raise ValueError(f'{key}.actors: human이나 agent의 참여자가 필요합니다')
+                for kind, names in declared.items():
+                    if not unique_ids(names, f'{key}.actors.{kind}'):
+                        raise ValueError(f'{key}.actors.{kind}: 참여자가 필요합니다')
+                    for actor in names:
+                        if actor in running[change, kind]:
+                            reason = '미종료 구간'
+                        elif actor not in finished[change, kind]:
+                            reason = '기록 없음'
+                        else:
+                            continue
+                        missing_actors.append(
+                            {'change': change, 'side': key, 'kind': kind, 'actor': actor, 'reason': reason})
             if change in seen:
                 raise ValueError(f'{change}: 같은 변경을 두 번 비교할 수 없습니다')
             seen.add(change)
@@ -202,24 +233,51 @@ def compare(records, rule, plan):
 
         delta, activity_changes, not_measured = {}, {}, {}
         for kind in KINDS:
-            prior, latest = (activities[pair[key]['change'], kind] for key in ('before', 'after'))
+            prior, latest = (activities[pair[key]['change'], kind] for key in SIDES)
             if prior != latest:
                 activity_changes[kind] = {'before_only': sorted(prior - latest), 'after_only': sorted(latest - prior)}
-            before, after = (costs[key].get(kind) for key in ('before', 'after'))
-            missing = [pair[key]['change'] for key, found in (('before', before), ('after', after)) if not found]
+            before, after = (costs[key].get(kind) for key in SIDES)
+            missing = [pair[key]['change'] for key, found in zip(SIDES, (before, after)) if not found]
+            absent = [f'{row["change"]}/{row["actor"]}({row["reason"]})' for row in missing_actors
+                      if row['kind'] == kind]
             if missing:
                 not_measured[kind] = f'완료 구간 없음: {", ".join(missing)}'
+            elif absent:
+                not_measured[kind] = f'참여자 기록 누락: {", ".join(absent)}'
             elif kind in activity_changes:
                 not_measured[kind] = '활동 불일치'
             elif blocked:
                 not_measured[kind] = '쌍 보류'
             delta[kind] = None if kind in not_measured else {
-                metric: round(after[metric] - before[metric], 6) for metric in ('actor_seconds', 'elapsed_seconds')}
+                metric: round(after[metric] - before[metric], 6) for metric in METRICS}
         if not blocked and not any(delta.values()):
             blocked.append('양쪽에서 같은 활동을 측정한 작업 종류 없음')
         pairs.append({**pair, 'costs': costs, 'activity_changes': activity_changes, 'blocked': blocked,
-                      'delta': delta, 'not_measured': not_measured})
-    return {**plan, 'pairs': pairs}
+                      'delta': delta, 'not_measured': not_measured, 'missing_actors': missing_actors})
+    return {**plan, 'pairs': pairs, 'coverage': coverage(pairs)}
+
+
+def coverage(pairs):
+    """Totals over exactly the pairs each kind was measured in, and who is missing from the rest."""
+    named = {f'{pair["before"]["change"]}→{pair["after"]["change"]}': pair for pair in pairs}
+    kinds = {}
+    for kind in KINDS:
+        measured = {name: pair for name, pair in named.items() if pair['delta'][kind]}
+        total = None
+        if measured:
+            total = {key: {metric: round(sum(pair['costs'][key][kind][metric] for pair in measured.values()), 6)
+                           for metric in METRICS} for key in SIDES}
+            total['delta'] = {metric: round(total['after'][metric] - total['before'][metric], 6)
+                              for metric in METRICS}
+        kinds[kind] = {'measured': list(measured), 'total': total,
+                       'not_measured': {name: pair['not_measured'][kind] for name, pair in named.items()
+                                        if kind in pair['not_measured']}}
+        if kind in PEOPLE:
+            kinds[kind]['recorded_actors_only'] = [
+                name for name, pair in measured.items()
+                if not all(kind in pair[key].get('actors', {}) for key in SIDES)]
+    return {'pairs': len(pairs), 'kinds': kinds,
+            'missing_actors': [row for pair in pairs for row in pair['missing_actors']]}
 
 
 def start(records, rule, change, actor, kind, activity, now, *, product=None):

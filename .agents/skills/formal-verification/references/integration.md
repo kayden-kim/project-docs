@@ -8,7 +8,7 @@
 
 템플릿에서 도입 범위를 제안할 때는 규칙별로 「검증 도입 수준」을 적용한다. 단순 동작은 일반 시험, 입력 조합은 속성 검사부터 검토한다. 순서·원자성이 중요한 규칙에는 모델을, 복구하기 어려운 고위험 규칙에는 결함 주입과 보호 기준까지 제안한다. 기존 필수 검사를 낮추지 않는다.
 
-공통 도구의 설정을 진단할 때는 지원하는 템플릿에서 `uv run --script scripts/formal_kit.py diagnose <제품 경로>`로 최소 기능과 보호 옵션을 확인한다. 규칙 목록이 없는 제품에 설치를 요구하지 않는다. `configured`는 도구·설정 일치이지 모델 검증 통과가 아니다.
+공통 도구 전환 전에는 지원하는 템플릿에서 `uv run --script scripts/formal_kit.py diagnose <제품 경로> --json`으로 전체 `blockers`와 `recommendations`를 구분한다. 이전 규칙 목록이 있으면 `--baseline <목록>`으로 축소를 확인한다. 보호한 규칙·시나리오·변형의 미대응부터 검토한다. `blocked`는 설정이 맞아도 정책을 충족할 수 없는 경우다. 규칙 목록이 없는 제품에 설치를 요구하지 않는다. `configured`는 검증 통과가 아니다.
 
 `formal-kit.lock.json`을 채택했다면 `just formal-kit-check` 등 프로젝트의 버전 검사부터 확인한다. `formal-verify`를 설치했다면 기본 명세의 검사 ID, `verify`의 의존 순서와 보호 기준·결과 생성 타깃도 대조한다. 설정·계획 확인은 실행 근거가 아니다. 불일치한 사본에 맞춰 잠금 파일을 새로 만들지 않는다. 실행기 버전, 업무 규칙 `revision`, 명세 `schema_version`, 코드 대조 `sync_commit`은 서로 다르다.
 
@@ -64,5 +64,6 @@
 - `--mutations`의 변형마다 실제 검사 ID(`check`), 해당 정상 검사의 `run.id`(`baseline_run`)와 `run.input_hash`(`baseline_input_hash`)를 함께 대조한다. 같은 배치의 실행 ID만으로는 검사를 구별할 수 없다.
 - `timeout_seconds`를 지정했다면 단위 시험과 비교하지 않아도 변형을 실행한 각 회차에 `duration_ns`를 남긴다. 한도 초과는 `not_run`이며 검출이 아니다.
 - 설계 통과를 재사용해도 결함 주입은 다시 실행한다. `formal-verify`가 전달한 `FORMAL_MUTATION_RUN`을 결과 최상위 `run_id`에 쓴다. `--complete`를 직접 호출하면 시작 전에 발급해 양쪽에 전달한다. 외부 CI는 독립적으로 보관한 `mutation_run`과 결과 전체의 `mutations_hash`를 대조한다.
-- 필수 변형은 실행한 회차·검사마다 고유한 `execution_id`를 남긴다. 비교용 `unit`도 별도 실행이다. 저장소 내 개별 로그 첫 줄에 프로젝트 how-to의 `run_id`, `execution_id`, `mutation`, `round`, `check`, `mutant_hash`를 기록하고 원본 출력을 붙인다. `log_hash`는 첫 줄을 포함한 전체 SHA-256이다. 실제 위반과 로그로 [검출](coverage.md#검출-능력-확인)을 확인한다. 모델의 검출을 구현 검증으로 세지 않는다.
-- 필수 변형의 각 실패는 원본에서 읽은 `failure`와 실제 실패한 시험·명제 `failed_id`를 결과와 로그 첫 줄에 모두 기록한다. 대상 행의 해당 검사에 후보가 여럿이면 규칙 자체를 보호하지 않아도 `bindings`로 지정한다. 같은 문구만 보고 검출로 인정하지 않는다.
+- 필수 변형과 `unit_check`가 있는 비교용 변형은 실행한 회차·검사마다 고유한 `execution_id`를 남긴다. 비교용 `unit`도 별도 실행이다. 저장소 내 개별 로그 첫 줄에 프로젝트 how-to의 `run_id`, `execution_id`, `mutation`, `round`, `check`, `mutant_hash`를 기록하고 원본 출력을 붙인다. `log_hash`는 첫 줄을 포함한 전체 SHA-256이다. 모델의 검출을 구현 검증으로 세지 않는다.
+- 양쪽 모두 실패하면 각각 원본에서 읽은 `failure`와 실제 실패한 시험·명제 `failed_id`를 결과와 로그 첫 줄에 기록한다. 한쪽만 실패해도 그쪽에 같은 근거가 필요하다. 후보가 여럿이면 규칙 자체를 보호하지 않아도 `bindings`로 지정한다. 위반 문구만으로 [검출](coverage.md#검출-능력-확인)이나 비용 비교를 인정하지 않는다.
+- 보호 기준의 효과는 `just formal-coverage --guard-history <보관 폴더>`로 확인한다. 일반 판정은 통과했지만 고정한 보호 기준에서 차단한 제출만 센다. 기록이 없으면 미측정이다.

@@ -5,10 +5,11 @@
 """Deploy the runner with the Go examples, one module and a workspace of two, into fresh projects and
 run the real `go test -json`.
 
-Needs git and Go 1.25+. The examples depend on no external module, so nothing is downloaded.
-A missing tool fails; nothing is skipped.
+Needs git and Go 1.25+. The examples pin pgregory.net/rapid in go.mod and go.sum; Go downloads it into the
+module cache if absent. A missing tool fails; nothing is skipped.
 """
 
+import re
 import subprocess
 import unittest
 
@@ -37,23 +38,24 @@ func TestPanics(t *testing.T) { panic("broken fixture") }
 class GoDeployment(DeploymentCase):
     def setUp(self):
         super().setUp()
-        cache = subprocess.run([tool('go'), 'env', 'GOCACHE'], capture_output=True, text=True, check=True)
-        # GOENV is unreachable for the runner; pass the cache and keep this machine's flags out.
-        self.env.update(GOCACHE=cache.stdout.strip(), GOFLAGS='', GOTOOLCHAIN='local', GOWORK='')
+        caches = subprocess.run([tool('go'), 'env', 'GOCACHE', 'GOMODCACHE'], capture_output=True, text=True,
+                                check=True).stdout.splitlines()
+        # GOENV is unreachable for the runner; pass the caches and keep this machine's flags out.
+        self.env.update(GOCACHE=caches[0], GOMODCACHE=caches[1], GOFLAGS='', GOTOOLCHAIN='local', GOWORK='')
         self.copy(SCRIPTS / 'formal_native.py', 'scripts/formal_native.py')
 
 
 class GoTest(GoDeployment):
     def setUp(self):
         super().setUp()
-        names = ('go.mod', 'ledger.go', 'ledger_test.go', 'metering_test.go')
+        names = ('go.mod', 'go.sum', 'ledger.go', 'ledger_test.go', 'metering_test.go')
         for name in names:
             self.copy(NATIVE / 'go' / name, name)
         self.register(
             'properties', COMMAND, ['scripts/formal_native.py', 'scripts/formal_contract.py', *names],
             {'kind': 'generated', 'test_ids': [TEST],
              'required_test_classes': {TEST: {'duplicate': 10, 'retry': 5}}},
-            env=['GOCACHE', 'GOFLAGS', 'GOTOOLCHAIN'], tools=['go'], minimums={'cases': 50})
+            env=['GOCACHE', 'GOMODCACHE', 'GOFLAGS', 'GOTOOLCHAIN'], tools=['go'], minimums={'cases': 50})
 
     def not_run(self, reason):
         item, log = self.verify('not_run')
@@ -67,9 +69,12 @@ class GoTest(GoDeployment):
 
         # The key is never remembered, so a repeated request is accepted again.
         undo = self.mutate('ledger.go', 'l.keys[key] = true', 'l.keys[key] = false')
-        item, _ = self.verify('failed')
+        item, log = self.verify('failed')
         self.assertRegex(item['replay'], TEST + r': seed=41 minimal=\[(\d) \1\]')
-        self.assertGreaterEqual(item['run']['workload']['cases'], 1)
+        # Shrinking and replay run the property again, but only the original cases count.
+        passed = int(re.search(r'\[rapid\] failed after (\d+) tests', log)[1])
+        self.assertEqual(item['run']['workload']['cases'], passed + 1)
+        self.assertFalse((self.root / 'testdata').exists(), 'rapid wrote a fail file into the product tree')
         undo()
 
     def test_errors_are_not_counterexamples(self):
@@ -110,7 +115,7 @@ class GoTest(GoDeployment):
         self.not_run(f'test_class_hits.{TEST}.duplicate')
         undo()
 
-        undo = self.mutate('ledger_test.go', 'random := ', 't.Skip("later")\n\trandom := ')
+        undo = self.mutate('ledger_test.go', 'meter := ', 't.Skip("later")\n\tmeter := ')
         self.not_run('건너뛰거나 제외된 테스트 1개')
         undo()
 
@@ -137,10 +142,10 @@ class GoWorkspaceTest(GoDeployment):
 
     def test_modules_share_one_verdict(self):
         workspace = NATIVE / 'go-workspace'
-        own = ('go.work', 'service/go.mod', 'service/refund.go', 'service/refund_test.go')
+        own = ('go.work', 'service/go.mod', 'service/go.sum', 'service/refund.go', 'service/refund_test.go')
         for name in own:
             self.copy(workspace / name, name)
-        shared = ('go.mod', 'ledger.go', 'ledger_test.go', 'metering_test.go')
+        shared = ('go.mod', 'go.sum', 'ledger.go', 'ledger_test.go', 'metering_test.go')
         for name in shared:
             self.copy(NATIVE / 'go' / name, f'ledger/{name}')
         meter = (NATIVE / 'go/metering_test.go').read_text(encoding='utf-8')
@@ -152,7 +157,7 @@ class GoWorkspaceTest(GoDeployment):
              *(f'ledger/{name}' for name in shared)],
             {'kind': 'generated', 'test_ids': tests,
              'required_test_classes': {test: {'duplicate': 10, 'retry': 5} for test in tests}},
-            env=['GOCACHE', 'GOFLAGS', 'GOTOOLCHAIN'], tools=['go'], minimums={'cases': 50})
+            env=['GOCACHE', 'GOMODCACHE', 'GOFLAGS', 'GOTOOLCHAIN'], tools=['go'], minimums={'cases': 50})
         self.command([tool('go'), 'test', '-count=1', 'work'])
 
         item, _ = self.verify('passed')
@@ -164,6 +169,8 @@ class GoWorkspaceTest(GoDeployment):
         undo = self.mutate('ledger/ledger.go', 'l.keys[key] = true', 'l.keys[key] = false')
         item, _ = self.verify('failed')
         self.assertRegex(item['replay'], tests[1] + r': seed=41 minimal=\[(\d) \1\]')
+        self.assertEqual([path.as_posix() for path in self.root.rglob('*')
+                          if path.name in ('testdata', 'go.work.sum')], [])
         undo()
 
         undo = self.mutate('ledger/ledger.go', 'return &Ledger{keys: map[int]bool{}}', 'return &Ledger{}')

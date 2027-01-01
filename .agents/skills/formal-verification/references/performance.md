@@ -20,9 +20,9 @@
 
 `hotspots.review`에서 고정 시험과 반복 준비·빌드를, `schedule`에서 단독 실행으로 비어 있던 시간과 구간 마지막에 남은 검사(`last_check`)를 구분한다. 유휴 시간은 절감 예측치가 아니다. 장기 비교는 커밋이 확인되고 같은 조건에서 전체를 직접 실행한 표본이 매주 있어 `observed.comparable_four_weeks`가 참인 구간만 사용한다.
 
-`changed_from_previous`에서 선택 방식, 탐색 한도·실제 도달량, 시험별 판정량의 차이를 확인한다. `builds`의 신고값(`declared`)과 도구 관측값(`observed`)을 구분한다. 실행 로그의 지문만으로 캐시 적중이나 실제 병렬도를 단정하지 않는다.
+`--trend <보관 폴더> --require-four-weeks`가 `1`을 반환하면 `missing_workload`와 `workload_changes`에서 고정 시험의 ID·입력 지문, 생성 사례의 거절·분류 도달량, 모델의 위험 상태·한도, 증명한 명제의 차이를 확인한다. `builds`의 신고값(`declared`)과 관측값(`observed`)을 구분한다. 제품 전체 빌드와 검사는 `formal_ci.py report`의 `links`, 캐시 차이는 `cache_comparisons`에서 조건이 일치한 쌍만 사용한다.
 
-`formal_effort.py --compare`는 같은 제품·규칙에서 검증 범위와 검출한 결함이 같은 변경을 짝짓는다. `not_measured`에서 기록 누락·활동 불일치·비교 보류를 구분한다. `formal_history.py --compare`는 같은 시점의 검사끼리 비교하고 `--cohorts`는 발견 전과 당시·사후의 공통 판정과 제외 사례를 구분한다. 사후 검출을 발견 전 성과로 세지 않는다.
+`formal_effort.py --compare`는 같은 제품·규칙에서 검증 범위와 검출한 결함이 같은 변경을 짝짓는다. 양쪽 `actors`를 명시하고 `coverage.missing_actors`와 `not_measured`에서 참여자 누락·활동 불일치·비교 보류를 확인한다. `formal_history.py --pins`로 당시 검사·입력을 보존하고 실행은 `--prove`로 확인한다. `--cohorts`에서 발견 전과 당시·사후의 공통 판정, 제외 사례와 재실행하지 않은 검사(`unreplayed`)를 구분한다.
 
 | 오래 걸리는 곳 | 먼저 확인할 것 | 바꿔 볼 것 |
 | --- | --- | --- |

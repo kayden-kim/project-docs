@@ -11,7 +11,7 @@ from pathlib import Path
 
 LEVELS = ('direct', 'partial', 'none', 'unclassified')
 STATUSES = ('passed', 'failed', 'not_run')
-RESULT_OPTIONS = {'reason', 'replay', 'test_ids', 'tool_observations'}
+RESULT_OPTIONS = {'reason', 'replay', 'test_ids', 'test_ns', 'tool_observations'}
 SUBSYSTEM = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]*')
 FORMAL = Path('tests/formal')
 PROJECT_SKILLS = Path('.agents/skills')
@@ -230,6 +230,21 @@ def all_passed(items):
     return bool(items) and all(isinstance(item, dict) and item.get('status') == 'passed' for item in items.values())
 
 
+def checks_passed(summary):
+    """A submitted normal run, independently of any protection delta."""
+    tests = summary['test_results']
+    axes = (summary, summary['properties'])
+    return ((tests is None or all_passed(tests))
+            and any(axis['results'] for axis in axes)
+            and all(not axis['missing_results'] and (not axis['results'] or all_passed(axis['results']))
+                    for axis in axes))
+
+
+def normal_passed(summary):
+    return (checks_passed(summary) and not summary['scenario_summary']['unreviewed']
+            and not summary.get('mutations', {}).get('unmet'))
+
+
 def workload_ms(workload):
     """Keep an unmeasured phase distinct from a measured zero."""
     return {name[:-2] + 'ms': workload[name] / 1_000_000 if name in workload else None
@@ -255,6 +270,11 @@ def validate_counts(item, key):
         unique_ids(item['test_ids'], f'{key}.test_ids')
         if len(item['test_ids']) != collected:
             raise ValueError(f'{key}: 시험 ID 수와 수집 건수가 다릅니다')
+    if 'test_ns' in item:
+        durations = item['test_ns']
+        if (not isinstance(durations, dict) or not durations or durations.keys() != set(item.get('test_ids', ()))
+                or executed != collected or any(type(n) is not int or not 0 <= n < 2**63 for n in durations.values())):
+            raise ValueError(f'{key}.test_ns: 실행한 모든 시험 ID와 음이 아닌 정수 나노초가 필요합니다')
 
 
 def validate_minimums(minimums):
@@ -295,7 +315,7 @@ def _validate_reviews(data, section, allowed, axes):
                 text(note, f'{where}.{axis}.{name}')
 
 
-def _bind_rows(groups, contracts, protected, mutation_checks):
+def _bind_rows(groups, contracts, protected, mutation_checks, comparisons):
     """Resolve singletons once. A command with many assertions cannot choose a rule's witnesses for us."""
     for scope, tables in groups.items():
         for rows in tables.values():
@@ -305,10 +325,12 @@ def _bind_rows(groups, contracts, protected, mutation_checks):
                 if not rule_protected:
                     if not targets and 'bindings' not in row:
                         continue
-                    if not targets or row.get('bindings', {}).keys() - targets:
-                        raise ValueError(f'{key}.bindings: 보호 규칙·경계조건 또는 필수 변형의 검사에만 지정하세요')
+                    allowed = comparisons.get(key, set()) if scope == 'properties' else set()
+                    if row.get('bindings', {}).keys() - (targets or set()) - allowed:
+                        raise ValueError(f'{key}.bindings: 보호 규칙·경계조건, 필수 변형 또는 검출 비용 비교 검사에만 지정하세요')
                 for check in row.get('checks', ()):
-                    if targets is not None and check not in targets:
+                    optional = not rule_protected and (not targets or check not in targets)
+                    if optional and check not in row.get('bindings', {}):
                         continue
                     contract = contracts[check]
                     if rule_protected:
@@ -325,6 +347,8 @@ def _bind_rows(groups, contracts, protected, mutation_checks):
                     else:
                         contract.setdefault('unbound', []).append(key)
                         continue
+                    if optional:
+                        continue  # A comparison may identify its witness without making it a required check.
                     contract.setdefault('bindings', {})[key] = selected
                     if required := policy.get('required_test_classes'):
                         floors = {test: required[test] for test in selected if test in required}
@@ -405,7 +429,15 @@ def catalog(data):
         target = text(spec.get('target'), f'{name}.target')
         mutation_checks.setdefault((scope, target), set()).update(
             text(spec[field], f'{name}.{field}') for field in ('check', 'unit_check') if field in spec)
-    _bind_rows(groups, contracts, protected, mutation_checks)
+    comparisons = {}
+    definitions = data.get('mutations', {})
+    if isinstance(definitions, dict):
+        for name, spec in definitions.items():
+            if isinstance(spec, dict) and 'unit_check' in spec and spec.get('axis') == 'properties':
+                target = text(spec.get('target'), f'{name}.target')
+                comparisons.setdefault(target, set()).update(
+                    text(spec.get(field), f'{name}.{field}') for field in ('check', 'unit_check'))
+    _bind_rows(groups, contracts, protected, mutation_checks, comparisons)
     for check, entry in policy.items():
         if 'review_inputs' in entry:
             where = f'check_policy.{check}.review_inputs'
@@ -429,6 +461,20 @@ def hit_shortfall(required, measured, where):
     return ''
 
 
+def policy_problem(contract):
+    """Requirements knowable before execution; use the same verdict in migration and at runtime."""
+    policy = contract.get('policy', {})
+    kind = policy.get('kind')
+    protected = contract.get('protected') or contract.get('unbound')
+    if (kind == 'proof' or (kind == 'model' and protected)) and not policy.get('required_predicates'):
+        return '모든 증명과 보호 모델에는 required_predicates와 명제별 실행 근거가 필요합니다'
+    if protected and kind in ('test', 'generated') and not policy.get('test_ids'):
+        return '보호 규칙의 고정·생성 시험 또는 여러 생성 시험에는 전체 test_ids를 등록해야 합니다'
+    if contract.get('unbound'):
+        return f'bindings: 보호 규칙·경계조건별 시험 또는 명제 선택 누락: {sorted(contract["unbound"])}'
+    return ''
+
+
 def pass_problem(item, workload, contract):
     policy = contract.get('policy', {})
     required = REQUIRED_STAT.get(policy.get('kind'))
@@ -437,10 +483,6 @@ def pass_problem(item, workload, contract):
     for name in REQUIRED_STAT.values():
         if workload.get(name) == 0:
             return f'{name}: 실제 검사 0건'
-    predicate_check = policy.get('kind') in ('model', 'proof')
-    needs_names = contract.get('protected') or contract.get('unbound')
-    if (policy.get('kind') == 'proof' or (predicate_check and needs_names)) and not policy.get('required_predicates'):
-        return '모든 증명과 보호 모델에는 required_predicates와 명제별 실행 근거가 필요합니다'
     if 'required_predicates' in policy:
         missing = set(policy['required_predicates']).difference(workload.get('checked_predicates', []))
         if missing:
@@ -452,10 +494,10 @@ def pass_problem(item, workload, contract):
         expected, found = set(policy['test_ids']), set(actual)
         if expected != found:
             return f'시험 ID 불일치: 누락 {sorted(expected - found)}, 미등록 {sorted(found - expected)}'
-    elif (needs_names and not predicate_check) or (policy.get('kind') == 'generated' and item['collected'] > 1):
-        return '보호 규칙의 고정·생성 시험 또는 여러 생성 시험에는 전체 test_ids를 등록해야 합니다'
-    if contract.get('unbound'):
-        return f'bindings: 보호 규칙·경계조건별 시험 또는 명제 선택 누락: {sorted(contract["unbound"])}'
+    elif policy.get('kind') == 'generated' and item['collected'] > 1:
+        return '여러 생성 시험에는 전체 test_ids를 등록해야 합니다'
+    if problem := policy_problem(contract):
+        return problem
     counts = workload.get('test_cases')
     if policy.get('kind') == 'generated' and item['collected'] > 1 and not counts:
         return 'test_cases: 필수 생성 시험별 판정 건수 누락'
@@ -665,7 +707,8 @@ def validate_evidence(result, key, revision, axis, contract):
     text(result['evidence'], f'{key}.evidence')
     run = result['run']
     fields(run, {'id', 'at', 'revision', 'scope', 'origin', 'observed', 'input_hash', 'log_hash'},
-           {'duration_ms', 'workload', 'source_revision', 'batch_id', 'sources_hash', 'review_hash'}, f'{key}.run')
+           {'duration_ms', 'spawn_ms', 'workload', 'source_revision', 'batch_id', 'sources_hash', 'review_hash'},
+           f'{key}.run')
     for field in ('sources_hash', 'review_hash'):
         if field in run and not re.fullmatch('[0-9a-f]{64}', text(run[field], f'{key}.run.{field}')):
             raise ValueError(f'{key}.run.{field}: 입력 파일의 SHA-256 지문이 필요합니다')
@@ -681,6 +724,10 @@ def validate_evidence(result, key, revision, axis, contract):
         duration = run['duration_ms']
         if type(duration) not in (float, int) or duration < 0 or (type(duration) is float and not math.isfinite(duration)):
             raise ValueError(f'{key}: 실행 시간이 올바르지 않습니다')
+    if 'spawn_ms' in run:
+        spawn = run['spawn_ms']
+        if type(spawn) not in (float, int) or not 0 <= spawn <= run.get('duration_ms', -1):
+            raise ValueError(f'{key}: 프로세스 생성 시간(spawn_ms)이 실행 시간 범위를 벗어납니다')
     if 'workload' in run:
         validate_workload(run['workload'], key)
     if result['status'] == 'passed':

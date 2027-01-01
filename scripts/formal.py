@@ -705,7 +705,10 @@ def invoke_command(argv, env, scope, check, tmp, stream, policy):
                  FORMAL_CHECK_ID=check, FORMAL_SCOPE=scope,
                  FORMAL_READS=str(tmp / 'reads.json'), FORMAL_RESULT=str(tmp / 'result.json'),
                  FORMAL_WORKLOAD=str(tmp / 'workload.json'))
-    if 'test_ids' in policy:
+    child.pop('FORMAL_FIXED_TIMING', None)
+    if policy.get('kind') == 'test':
+        child['FORMAL_FIXED_TIMING'] = '1'
+    if 'test_ids' in policy or policy.get('kind') == 'test':
         child['FORMAL_COLLECT_IDS'] = '1'
     if 'required_predicates' in policy:
         child['FORMAL_COLLECT_PREDICATES'] = '1'
@@ -725,8 +728,11 @@ def invoke_command(argv, env, scope, check, tmp, stream, policy):
         child['PYTHONUNBUFFERED'] = '1'
     started = perf_counter_ns()
     # On Windows CreateProcess can otherwise prefer the parent's interpreter over PATH's venv.
-    with subprocess.Popen(argv, executable=_binary(argv[0]), env=child, stdout=stream, stderr=subprocess.STDOUT,
+    binary = _binary(argv[0])
+    launching = perf_counter_ns()
+    with subprocess.Popen(argv, executable=binary, env=child, stdout=stream, stderr=subprocess.STDOUT,
                           start_new_session=bool(timeout) and os.name != 'nt') as proc:
+        spawned = perf_counter_ns()
         try:
             remaining = None if timeout is None else max(0, timeout - (perf_counter_ns() - started) / 1e9)
             code = proc.wait(timeout=remaining)
@@ -736,7 +742,7 @@ def invoke_command(argv, env, scope, check, tmp, stream, policy):
     elapsed = milliseconds(perf_counter_ns() - started)
     if timeout and elapsed > timeout * 1000 and code == 0:
         code = None
-    return code, elapsed
+    return code, elapsed, milliseconds(spawned - launching)
 
 
 def _timeout_result(tmp, log, limit):
@@ -765,7 +771,8 @@ def run_check(task, *, pending, fingerprints, scope, run_id, revision):
             tmp = Path(directory).resolve()
             with log.open('wb') as stream:
                 contract = keys['contracts'][check]
-                code, elapsed = invoke_command(commands[check], env, scope, check, tmp, stream, contract.get('policy', {}))
+                code, elapsed, spawn = invoke_command(commands[check], env, scope, check, tmp, stream,
+                                                      contract.get('policy', {}))
             invalid = False
             item = details = None
             try:
@@ -785,7 +792,8 @@ def run_check(task, *, pending, fingerprints, scope, run_id, revision):
             item['evidence'] = log.as_posix()
             sources, hashes = fingerprints[name]
             item['run'] = dict(id=run_id, at=at, revision=revision, scope=scope, origin='executed', observed=complete,
-                               input_hash=hashes[check], sources_hash=sources, log_hash=file_hash(log), duration_ms=elapsed)
+                               input_hash=hashes[check], sources_hash=sources, log_hash=file_hash(log),
+                               duration_ms=elapsed, spawn_ms=spawn)
             if review := _review_hash(keys, check):
                 item['run']['review_hash'] = review
             if scope == 'properties':
@@ -936,6 +944,7 @@ def dispatch(args, *, workspace=None):
     for name, message in errors.items():
         print(f'실행 불가 {name}: {message}', file=sys.stderr)
     pending, reasons, retained = {}, {}, {}
+    excluded_inputs = {}
     excluded = 0
     for name, plan in plans.items():
         if target or args.fresh:
@@ -969,6 +978,7 @@ def dispatch(args, *, workspace=None):
             reasons[name] = why
         elif args.changed:
             excluded += len(plan[0])
+            excluded_inputs.update((check, item['run']['input_hash']) for check, item in record['results'].items())
             print(f'제외 {name}: 입력 일치 · 이번 실행 결과에 포함하지 않음', flush=True)
         else:
             print(f'재사용 {name}: 입력 일치', flush=True)
@@ -1062,6 +1072,10 @@ def dispatch(args, *, workspace=None):
         'reasons': reasons, 'unclassified_changes': sorted(shared.changed),
         'input_cost': {'collect': collected, 'recheck': rechecked, 'unclassified': unclassified},
     }
+    if args.scope == 'properties' and not target:
+        # Bind even a no-change measurement to the full input plan. Excluded checks are not pass evidence.
+        excluded_inputs.update((check, item['run']['input_hash']) for check, item in batch[axis].items())
+        batch['metrics']['plan_hash'] = digest(excluded_inputs)
     receipt.write_text(json.dumps(batch, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     label = '해당 없음' if rate is None else f'{rate}%'
     print(f'검사 실행 {execute_ms} ms, 입력 재대조 {recheck_ms} ms · 설계 재사용률 {label}', flush=True)

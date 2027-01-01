@@ -147,7 +147,7 @@ class SeriesTest(unittest.TestCase):
         batch = formal.read(source)
         self.assertEqual(formal.current_results(None, None, complete=True)['properties'], batch['properties'])
         self.assertEqual(formal_bench.load_report(source)[2], batch['properties'])
-        for defect in ('batch', 'worker', 'skipped', 'workload', 'totals', 'revision', 'selection'):
+        for defect in ('batch', 'worker', 'skipped', 'workload', 'totals', 'revision', 'selection', 'test_ns', 'spawn'):
             changed = formal.read(source)
             item = changed['properties']['impl-orders']
             if defect == 'batch':
@@ -162,6 +162,10 @@ class SeriesTest(unittest.TestCase):
                 changed['metrics']['excluded'] = 1
             elif defect == 'revision':
                 item['run']['revision'] = 'old'
+            elif defect == 'test_ns':
+                item.update(test_ids=['charge'], test_ns={'refund': 0})
+            elif defect == 'spawn':
+                item['run']['spawn_ms'] = item['run']['duration_ms'] + 1
             else:
                 changed['selection']['groups'][0] = 'properties-extended/orders'
                 with self.assertRaisesRegex(ValueError, 'selection'):
@@ -380,7 +384,7 @@ class SeriesTest(unittest.TestCase):
         batch = formal.read(report)
         spans = {'impl-orders': (0, 60), 'impl-refunds': (0, 45), 'impl-audit': (45, 70), 'impl-retry': (70, 90)}
         for check, (start, end) in spans.items():
-            batch['properties'][check]['run']['duration_ms'] = end - start
+            batch['properties'][check]['run'].update(duration_ms=end - start, spawn_ms=1)
         timeline = {check: {'start_ms': start, 'end_ms': end} for check, (start, end) in spans.items()}
         batch['metrics'].update(jobs=2, execute_ms=100, serial=['impl-retry'], timeline=timeline)
 
@@ -417,10 +421,16 @@ class SeriesTest(unittest.TestCase):
             return result['base_inputs']['cost']['hotspots']['review']
 
         orders, refunds = (batch['properties'][key] for key in ('impl-orders', 'impl-refunds'))
-        orders['run']['duration_ms'], refunds['run']['duration_ms'] = 300, 100
+        orders['run'].update(duration_ms=300, spawn_ms=2)
+        refunds['run'].update(duration_ms=100, spawn_ms=1)
         bare = ranked()
         self.assertEqual([row['check'] for row in bare['fixed_tests']], ['impl-orders', 'impl-refunds'])
-        self.assertEqual((set(bare['repeated'].values()), bare['python_batches']), ({None}, []))
+        self.assertIsNone(bare['slow_tests'])
+        self.assertEqual(bare['python_batches'], [])
+        self.assertEqual(bare['repeated']['spawn']['count'], 2)
+        orders.update(collected=2, executed=2, test_ids=['cancel', 'retry'],
+                      test_ns={'cancel': 5_000_000, 'retry': 25_000_000})
+        refunds.update(test_ids=['refund'], test_ns={'refund': 0})
 
         orders['run']['workload'] = {'cases': 1, 'setup_ns': 4_000_000, 'judge_ns': 1, 'build_ns': 5_000_000}
         refunds['run']['workload'] = {'cases': 1, 'setup_ns': 1_000_000, 'judge_ns': 1}
@@ -428,8 +438,14 @@ class SeriesTest(unittest.TestCase):
             item['tool_observations'] = {'python_version': '3.13.1'}
         both = {'count': 2, 'checks': ['impl-orders', 'impl-refunds']}
         review = ranked()
-        self.assertEqual(review['repeated'], {'setup': dict(both, ms=5), 'build': None, 'cargo_rebuilt': None})
+        self.assertEqual(review['repeated'], {'setup': dict(both, ms=5), 'build': None,
+                                              'spawn': dict(both, ms=3), 'cargo_rebuilt': None})
+        self.assertEqual([(item['test'], item['duration_ms']) for item in review['slow_tests']],
+                         [('retry', 25), ('cancel', 5), ('refund', 0)])
         self.assertEqual(review['python_batches'], [dict(both, python_version='3.13.1', ms=400)])
+        orders['status'] = 'failed'
+        self.assertEqual([row['test'] for row in ranked()['slow_tests']], ['refund'])
+        orders['status'] = 'passed'
         # A check that needs the machine alone cannot join a batch.
         self.assertEqual(ranked(serial=['impl-orders'])['python_batches'], [])
 
@@ -460,11 +476,43 @@ class SeriesTest(unittest.TestCase):
                                 capture_output=True, encoding='utf-8', errors='replace')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_selection_cost_includes_exclusions_and_requires_the_same_full_plan(self):
+        self.adopt()
+        self.verify(5)
+        idle = self.run_and_save('idle', '--scope', 'properties', '--changed')
+        self.verify(5)
+        full = formal.OUTPUT / 'properties.json'
+        self.assertEqual(formal_bench.compare_selection(idle, full)['executed'], 0)
+        Path('orders.txt').write_text('4')
+        selected = self.run_and_save('dev', '--scope', 'properties', '--changed')
+        self.verify(5)
+        comparison = formal_bench.compare_selection(selected, full)
+        self.assertEqual(comparison['selected_checks'], ['impl-orders'])
+        self.assertEqual(comparison['not_executed'], ['impl-refunds'])
+        self.assertEqual(comparison['verify_ms'], formal.read(full.with_name('completion.json'))['verify_ms'])
+        remote = Path('.work/remote-dev.json')
+        remote.write_text(json.dumps(dict(formal.read(selected), ci={'commit': 'a' * 40, 'job_id': 'retry'})))
+        with self.assertRaisesRegex(ValueError, '작업 시도'):
+            formal_bench.compare_selection(remote, full)
+        with self.assertRaisesRegex(ValueError, 'plan_hash'):
+            formal_bench.compare_selection(idle, full)
+        # Only the excluded check changes. The selected input alone would still match.
+        Path('refunds.txt').write_text('4')
+        self.verify(5)
+        with self.assertRaisesRegex(ValueError, 'plan_hash'):
+            formal_bench.compare_selection(selected, full)
+
     def test_completed_trend_binds_both_axes_build_logs_and_aggregate_to_one_attempt(self):
         checks, profiles = self.adopt()
+        # An ordinary fixed test supplies a method ID but no generator workload.
+        program = CHECK.replace("'collected': 1", "'test_ids': [name], 'collected': 1")
+        Path('check.py').write_text(program.replace("Path(os.environ['FORMAL_WORKLOAD'])",
+                                                   "if os.environ['FORMAL_SCOPE'] == 'formal': Path(os.environ['FORMAL_WORKLOAD'])"))
         entries = []
         for number in (1, 2):
-            self.verify(4 + number)
+            if formal.OUTPUT.exists():
+                shutil.rmtree(formal.OUTPUT)
+            self.verify(5)
             saved = Path('.work') / str(number)
             shutil.copytree('.work/reports', saved)
             entries.append(dict(report=f'{number}/formal/properties.json', product='shop', environment='host-a',
@@ -545,6 +593,14 @@ class SeriesTest(unittest.TestCase):
         self.assertEqual(single['observed']['days_short_of_four_weeks'], 28)
         self.assertFalse(single['observed']['comparable_four_weeks'])
         self.assertIsNone(single['series']['full']['windows'][0]['elapsed_ms'])
+        self.assertEqual(single['series']['full']['windows'][0]['missing_workload'],
+                         {'impl-orders': 'test_ids', 'impl-refunds': 'test_ids'})
+        portable = formal_bench.trend([folder])
+        self.assertEqual(portable['runs'][0]['completion']['attempt'], first['attempt'])
+        cli = subprocess.run([sys.executable, SOURCE / 'formal_bench.py', '--trend', folder, '--require-four-weeks'],
+                             capture_output=True)
+        self.assertEqual(cli.returncode, 1, cli.stderr)
+        self.assertEqual(json.loads(cli.stdout)['observed']['days_short_of_four_weeks'], 28)
         rejects('제품·환경', environment='other')
         retained = contents()
         again = keep()
@@ -599,9 +655,9 @@ class SeriesTest(unittest.TestCase):
         first, second = [self.run_and_save(name, '--scope', 'properties') for name in ('first', 'second')]
         batch = formal.read(second)
         orders, refunds = (batch['properties'][key]['run'] for key in ('impl-orders', 'impl-refunds'))
-        orders.update(duration_ms=300, workload={'cases': 1, 'setup_ns': 4_000_000, 'judge_ns': 1_000_000,
+        orders.update(duration_ms=300, spawn_ms=2, workload={'cases': 1, 'setup_ns': 4_000_000, 'judge_ns': 1_000_000,
                                                  'build_ns': 5_000_000})
-        refunds.update(duration_ms=100, workload={'states': 1, 'wait_ns': 2_000_000})
+        refunds.update(duration_ms=100, spawn_ms=1, workload={'states': 1, 'wait_ns': 2_000_000})
         second.write_text(json.dumps(batch))
         ranked = formal_bench.trend([first, second])['runs'][1]['hotspots']
         self.assertEqual((ranked['command_ms'], ranked['checks']),
@@ -687,17 +743,24 @@ class SeriesTest(unittest.TestCase):
             path.write_text(json.dumps(batch))
 
         submit(first, baseline)
-        submit(second, dict(baseline, test_cases={'b': 6, 'a': 4}, rejected=3, setup_ns=1, judge_ns=7))
+        submit(second, dict(baseline, test_cases={'b': 6, 'a': 4}, setup_ns=1, judge_ns=7))
         same, = formal_bench.trend([index])['series']['full']['windows']
         self.assertIsNotNone(same['elapsed_ms'])
         for change in (dict(sequence_limit=6), dict(concurrency=1), dict(test_cases={'a': 5, 'b': 5}),
-                       dict(test_cases={'a': 4, 'c': 6})):
+                       dict(test_cases={'a': 4, 'c': 6}), dict(rejected=3), dict(class_hits={'retry': 2})):
             with self.subTest(change=change):
                 submit(second, dict(baseline, **change))
                 old, new = formal_bench.trend([index])['series']['full']['windows']
                 self.assertEqual(new['changed_from_previous'], ['workload'])
                 self.assertIsNone(old['elapsed_ms'])
                 self.assertIsNone(new['elapsed_ms'])
+                self.assertIn(next(iter(change)), new['workload_changes']['impl-orders'])
+        for path, hits in [(first, [1, 0]), (second, [0, 1])]:
+            submit(path, dict(baseline, class_hits={'retry': 1},
+                              test_class_hits={a: {'retry': n} for a, n in zip('ab', hits)}))
+        _, moved = formal_bench.trend([index])['series']['full']['windows']
+        self.assertEqual(moved['workload_changes'], {'impl-orders': ['test_class_hits']})
+        submit(first, baseline)
         submit(second, baseline)
         batch = formal.read(second)
         batch['selection']['mode'] = 'changed'
@@ -708,10 +771,12 @@ class SeriesTest(unittest.TestCase):
         paths = [self.run_and_save(name, '--fresh') for name in ('model-a', 'model-b')]
         for path, limit in zip(paths, (4, 8)):
             batch = formal.read(path)
-            batch['results']['design-orders']['run']['workload'].update(depth=3, depth_limit=limit)
+            batch['results']['design-orders']['run']['workload'].update(depth=3, depth_limit=limit,
+                                                                         state_hits={'retry': int(limit == 4)})
             path.write_text(json.dumps(batch))
         old, new = formal_bench.trend([self.trend_index(paths)])['series']['full']['windows']
         self.assertEqual(new['changed_from_previous'], ['workload'])
+        self.assertEqual(new['workload_changes']['design-orders'], ['depth_limit', 'state_hits'])
 
     def test_trend_rejects_mixed_duplicate_or_uncosted_receipts(self):
         first = self.run_and_save('first', '--fresh')

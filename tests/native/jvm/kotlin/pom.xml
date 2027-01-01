@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Kotlin and JUnit 5 example. Run through ../maven_junit.py; versions are pinned. -->
+<!-- Kotlin, JUnit 5 and Kotest Property example. Run through ../maven_junit.py; versions are pinned. -->
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
   <groupId>example</groupId>
@@ -26,6 +26,13 @@
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>
       <version>5.13.4</version>
+      <scope>test</scope>
+    </dependency>
+    <!-- Generators and shrinking only; JUnit stays the test engine. Brings kotlinx-coroutines. -->
+    <dependency>
+      <groupId>io.kotest</groupId>
+      <artifactId>kotest-property-jvm</artifactId>
+      <version>6.3.0</version>
       <scope>test</scope>
     </dependency>
   </dependencies>

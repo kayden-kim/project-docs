@@ -4,7 +4,8 @@
 """Compare what the checks of a real historical defect cost, from recorded runs on its old and fixed revisions.
 
 Reads a history file and the logs beside it, verifies them against the product's Git repository and prints a
-JSON report. It never runs checks; only --freeze writes a file, the recipe it names.
+JSON report. --pins reads only the repository. It never runs checks; only --freeze writes a file, the recipe
+it names.
 
 History file (`repository` and log paths are relative to its folder):
   {"repository": "../product", "rounds": 3,
@@ -41,6 +42,16 @@ Freeze a recipe while no defect is known, so that a later discovery finds it in 
   4. --prove COMMIT with the same four options checks that COMMIT holds the recipe and exactly the executed
      sources, and that the product revision of that run is COMMIT or one of its ancestors.
 
+--pins COMMIT --repository DIR --recipe FOLDER lists every recipe directly in that folder as the commit holds
+it (`.` for the root): check, input hash, seed and source hashes, with the commit time. Archive the output when
+the commit is made, outside the repository, to keep a record of what was fixed before any later discovery.
+A recipe whose source the commit lacks is `broken` (exit 1); other JSON files are `ignored`. A pin is not a
+run: only --prove ties a recipe to one. A recipe cannot be added to a cutoff afterwards.
+
+`discovery.unreplayed` in the report lists the recipes the cutoff holds next to the declared ones, in the same
+folders, that no side of the defect replays. --cohorts repeats them under `cohorts.unreplayed`. They are not
+judged and do not change outcomes: read them before claiming that pre-discovery checks missed a defect.
+
 A `pre-discovery` detection is a replay made now: a check and input already committed at the cutoff tell the old
 revision from the fixed one. It does not show that CI or anyone ran them or saw the defect. Git does not prove
 when a commit was made or published, `disclosed_at` and `record` are not verified, and nothing shows that a
@@ -65,9 +76,9 @@ compared. Cohorts may hold different numbers and kinds of checks. A defect alrea
 pre-discovery side only from a recipe its cutoff already holds, so freeze recipes before the next one, and
 keep all sides of one defect in one history file.
 
-Exit: 0 complete, 1 incomplete, 2 invalid input. With --compare, every defect must have a stable pair;
-a withheld time does not change the code. With --cohorts, every defect must have a stable pre-discovery
-result. Without either, every declared side must be conclusive and stable.
+Exit: 0 complete, 1 incomplete, 2 invalid input. With --pins, no recipe may be broken. With --compare, every
+defect must have a stable pair; a withheld time does not change the code. With --cohorts, every defect must
+have a stable pre-discovery result. Without any of these, every declared side must be conclusive and stable.
 """
 
 import argparse
@@ -164,26 +175,53 @@ def require_seed(kind, seed, where):
     require(seed is not None or kind != 'generated', f'{where}: 생성 검사는 정수 seed를 고정해야 합니다')
 
 
+def source_hashes(repository, revision, paths, where):
+    """The hashes of the sources a revision holds, and the paths it lacks."""
+    held, missing = {}, []
+    for path in paths:
+        body = committed(repository, revision, path, where)
+        if body is None:
+            missing.append(path)
+        else:
+            held[path] = hashlib.sha256(body).hexdigest()
+    return held, missing
+
+
 def load_recipe(repository, cutoff, path, kind, where):
     """The condition a recipe fixes: check, input hash, seed and the sources as the cutoff holds them."""
     content = committed(repository, cutoff, path, where)
     require(content is not None, f'{where}: cutoff에 없는 레시피입니다: {path}')
     recipe = parse_recipe(content, where)
     require_seed(kind, recipe['seed'], where)
-    sources = {}
-    for source in recipe['sources']:
-        body = committed(repository, cutoff, source, where)
-        require(body is not None, f'{where}: cutoff에 없는 검사 소스입니다: {source}')
-        sources[source] = hashlib.sha256(body).hexdigest()
+    sources, missing = source_hashes(repository, cutoff, recipe['sources'], where)
+    require(not missing, f'{where}: cutoff에 없는 검사 소스입니다: {", ".join(missing)}')
     return recipe['check'], recipe['input_hash'], recipe['seed'], sources
 
 
+def recipes_held(repository, revision, folder):
+    """The recipes directly in a folder of a commit, and the other JSON files there."""
+    listed = git(repository, 'ls-tree', '--full-tree', '-z', revision,
+                 *([] if folder == '.' else ['--', f'{folder}/']))
+    require(listed.returncode == 0, f'{folder}: {revision}의 파일 목록을 읽을 수 없습니다')
+    recipes, ignored = {}, []
+    for entry in listed.stdout.decode('utf-8').split('\0'):
+        meta, _, path = entry.partition('\t')
+        if not path.endswith('.json') or meta.split()[1] != 'blob':
+            continue
+        try:
+            recipes[path] = parse_recipe(committed(repository, revision, path, path), path)
+        except ValueError:
+            ignored.append(path)
+    return recipes, ignored
+
+
 def frozen_recipes(key, defect, sides, repository):
-    """What each pre-discovery side must replay, read from Git as the cutoff holds it."""
+    """What each pre-discovery side must replay, read from Git as the cutoff holds it,
+    and the recipes beside them that no side replays."""
     early = {name for name in defect['sides'] if sides[name]['provenance'] == 'pre-discovery'}
     if not early:
         require('discovery' not in defect, f'{key}: pre-discovery 검사가 없으면 discovery를 적지 않습니다')
-        return {}
+        return {}, None
     where = f'{key}.discovery'
     require('discovery' in defect, f'{key}: pre-discovery 검사에는 discovery가 필요합니다')
     discovery = defect['discovery']
@@ -206,18 +244,22 @@ def frozen_recipes(key, defect, sides, repository):
     for name, path in recipes.items():
         label = f'{where}.recipes.{name}'
         frozen[key, name] = load_recipe(repository, cutoff, text(path, label), sides[name]['kind'], label)
-    return frozen
+    declared = {PurePosixPath(path).as_posix() for path in recipes.values()}
+    folders = {PurePosixPath(path).parent.as_posix() for path in declared}
+    held = {path for folder in folders for path in recipes_held(repository, cutoff, folder)[0]}
+    return frozen, sorted(held - declared)
 
 
 def declarations(data, repository):
-    """Sides, defects and frozen recipes. Every revision pair must be real and ordered in the product history."""
+    """Sides, defects, frozen recipes and the unreplayed ones.
+    Every revision pair must be real and ordered in the product history."""
     sides = mapping(data['sides'], 'sides')
     for name, side in sides.items():
         text(name, 'sides')
         fields(side, {'kind', 'provenance'}, set(), name)
         require(side['kind'] in KINDS, f'{name}.kind: {KINDS} 중 하나여야 합니다')
         require(side['provenance'] in PROVENANCE, f'{name}.provenance: {PROVENANCE} 중 하나여야 합니다')
-    defects, seen, frozen = mapping(data['defects'], 'defects'), set(), {}
+    defects, seen, frozen, unreplayed = mapping(data['defects'], 'defects'), set(), {}, {}
     for key, defect in defects.items():
         text(key, 'defects')
         fields(defect, {'old', 'fixed', 'sides'}, {'discovery'}, key)
@@ -230,10 +272,11 @@ def declarations(data, repository):
         identity = (old, fixed, frozenset(expected.values()))
         require(identity not in seen, f'{key}: 같은 수정 전후와 위반을 다른 결함으로 다시 셀 수 없습니다')
         seen.add(identity)
-        frozen.update(frozen_recipes(key, defect, sides, repository))
+        replayed, unreplayed[key] = frozen_recipes(key, defect, sides, repository)
+        frozen.update(replayed)
     used = {name for defect in defects.values() for name in defect['sides']}
     require(used == sides.keys(), f'비교할 결함이 없는 검사입니다: {sorted(sides.keys() - used)}')
-    return sides, defects, frozen
+    return sides, defects, frozen, unreplayed
 
 
 def receipt(content, where):
@@ -387,7 +430,7 @@ def evaluate(path, *, files=None, hashes=None):
     integer(data['rounds'], 'rounds', 1)
     repository = folder / text(data['repository'], 'repository')
     require(git(repository, 'rev-parse', '--git-dir').returncode == 0, f'Git 저장소가 아닙니다: {repository}')
-    sides, defects, frozen = declarations(data, repository)
+    sides, defects, frozen, unreplayed = declarations(data, repository)
     runs, conditions, order = recorded_runs(data, folder, defects, set() if files is None else files,
                                            set() if hashes is None else hashes)
     verify_conditions(conditions, sides, defects, frozen, repository)
@@ -407,8 +450,9 @@ def evaluate(path, *, files=None, hashes=None):
                 [unknown if row[0] == 'passed' else row for row in rows], runs, key, side, alternates)}
             for side, rows in judged.items()}}
         if 'discovery' in defect:
-            report[key]['discovery'] = {name: defect['discovery'][name]
-                                        for name in ('cutoff', 'disclosed_at', 'record')}
+            report[key]['discovery'] = {**{name: defect['discovery'][name]
+                                           for name in ('cutoff', 'disclosed_at', 'record')},
+                                        'unreplayed': unreplayed[key]}
     return {'rounds': data['rounds'], 'defects': report,
             'sides': {name: side_totals(name, spec, report) for name, spec in sides.items()}}
 
@@ -451,14 +495,17 @@ def cohort_outcome(outcomes):
 
 def cohorts(paths):
     """Detection per provenance. A check written later never counts for an earlier cohort."""
-    reports, samples = [], {}
+    reports, samples, unreplayed = [], {}, {}
     for path, report in archives(paths):
         reports.append({'file': str(path), **report})
         for key, defect in report['defects'].items():
-            samples[f'{len(reports)}:{key}'] = {
+            sample = f'{len(reports)}:{key}'
+            samples[sample] = {
                 provenance: cohort_outcome({side['outcome'] for side in defect['sides'].values()
                                             if side['provenance'] == provenance})
                 for provenance in PROVENANCE}
+            if left_out := defect.get('discovery', {}).get('unreplayed'):
+                unreplayed[sample] = left_out
     early, *later = PROVENANCE
     pairs = []
     for other in later:
@@ -473,7 +520,7 @@ def cohorts(paths):
     return {'cohorts': {'total': len(samples), 'provenance': {
         provenance: {outcome: [sample for sample, row in samples.items() if row[provenance] == outcome]
                      for outcome in (*OUTCOMES, 'absent')}
-        for provenance in PROVENANCE}, 'pairs': pairs}, 'archives': reports}
+        for provenance in PROVENANCE}, 'pairs': pairs, 'unreplayed': unreplayed}, 'archives': reports}
 
 
 def compare(paths, left, right):
@@ -538,6 +585,28 @@ def toplevel(repository):
     return Path(found.stdout.decode('utf-8').strip())
 
 
+def committed_at(repository, revision):
+    return git(repository, 'log', '-1', '--no-show-signature', '--format=%cI', revision).stdout.decode().strip()
+
+
+def pins(repository, revision, folder):
+    """Export what a commit fixes for a later replay."""
+    root = toplevel(repository)
+    commit(root, revision, '--pins')
+    folder = PurePosixPath(relative(folder, '--recipe')).as_posix()
+    recipes, ignored = recipes_held(root, revision, folder)
+    require(recipes, f'--recipe: {revision}의 {folder}에 레시피가 없습니다')
+    held, broken = {}, {}
+    for path, recipe in recipes.items():
+        sources, missing = source_hashes(root, revision, recipe['sources'], path)
+        if missing:
+            broken[path] = missing
+        else:
+            held[path] = {**recipe, 'sources': sources}
+    return {'commit': revision, 'committed_at': committed_at(root, revision), 'folder': folder,
+            'recipes': held, 'broken': broken, 'ignored': ignored}
+
+
 def passing_run(log):
     """The receipt of a real run that a recipe may fix. A violation is a defect already seen."""
     found = receipt(log.read_bytes(), f'{log} 판정 줄')
@@ -578,8 +647,7 @@ def prove(repository, cutoff, recipe, log, kind):
     require((found['check'], found['input_hash'], found['seed']) == (check, input_hash, seed),
             f'{log}: cutoff에 고정한 검사·입력·시드와 다릅니다')
     require(found['sources'] == sources, f'{log}: cutoff에 고정한 검사 소스와 실행한 소스가 다릅니다')
-    made = git(root, 'log', '-1', '--no-show-signature', '--format=%cI', cutoff)
-    return {'cutoff': cutoff, 'committed_at': made.stdout.decode().strip(), 'recipe': recipe, 'revision': ran,
+    return {'cutoff': cutoff, 'committed_at': committed_at(root, cutoff), 'recipe': recipe, 'revision': ran,
             'check': check, 'input_hash': input_hash, 'seed': seed, 'sources': sources}
 
 
@@ -592,8 +660,9 @@ def main():
     mode.add_argument('--cohorts', action='store_true', help='발견 전 검사를 당시·사후 검사와 섞지 않고 검출 비교')
     mode.add_argument('--freeze', action='store_true', help='정상 통과 로그에서 발견 전 레시피 작성')
     mode.add_argument('--prove', metavar='COMMIT', help='커밋한 레시피와 실행 로그의 일치 확인')
-    parser.add_argument('--repository', type=Path, help='--freeze, --prove의 제품 저장소')
-    parser.add_argument('--recipe', help='--freeze, --prove의 레시피 경로 (저장소 루트 기준)')
+    mode.add_argument('--pins', metavar='COMMIT', help='커밋이 보관한 발견 전 레시피 내보내기')
+    parser.add_argument('--repository', type=Path, help='--freeze, --prove, --pins의 제품 저장소')
+    parser.add_argument('--recipe', help='--freeze, --prove의 레시피 경로, --pins의 레시피 폴더 (저장소 루트 기준)')
     parser.add_argument('--log', type=Path, help='--freeze, --prove의 실행 로그')
     parser.add_argument('--kind', choices=KINDS, help='--freeze, --prove의 검사 종류')
     args = parser.parse_args()
@@ -603,10 +672,17 @@ def main():
     if args.freeze or args.prove is not None:
         if args.files or None in recipe_options:
             parser.error('--freeze와 --prove에는 이력 없이 --repository, --recipe, --log, --kind가 필요합니다')
+    elif args.pins is not None:
+        if args.files or None in recipe_options[:2] or recipe_options[2:] != (None, None):
+            parser.error('--pins에는 이력 없이 --repository, --recipe만 씁니다')
     elif not args.files or any(value is not None for value in recipe_options):
-        parser.error('이력 파일이 필요합니다. --repository, --recipe, --log, --kind는 --freeze나 --prove에 씁니다')
+        parser.error('이력 파일이 필요합니다. --repository, --recipe는 --freeze, --prove, --pins에, '
+                     '--log, --kind는 --freeze, --prove에 씁니다')
     try:
-        if args.freeze:
+        if args.pins is not None:
+            report = pins(args.repository, args.pins, args.recipe)
+            incomplete = bool(report['broken'])
+        elif args.freeze:
             report, incomplete = freeze(args.repository, args.recipe, args.log, args.kind), False
         elif args.prove is not None:
             report, incomplete = prove(args.repository, args.prove, args.recipe, args.log, args.kind), False

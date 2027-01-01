@@ -28,6 +28,12 @@ Measurements. Each worker of a test may write one JSON file into FORMAL_PARTS:
 {"workload", "replay", "not_run", "files", "test_id"}. A part with test_id holds
 that one test's batch and is counted for the collected test of the same ID.
 
+Durations. With FORMAL_FIXED_TIMING=1 and FORMAL_COLLECT_IDS=1 a pass may add
+`test_ns`, each test ID to the time its tool reported, in integer ns. It is
+omitted unless every ID has one: node `duration_ms`, junit `time`, go `Elapsed`
+(10 ms steps); stable libtest reports none. IDs that repeat or do not match the
+collected count are then omitted too, as a fixed check need not register them.
+
 Input trace. FORMAL_READS is always left partial, which forbids result reuse, unless
 FORMAL_NATIVE_INPUTS names the running mode and one writer of the project's own
 command wrote {"files": [<every build and runtime input>], "complete": true} there
@@ -90,6 +96,7 @@ export default async function* (source) {
     yield JSON.stringify({
       pass: type === 'test:pass', name: data.name, file: data.file, nesting: data.nesting,
       suite: data.details.type === 'suite', failure: data.details.error?.failureType,
+      duration: data.details.duration_ms,
       asserted: asserted(data.details.error?.cause),
       skipped: [data.skip, data.todo, data.expectFailure].some(mark => (mark ?? false) !== false),
     }) + '\\n';
@@ -125,12 +132,23 @@ class Tally:
         self.unproven = 0  # Failed tests without evidence that an assertion failed.
         self.problems = []
         self.ids = [] if os.environ.get('FORMAL_COLLECT_IDS') == '1' else None
+        # ID -> reported ns, or None when unusable. Collected only for a fixed check's durations.
+        self.times = {} if self.ids is not None and os.environ.get('FORMAL_FIXED_TIMING') == '1' else None
         self.inputs = set()
         self.replay = []
         self.observations = {}
         # Completeness evidence: build configuration a trace must also name, and why it cannot be trusted.
         self.locks, self.gaps = set(), []
         self.classes, self.started = [], 0
+
+    def time(self, test, value, unit):
+        if self.times is None:
+            return
+        try:
+            ns = float(value) * unit
+        except (TypeError, ValueError):
+            ns = -1
+        self.times[test] = round(ns) if 0 <= ns < float('inf') else None
 
 
 def execute(argv, env, on_line=None):
@@ -313,7 +331,8 @@ def node(argv, env, folder, tally):
             continue
         tally.collected += 1
         if tally.ids is not None and file:
-            tally.ids.append(f'{Path(os.path.relpath(file)).as_posix()}::{name}')
+            tally.ids.append(test := f'{Path(os.path.relpath(file)).as_posix()}::{name}')
+            tally.time(test, event.get('duration'), 1e6)
         if event['skipped']:
             tally.skipped += 1
         elif not broken:
@@ -360,7 +379,8 @@ def junit(argv, env, folder, tally):
         tally.collected += 1
         tally.classes.append(case.get('classname'))
         if tally.ids is not None and case.get('name'):
-            tally.ids.append('.'.join(filter(None, (case.get('classname'), case.get('name')))))
+            tally.ids.append(test := '.'.join(filter(None, (case.get('classname'), case.get('name')))))
+            tally.time(test, case.get('time'), 1e9)
         skip = case.find('skipped')
         if case.find('error') is not None:
             errors += 1
@@ -399,6 +419,7 @@ def go(argv, env, folder, tally):
         raise ValueError(f'go 모드에서 쓸 수 없는 옵션: {", ".join(sorted(flags & GO_REJECTED))}')
     cached = ran = 0
     tests, violations, packages = {}, {}, {}  # Tests are keyed by (package, name).
+    elapsed = {}
 
     def parse(line):
         nonlocal cached, ran
@@ -415,6 +436,8 @@ def go(argv, env, folder, tally):
                 tests[key] = None
             elif action in ('pass', 'fail', 'skip'):
                 tests[key] = action
+                # A test repeated by -cpu has no single duration.
+                elapsed[key] = None if key in elapsed else event.get('Elapsed')
             elif action == 'attr' and event.get('Key') == 'formal.violation':
                 violations[key] = event.get('Value', '')
         elif action == 'fail':
@@ -444,6 +467,7 @@ def go(argv, env, folder, tally):
         tally.collected += 1
         if tally.ids is not None:
             tally.ids.append(label)
+            tally.time(label, elapsed.get(key), 1e9)
         if violations.get(key, '').strip() and outcome == 'fail':
             tally.executed += 1
             tally.failed += 1
@@ -747,8 +771,14 @@ def main(argv=None):
         status, why = judge(tally, None)
     result = {'check': check, 'status': status, 'collected': tally.collected,
               'executed': tally.executed, 'skipped': tally.skipped}
-    if status == 'passed' and tally.ids is not None:
-        result['test_ids'] = tally.ids
+    if status == 'passed' and (ids := tally.ids) is not None:
+        if tally.times is None:
+            result['test_ids'] = ids
+        # A fixed check need not register IDs, so names the common validation rejects are left out.
+        elif len(set(ids)) == len(ids) == tally.collected and all(test and test == test.strip() for test in ids):
+            result['test_ids'] = ids
+            if all(tally.times.get(test) is not None for test in ids):
+                result['test_ns'] = {test: tally.times[test] for test in ids}
     if tally.observations:
         result['tool_observations'] = tally.observations
     if why:

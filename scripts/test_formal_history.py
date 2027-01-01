@@ -140,8 +140,10 @@ class HistoryTest(unittest.TestCase):
         report = self.report()
         self.assertEqual(report['sides']['generated']['detected'], 1)
         self.assertEqual(report['sides']['generated']['provenance'], 'pre-discovery')
-        self.assertEqual(report['defects']['D1']['discovery'],
-                         {'cutoff': self.cutoff, 'disclosed_at': DISCLOSED, 'record': 'INC-1'})
+        # A frozen check that no side replays is named, so leaving it out cannot go unnoticed.
+        self.assertEqual(report['defects']['D1']['discovery'], {
+            'cutoff': self.cutoff, 'disclosed_at': DISCLOSED, 'record': 'INC-1',
+            'unreplayed': ['unseeded.recipe.json']})
         self.assertEqual(self.comparison()['groups']['right_only'], ['1:D1'])
 
     def test_a_check_in_the_old_revision_but_not_at_the_cutoff_is_not_pre_discovery(self):
@@ -263,6 +265,7 @@ class HistoryTest(unittest.TestCase):
             'cutoff': self.cutoff, 'disclosed_at': DISCLOSED, 'record': 'INC-1',
             'recipes': {'then': 'then.recipe.json'}}
         report = self.cohorts()
+        self.assertEqual(report['unreplayed'], {'1:D1': ['generated.recipe.json', 'unseeded.recipe.json']})
         self.assertEqual(report['provenance']['pre-discovery']['missed'], ['1:D1'])
         self.assertEqual(report['provenance']['regression']['detected'], ['1:D1'])
         then, regression = report['pairs']
@@ -466,6 +469,31 @@ class RecipeTest(unittest.TestCase):
         # A run on a later product version does not show what existed at the cutoff.
         later = self.commit()
         self.assertIn('이력에 없습니다', self.cli('--prove', frozen, log=self.log(revision=later), code=2))
+
+    def pins(self, revision, folder, code=0):
+        done = subprocess.run([sys.executable, '-B', CLI, '--pins', revision, '--repository', self.repository,
+                               '--recipe', folder], capture_output=True, encoding='utf-8')
+        self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+        return json.loads(done.stdout) if code != 2 else done.stderr
+
+    def test_pins_export_only_what_the_commit_holds(self):
+        folder = self.repository / 'recipes'
+        folder.mkdir()
+        (folder / 'refund.json').write_bytes(recipe('generated'))
+        (folder / 'gone.json').write_bytes(recipe('then', source='deleted.py'))
+        (folder / 'notes.json').write_bytes(b'{"keep": true}')
+        held = self.commit()
+        # Working tree changes after the commit are not part of it.
+        (self.repository / 'test_refund.py').write_bytes(LATE_CHECK)
+        (folder / 'later.json').write_bytes(recipe('generated'))
+        report = self.pins(held, 'recipes', code=1)
+        self.assertEqual(report['commit'], held)
+        self.assertEqual(report['recipes'], {'recipes/refund.json': {
+            'check': 'generated::refund', 'input_hash': sha(b'order-1'), 'seed': 7,
+            'sources': {'test_refund.py': sha(OLD_CHECK)}}})
+        self.assertEqual(report['broken'], {'recipes/gone.json': ['deleted.py']})
+        self.assertEqual(report['ignored'], ['recipes/notes.json'])
+        self.assertIn('레시피가 없습니다', self.pins(self.base, 'recipes', code=2))
 
     def test_a_source_changed_before_the_commit_is_not_proved(self):
         log = self.log()

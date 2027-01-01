@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+from time import perf_counter_ns
 import traceback
 import unittest
 sys.pycache_prefix = _prefix
@@ -67,7 +68,23 @@ class VerdictResult(unittest.TextTestResult):
         super().addSubTest(test, subtest, err)
 
 
-def judge(name, path, collect_ids):
+class TimedResult(VerdictResult):
+    """Also time each test from setUp through its cleanups; class and module fixtures are outside."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.times = {}
+
+    def startTest(self, test):
+        super().startTest(test)
+        self.started = perf_counter_ns()
+
+    def stopTest(self, test):
+        self.times[test.id()] = perf_counter_ns() - self.started
+        super().stopTest(test)
+
+
+def judge(name, path, collect_ids, timed):
     """Load one unittest module under its own name; return its verdict and, if collected, its test ids."""
     spec = spec_from_file_location(name, path)
     module = module_from_spec(spec)
@@ -76,7 +93,7 @@ def judge(name, path, collect_ids):
     suite = unittest.TestLoader().loadTestsFromModule(module)
     ids = list(test_ids(suite, f'{name}.')) if collect_ids else None
     collected = len(ids) if ids is not None else suite.countTestCases()
-    result = unittest.TextTestRunner(resultclass=VerdictResult).run(suite)
+    result = unittest.TextTestRunner(resultclass=TimedResult if timed else VerdictResult).run(suite)
     # A skipped or broken subtest must not cancel an assertion failure in the same method.
     failed = cases(result.failures)
     skipped = (cases(result.skipped) | cases(result.expectedFailures)) - failed
@@ -93,11 +110,21 @@ def judge(name, path, collect_ids):
         return dict(status='not_run', reason='검사 0건, 건너뛰기 또는 실행 누락', **counts), ids
     if ids is not None:
         counts['test_ids'] = ids
+        if timed:
+            times = {test.removeprefix(f'{name}.'): ns for test, ns in result.times.items()}
+            if times.keys() >= set(ids):
+                counts['test_ns'] = {test: times[test] for test in ids}
     return dict(status='passed', **counts), ids
 
 
-def properties():
-    return judge('_formal_tests', sys.argv[0], os.environ.get('FORMAL_COLLECT_IDS') == '1')[0]
+def properties(timed):
+    collect = os.environ.get('FORMAL_COLLECT_IDS') == '1'
+    result = judge('_formal_tests', sys.argv[0], collect, timed and collect)[0]
+    # A fixed check need not register IDs, so repeated names must not start failing it.
+    if timed and len(set(ids := result.get('test_ids', ()))) != len(ids):
+        del result['test_ids']
+        result.pop('test_ns', None)
+    return result
 
 
 def suite_selection(args):
@@ -168,7 +195,7 @@ def measurement(contract, path, label, ids, passed):
     return data
 
 
-def suite_properties(selection, extra, contract, root):
+def suite_properties(selection, extra, contract, root, timed):
     """Judge several modules separately in this interpreter and report them as one check."""
     files, paths, expected = selection
     argv = sys.argv
@@ -185,7 +212,7 @@ def suite_properties(selection, extra, contract, root):
         sys.argv = [file, *extra]
         ids = []
         try:
-            results[label], ids = judge(f'_formal_tests_{index}', path, True)
+            results[label], ids = judge(f'_formal_tests_{index}', path, True, timed)
         except (Exception, SystemExit) as error:
             traceback.print_exc()
             results[label] = not_run(f'검사 실행 오류: {type(error).__name__}')
@@ -230,6 +257,9 @@ def suite_properties(selection, extra, contract, root):
     if failed:
         return dict(status='failed', **counts)
     ids = [f'{label}::{name}' for label, item in results.items() for name in item['test_ids']]
+    if all('test_ns' in item for item in results.values()):
+        counts['test_ns'] = {f'{label}::{name}': ns for label, item in results.items()
+                             for name, ns in item['test_ns'].items()}
     return dict(status='passed', test_ids=ids, **counts)
 
 
@@ -239,6 +269,7 @@ def main():
     output = Path(os.environ.pop('FORMAL_RESULT'))
     check = os.environ.pop('FORMAL_CHECK_ID')
     scope = os.environ.pop('FORMAL_SCOPE')
+    timed = os.environ.pop('FORMAL_FIXED_TIMING', None) == '1'
     files = set()
     complete = sys.argv[1:2] != ['--no-reuse']
     sys.argv = sys.argv[1:] if complete else sys.argv[2:]
@@ -281,14 +312,15 @@ def main():
     sys.addaudithook(observe)
     try:
         if not suite:
-            result = model() if scope == 'formal' else properties()
+            result = model() if scope == 'formal' else properties(timed)
         elif scope == 'formal':
             result = not_run('--suite는 구현 속성 검사에만 쓸 수 있습니다')
         elif problem:
             result = not_run(problem)
         else:
             extra = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
-            result = suite_properties(selection, extra, contract, root)
+            timed = timed and os.environ.get('FORMAL_COLLECT_IDS') == '1'
+            result = suite_properties(selection, extra, contract, root, timed)
     except (Exception, SystemExit) as error:
         traceback.print_exc()
         result = not_run(f'검사 실행 오류: {type(error).__name__}')

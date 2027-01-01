@@ -6,7 +6,7 @@
 
 템플릿의 「검증 도입 수준」은 규칙별로 적용한다. 단순 사례는 기존 단위·통합 시험, 입력 조합은 속성 검사부터 검토한다. 경합·복구는 상태 기반 시험과 모델, 고위험은 결함 주입과 보호 기준까지 제안한다. 기존 필수 검사를 낮추지 않는다.
 
-기존 시험에서 속성을 검사할 수 있으면 별도 도구가 없어도 된다. 공통 완료 명령을 채택한다면 지원하는 템플릿의 `uv run --script scripts/formal_kit.py diagnose <제품 경로>`로 설정을 확인한다. 구현만 쓰는 경우 `properties`와 `formal-verify`, 실제 명령이 쓰는 어댑터부터 확인한다.
+기존 시험에서 속성을 검사할 수 있으면 별도 도구가 없어도 된다. 공통 완료 명령을 채택한다면 템플릿의 `uv run --script scripts/formal_kit.py diagnose <제품 경로> --json`으로 `blockers`와 검토 후보를 구분한다. 이전 규칙 목록은 `--baseline <목록>`으로 대조한다. 구현만 쓰는 경우 `properties`와 `formal-verify`, 실제 명령이 쓰는 어댑터부터 확인한다.
 
 공통 도구를 잠금 파일로 고정한 프로젝트는 `just formal-kit-check` 등 지정한 버전 검사를 먼저 확인한다. 완료 검사도 설치했다면 `verify`의 의존 순서·목록 옵션·결과 생성 타깃을 대조하고 `just properties --plan`으로 기본 명세와 검사 ID를 확인한다. 설정 확인은 실행 근거가 아니다. 다른 버전의 어댑터·집계기를 섞거나 불일치한 사본에 맞춰 잠금 파일을 바꾸지 않는다.
 
@@ -75,9 +75,9 @@
 
 `protection.mutations`에 지정한 변형은 `--strict`나 `--guard`에서 `detected`여야 한다. 반복이 필수라면 `min_rounds`를 지정하고 `mutations.unmet`에서 회차 부족도 확인한다. 같은 실행 묶음에서 같은 변형 구현의 SHA-256(`mutant_hash`)은 같아야 하지만, 실행한 회차·검사마다 `execution_id`는 달라야 한다. 비교용 `unit`도 별도 실행이다.
 
-필수 변형은 저장소 내 개별 로그 첫 줄에 프로젝트 how-to의 `run_id`, `execution_id`, `mutation`, `round`, `check`, `mutant_hash`를 기록하고 원본 출력을 붙인다. `log_hash`는 첫 줄을 포함한 전체 SHA-256이다. 별도 실행의 출력 본문이 같은 것은 문제가 아니다.
+필수 변형과 **비교용 `unit_check`가 있는 선택 변형**은 저장소 내 개별 로그 첫 줄에 프로젝트 how-to의 `run_id`, `execution_id`, `mutation`, `round`, `check`, `mutant_hash`를 기록하고 원본 출력을 붙인다. `log_hash`는 첫 줄을 포함한 전체 SHA-256이다. 별도 실행의 출력 본문이 같은 것은 문제가 아니다.
 
-실패한 필수 변형은 실제 위반 `failure`와 실패한 시험 ID `failed_id`를 결과와 로그 첫 줄에 함께 남긴다. 반복과 `unit`도 따로 대조한다. 대상 행에 같은 검사로 시험을 여럿 실행하면 `bindings`로 해당 시험을 정한다. 위반 문구가 같아도 다른 시험의 실패는 검출이 아니다.
+두 종류 모두 실패하면 실제 위반 `failure`와 실패한 시험 ID `failed_id`를 결과와 로그 첫 줄에 함께 남긴다. 반복과 `unit`도 따로 대조한다. 대상 행에 같은 검사로 시험을 여럿 실행하면 `bindings`로 해당 시험을 정한다. 실패한 시험을 특정하지 못하거나 다른 시험이 같은 문구로 실패하면 검출로 인정하지 않고 비용 비교를 보류한다.
 
 ### 단위 테스트와 검출 비용을 비교할 때
 
@@ -120,5 +120,8 @@
 - `just properties --changed --plan`과 `metrics.input_cost.unclassified`에서 미분류 변경 폴더와 재선택된 검사를 확인한다. 입력 등록으로 재실행 범위를 좁혀도 읽기와 재대조 비용은 남는다. 병렬 작업 시간의 합은 경과 시간이 아니다.
 - 전체·무변경·단독 입력 변경·공유 입력 변경을 나눠 본다. 템플릿이 지원하면 기본 구현의 `--report` 결과 `base_inputs.cost.checks`나 `--series` 결과 `runs.<표본>.checks`에서 검사별 `cases`, `rejection_percent`, `setup_ms`, `judge_ms`와 명령 전체 `duration_ms`를 대조한다.
 - 생성기 거절률은 `100 × rejected / (cases + rejected)`로 계산한다. 필터로 버린 입력이 많으면 [입력 범위부터 설계](properties.md#입력과-실행을-설계한다)한다. 제품의 거절 응답까지 판정했다면 `cases`다. 거절 수가 미측정이거나 분모가 0이면 비율을 추정하지 않는다.
+- `formal_bench.py --compare-selection <개발 원본> <완료 원본>`에는 같은 입력의 `properties --changed`와 `formal-verify`에서 나온 `properties.json`을 쓴다. CI에서는 같은 커밋·작업 시도의 원본으로 비교한다.
+- `--report`나 `--trend`의 `hotspots.review`에서 고정 시험별 실측값(`slow_tests`)과 여러 검사에서 발생한 기동·준비·빌드 비용(`repeated`)을 확인한다. 중첩 시간을 합산하지 않는다. 장기 비교는 `workload_changes`에서 시험별 분류 도달량과 거절량까지 대조한다.
+- 실제 결함은 `formal_history.py --pins`로 발견 전에 고정한 검사와 `--prove`의 실행 원본을 구분한다. `cohorts.unreplayed`에서 재현하지 않은 검사를 확인한다. 도입 비용은 `formal_effort.py --compare`에서 양쪽 참여자(`actors`)와 누락한 기록을 확인한다.
 - 계측을 지원하면 `run.workload`에 들어갈 `setup_ns`(입력·초기 상태 준비), `judge_ns`(제품 호출과 기대값 대조)를 단조 시계로 재고 원래 사례에 대해서만 각각 합산한다. 둘 다 음수가 아닌 정수 나노초로 보고하거나 둘 다 생략한다. 명령 시간에서 판정 시간을 빼면 빌드·기동·축소·종료도 섞이므로 준비 시간으로 보지 않는다.
 - 기본 필수 범위를 확장 전용으로 옮기거나 이전 결과를 새 실행과 비교해 개선으로 보고하지 않는다. 예산을 넘기면 미완료로 보고하고 같은 필수 범위로 다시 측정한다.

@@ -26,12 +26,16 @@ def execution_header(run_id, execution_id, mutation, number, check, mutant_hash,
     return header
 
 
-def _witnesses(row, policy, check, required):
-    """IDs allowed to report this failure. None means an optional report has nothing to compare against."""
+def _witnesses(row, policy, check, identified):
+    """IDs allowed to report this failure.
+
+    A protected or compared failure must be identified, so it accepts only the row bindings or the single
+    registered name. None means an uncompared optional report has nothing to compare against.
+    """
     if bound := row.get('bindings', {}).get(check):
         return set(bound)
     names = policy.get('required_predicates' if policy['kind'] in ('model', 'proof') else 'test_ids', [])
-    if required:
+    if identified:
         return set(names) if len(names) == 1 else set()
     return set(names) or None
 
@@ -107,7 +111,9 @@ def _judge(key, record, check, result, expected, used_evidence, *, row, policy, 
     else:
         record = {}
 
-    witnesses = _witnesses(row, policy, check, protected)
+    # A detection that enters a cost comparison is identified like a protected one, without becoming mandatory.
+    identified = protected or paired
+    witnesses = _witnesses(row, policy, check, identified)
     failed_id = record.get('failed_id')
     if status == 'not_run':
         verdict, reason = 'not_run', record.get('evidence', '변이 실행 결과가 없습니다')
@@ -117,9 +123,9 @@ def _judge(key, record, check, result, expected, used_evidence, *, row, policy, 
         verdict, reason = 'survived', '결함을 주입해도 검사가 통과했습니다'
     elif record['failure'] != expected:
         verdict, reason = 'inconclusive', '실패 서명이 예상과 다릅니다'
-    elif protected and not witnesses:
+    elif identified and not witnesses:
         verdict, reason = 'inconclusive', '대상 행에 실패를 확인할 bindings가 없습니다'
-    elif protected and failed_id is None:
+    elif identified and failed_id is None:
         verdict, reason = 'inconclusive', '실패한 시험 또는 명제의 failed_id가 없습니다'
     elif failed_id is not None and witnesses is not None and failed_id not in witnesses:
         verdict, reason = 'inconclusive', f'failed_id가 대상 행에 연결한 시험 또는 명제가 아닙니다: {failed_id}'
@@ -322,7 +328,7 @@ def summarize(catalog, runs, report):
             for row in (attempt, attempt.get('unit')):
                 if not row or row['mutant_status'] == 'not_run':
                     continue
-                if key not in protected and 'execution_id' not in row:
+                if key not in protected and 'unit_check' not in spec and 'execution_id' not in row:
                     continue
                 label = f"{key} {number}회차 {row['check']}"
                 if 'run_id' not in runs:

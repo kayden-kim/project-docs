@@ -162,6 +162,52 @@ class ProductTest(unittest.TestCase):
                     dict(untagged, rule='refund', start=at(300).isoformat(), end=at(310).isoformat())]
         self.assertEqual(sorted(measure(separate, 'credit')['changes']), ['admin-retry', 'retry'])
 
+    def test_a_declared_actor_without_a_finished_interval_withholds_only_that_kind(self):
+        rows = [dict(self.before, actor='A'), dict(self.after, actor='A'),
+                dict(self.before, kind='agent', actor='bot'), dict(self.after, kind='agent', actor='bot')]
+        people = {'human': ['A', 'B'], 'agent': ['bot']}
+        pair = dict(self.pair, before=dict(self.pair['before'], actors=people),
+                    after=dict(self.pair['after'], actors={'human': ['A', 'B'], 'agent': ['bot']}))
+        plan = dict(self.plan, pairs=[pair])
+        report = formal_effort.compare(rows, 'credit', plan)
+        self.assertEqual(report['pairs'][0]['blocked'], [])
+        self.assertIsNone(report['pairs'][0]['delta']['human'])
+        self.assertEqual(report['pairs'][0]['delta']['agent'], {'actor_seconds': -20, 'elapsed_seconds': -20})
+        self.assertEqual(report['coverage']['missing_actors'], [
+            {'change': change, 'side': side, 'kind': 'human', 'actor': 'B', 'reason': '기록 없음'}
+            for change, side in (('retry', 'before'), ('retry-v2', 'after'))])
+        self.assertIsNone(report['coverage']['kinds']['human']['total'])
+
+        # An unfinished interval is its own reason, and a record of another kind does not stand in.
+        rows.extend([dict(self.before, actor='B', kind='wait'),
+                     {key: value for key, value in dict(self.after, actor='B').items() if key != 'end'}])
+        report = formal_effort.compare(rows, 'credit', plan)
+        self.assertEqual([(row['change'], row['reason']) for row in report['coverage']['missing_actors']],
+                         [('retry', '기록 없음'), ('retry-v2', '미종료 구간')])
+        for actors in ({}, {'human': []}, {'automation': ['ci']}, ['A']):
+            with self.subTest(actors=actors), self.assertRaises(ValueError):
+                formal_effort.compare(rows, 'credit', dict(plan, pairs=[
+                    dict(pair, before=dict(pair['before'], actors=actors))]))
+
+    def test_totals_cover_only_the_pairs_each_kind_was_measured_in(self):
+        rows = [self.before, self.after,
+                dict(self.before, change='timeout', actor='B'),
+                dict(self.after, change='timeout-v2', actor='B', activity='edit')]
+        declared = dict(self.pair, before=dict(self.pair['before'], actors={'human': ['A']}),
+                        after=dict(self.pair['after'], actors={'human': ['A']}))
+        other = dict(basis='시간 초과 검토', before=dict(self.side, change='timeout', evidence='run-3'),
+                     after=dict(self.side, change='timeout-v2', evidence='run-4'))
+        report = formal_effort.compare(rows, 'credit', dict(self.plan, pairs=[declared, other]))['coverage']
+        human = report['kinds']['human']
+        self.assertEqual(human['measured'], ['retry→retry-v2'])
+        self.assertEqual(human['total']['before'], {'actor_seconds': 60, 'elapsed_seconds': 60})
+        self.assertEqual(human['total']['delta'], {'actor_seconds': -20, 'elapsed_seconds': -20})
+        self.assertEqual(human['not_measured'], {'timeout→timeout-v2': '활동 불일치'})
+        self.assertEqual(human['recorded_actors_only'], [])
+        # Without a declaration a measured delta says it covers recorded actors only.
+        report = formal_effort.compare(rows[:2], 'credit', self.plan)['coverage']
+        self.assertEqual(report['kinds']['human']['recorded_actors_only'], ['retry→retry-v2'])
+
     def test_one_evidence_cannot_support_both_sides(self):
         rows = [self.before, self.after,
                 dict(self.before, change='timeout', start=at(10).isoformat(), end=at(20).isoformat(), actor='B'),

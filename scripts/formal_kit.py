@@ -23,6 +23,8 @@ LOCK = 'formal-kit.lock.json'
 RECIPES = 'formal-kit.just'
 INSTALLER = 'scripts/formal_kit.py'
 INVENTORY = 'formal-coverage.json'
+AXIS_LABELS = {'formal': '설계', 'properties': '구현'}  # Catalog axes, in report order.
+UNMAPPED = ('none', 'unclassified')
 IMPORT = re.compile(rb'''^import +(['"])formal-kit\.just\1[ \t]*$''', re.M)
 IMPORT_PROBLEM = "제품 justfile에 import 'formal-kit.just'가 필요합니다"
 COMMIT = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})')
@@ -166,15 +168,17 @@ def imports_kit(root):
     return bool(IMPORT.search(local(root, 'justfile') or b''))
 
 
-def adopted_inventory(root):
+def parse_inventory(path):
     """Parse policy once, keeping the exact inventory identity for read-only diagnosis."""
-    path = root / INVENTORY
-    if not path.is_file():
-        return None
     from formal_contract import catalog, read_inventory
     data, digest = read_inventory(path)
     groups, checks, contracts = catalog(data)
     return data, checks, groups, contracts, digest
+
+
+def adopted_inventory(root):
+    path = root / INVENTORY
+    return parse_inventory(path) if path.is_file() else None
 
 
 def axis_features(checks):
@@ -356,48 +360,176 @@ def _some(values):
     return ', '.join(values[:5]) + (f' 외 {len(values) - 5}개' if len(values) > 5 else '')
 
 
-def _candidate_lines(data, groups, observed):
-    """Opt-in protection work in priority order. Names are for review; nothing is adopted or ranked by risk."""
-    protected = set(data.get('protection', {}).get('rules', []))
-    links, unmapped = {}, {}
-    for axis, label in (('formal', '설계'), ('properties', '구현')):
-        for rows in groups[axis].values():
+def _rows(groups):
+    for axis, tables in groups.items():
+        for rows in tables.values():
             for key, row in rows.items():
-                rule = key.partition('/')[0]
-                for check in row.get('checks', ()):
-                    links.setdefault(check, []).append((rule, row))
-                if row['coverage'] in ('none', 'unclassified'):
-                    unmapped.setdefault(rule, []).append(f"{label} {key}({row['coverage']})")
+                yield axis, key, row
 
-    proofs, wide, floors = [], [], []
+
+def _scenarios(design, key):
+    """A boundary without its own scenario list inherits the parent rule's."""
+    rule = design['rules'][key.partition('/')[0]]
+    row = design['boundaries'][key] if '/' in key else rule
+    return row.get('scenarios', rule['scenarios'])
+
+
+def _marks(data, groups, baseline):
+    """Why each row matters, only from what a person marked in the current or previous list."""
+    protection = data.get('protection', {})
+    protected = set(protection.get('rules', []))
+    previous = set(baseline[0].get('protection', {}).get('rules', [])) if baseline else set()
+    tags = set(protection.get('scenarios', []))
+    targets = {}
+    for name in protection.get('mutations', []):
+        spec = data['mutations'][name]
+        axis = 'formal' if spec.get('axis') == 'design' else 'properties'
+        targets.setdefault((axis, spec['target']), []).append(name)
+    marks = {}
+    for axis, key, _ in _rows(groups):
+        rule = key.partition('/')[0]
+        why = [f'보호 규칙 {rule}'] if rule in protected else [f'이전 목록의 보호 규칙 {rule}'] if rule in previous else []
+        why.extend(f'필수 검출 변형 {name}' for name in targets.get((axis, key), ()))
+        if tags:
+            why.extend(f'보호 시나리오 {tag}' for tag in _scenarios(groups['formal'], key) if tag in tags)
+        marks[axis, key] = why
+    return marks
+
+
+def _links(groups):
+    links = {}
+    for axis, key, row in _rows(groups):
+        for check in row.get('checks', ()):
+            links.setdefault(check, []).append((axis, key, row))
+    return links
+
+
+def _blockers(data, groups, contracts, marks, observed):
+    """Items of the current list that no run can pass."""
+    from formal_contract import policy_problem
+
+    links = _links(groups)
+    for check, contract in sorted(contracts.items()):
+        if not (message := policy_problem(contract)):
+            continue
+        policy = contract['policy']
+        predicate = policy['kind'] in ('model', 'proof')
+        field = 'required_predicates' if predicate else 'test_ids'
+        entry = {'type': 'check-policy', 'check': check, 'kind': policy['kind'], 'field': field,
+                 'missing': 'bindings' if field in policy else field, 'message': message,
+                 'rows': [{'axis': axis, 'id': key} for axis, key, _ in links[check]],
+                 'unbound': sorted(contract.get('unbound', [])),
+                 'why': sorted({reason for axis, key, _ in links[check] for reason in marks[axis, key]})}
+        if entry['missing'] == field and (names := observed.get(check, {}).get('predicates' if predicate else 'tests')):
+            entry['observed'] = names
+        yield entry
+
+    protected = set(data.get('protection', {}).get('rules', []))
+    for axis, key, row in _rows(groups):
+        if key.partition('/')[0] in protected and row['coverage'] in UNMAPPED:
+            yield {'type': 'protected-unmapped', 'axis': axis, 'id': key, 'coverage': row['coverage'],
+                   'message': '보호 규칙의 대응 없는 행은 보호 기준 대조에서 실패합니다', 'why': marks[axis, key]}
+
+
+def _baseline_changes(data, groups, baseline):
+    """Yield (blocking, change) for narrowing since the previous list. The guard rejects it on protected targets."""
+    from formal_guard import RANK
+    from formal_mutations import minimum_rounds
+
+    old, old_groups = baseline[0], baseline[2]
+    before, after = old.get('protection', {}), data.get('protection', {})
+    protected = set(before.get('rules', [])) | set(after.get('rules', []))
+
+    def change(blocking, name, message, axis=None):
+        entry = {'type': 'baseline-narrowed', 'id': name, 'message': message}
+        if axis:
+            entry['axis'] = axis
+        return blocking, entry
+
+    for field in ('rules', 'scenarios', 'mutations'):
+        for name in sorted(set(before.get(field, [])) - set(after.get(field, []))):
+            yield change(True, name, f'protection.{field}에서 제거')
+    for name in sorted(set(before.get('mutations', [])) & set(after.get('mutations', []))):
+        prior, latest = old['mutations'][name], data['mutations'][name]
+        if fields := [field for field in ('axis', 'target', 'check', 'expected', 'description')
+                      if prior.get(field) != latest.get(field)]:
+            yield change(True, name, f"필수 검출 조건 변경: {', '.join(fields)}")
+        if (low := minimum_rounds(name, latest)) < (high := minimum_rounds(name, prior)):
+            yield change(True, name, f'min_rounds 하한 축소 ({high} → {low})')
+
+    rows = {(axis, key): row for axis, key, row in _rows(groups)}
+    protected_checks = set()
+    for axis, key, row in _rows(old_groups):
+        blocking = key.partition('/')[0] in protected
+        if blocking:
+            protected_checks.update(row.get('checks', ()))
+        current = rows.get((axis, key))
+        if current is None:
+            yield change(blocking, key, '행 삭제', axis)
+            continue
+        if RANK[current['coverage']] < RANK[row['coverage']]:
+            yield change(blocking, key, f"대응 수준 하향 ({row['coverage']} → {current['coverage']})", axis)
+        if lost := set(row.get('checks', ())) - set(current.get('checks', ())):
+            yield change(blocking, key, f"검사 연결 삭제: {', '.join(sorted(lost))}", axis)
+        for check, names in sorted(row.get('bindings', {}).items()):
+            latest = current.get('bindings', {}).get(check, [])
+            if check in current.get('checks', ()) and (lost := set(names) - set(latest)):
+                yield change(blocking, key, f"{check} 연결 시험·명제 삭제: {', '.join(sorted(lost))}", axis)
+        if axis == 'formal' and (lost := set(_scenarios(old_groups[axis], key)) - set(_scenarios(groups[axis], key))):
+            yield change(blocking, key, f"시나리오 연결 삭제: {', '.join(sorted(lost))}", axis)
+
+    for check in sorted(old['check_policy'].keys() & data['check_policy'].keys()):
+        prior, latest = old['check_policy'][check], data['check_policy'][check]
+        blocking = check in protected_checks
+        if prior['kind'] != latest['kind']:
+            yield change(blocking, check, f"검사 종류 변경 ({prior['kind']} → {latest['kind']})")
+        for field in ('test_ids', 'required_predicates', 'review_inputs'):
+            if lost := set(prior.get(field, [])) - set(latest.get(field, [])):
+                yield change(blocking, check, f"{field} 삭제: {', '.join(sorted(lost))}")
+        floors = [(field, prior[field], latest.get(field, {}))
+                  for field in ('required_classes', 'required_states') if field in prior]
+        floors.extend((f'required_test_classes.{test}', classes, latest.get('required_test_classes', {}).get(test, {}))
+                      for test, classes in sorted(prior.get('required_test_classes', {}).items()))
+        floors.append(('minimums', old.get('minimums', {}).get(check, {}), data.get('minimums', {}).get(check, {})))
+        for label, limits, current in floors:
+            for name, value in sorted(limits.items()):
+                if current.get(name, 0) < value:
+                    yield change(blocking, check, f'{label}.{name} 하한 축소 ({value} → {current.get(name, "삭제")})')
+
+
+def _recommendations(data, groups, marks, observed):
+    """Optional work. Only explicit marks put a gap first; nothing is adopted and no risk is inferred."""
+    protected = set(data.get('protection', {}).get('rules', []))
+    unmapped, gaps = [], {}
+    for axis, key, row in _rows(groups):
+        if row['coverage'] in UNMAPPED:
+            rule = key.partition('/')[0]
+            gaps.setdefault(rule, []).append(f"{AXIS_LABELS[axis]} {key}({row['coverage']})")
+            if rule not in protected:  # Protected gaps are blockers.
+                unmapped.append({'type': 'unmapped', 'axis': axis, 'id': key, 'coverage': row['coverage'],
+                                 'why': marks[axis, key]})
+
+    links = _links(groups)
+    wide, floors = [], []
     for check, policy in sorted(data['check_policy'].items()):
         kind, seen = policy['kind'], observed.get(check, {})
         predicate = kind in ('model', 'proof')
-        field, unit = ('required_predicates', '명제') if predicate else ('test_ids', '시험')
+        field = 'required_predicates' if predicate else 'test_ids'
         declared = policy.get(field, [])
         known = declared or seen.get('predicates' if predicate else 'tests', [])
-        if kind == 'proof' and not declared:
-            proofs.append(check + (f' · 보고된 명제: {_some(known)}' if known else ''))
-
         count = len(known) or (0 if predicate else seen.get('collected', 0))
-        rules = sorted({rule for rule, _ in links[check]})
+        rules = sorted({key.partition('/')[0] for _, key, _ in links[check]})
         if len(rules) > 1 or count > 1:
-            duration = seen.get('duration_ms')
-            actions = []
-            if not declared:
-                actions.append(f'{field} 지정' + (f' (보고된 ID: {_some(known)})' if known else ''))
-            if len(declared) != 1 and any(rule not in protected or check not in row.get('bindings', {})
-                                          for rule, row in links[check]):
-                actions.append('보호하려면 규칙·경계조건별 bindings 지정')
-            if duration is not None:
-                actions.append('실행 비용이 크면 명령 분할 검토')
-            if blocked := [gap for rule in rules if rule not in protected for gap in unmapped.get(rule, ())]:
-                actions.append(f'보호 전 대응 필요: {_some(blocked)}')
-            if actions:
-                size = f'규칙 {len(rules)}개' + (f' · {unit} {count}개' if count else '')
-                cost = '' if duration is None else f' · {duration / 1000:.1f}s'
-                wide.append((-(duration or 0), -len(rules), -count, check,
-                             f"{check} ({kind}) · {size}{cost}: {'; '.join(actions)}"))
+            entry = {'type': 'broad-command', 'check': check, 'kind': kind, 'rules': rules, 'names': known,
+                     'count': count, 'duration_ms': seen.get('duration_ms'),
+                     'missing': None if declared else field,
+                     'needs_bindings': len(declared) != 1 and any(
+                         key.partition('/')[0] not in protected or check not in row.get('bindings', {})
+                         for _, key, row in links[check]),
+                     'blocked_by': [gap for rule in rules if rule not in protected for gap in gaps.get(rule, ())],
+                     'why': sorted({reason for axis, key, _ in links[check] for reason in marks[axis, key]})}
+            if entry['missing'] or entry['needs_bindings'] or entry['duration_ms'] is not None or entry['blocked_by']:
+                wide.append(entry)
 
         if kind == 'generated':
             per_test = policy.get('required_test_classes', {})
@@ -405,45 +537,150 @@ def _candidate_lines(data, groups, observed):
             if len(known) <= 1 and 'required_classes' in policy:
                 continue
             if missing := [test for test in known if test not in per_test]:
-                details = []
-                for test in missing[:5]:
-                    classes = seen.get('test_classes', {}).get(test)
-                    details.append(f'{test} [보고된 분류: {_some(classes)}]' if classes else test)
-                extra = f' 외 {len(missing) - 5}개' if len(missing) > 5 else ''
-                floors.append(f"{check}: required_test_classes 없는 시험 {', '.join(details)}{extra}")
+                floors.append({'type': 'class-floor', 'check': check, 'tests': [
+                    {'test': test, 'observed': seen.get('test_classes', {}).get(test, [])} for test in missing]})
             elif not known and not per_test:
-                classes = seen.get('classes')
-                floors.append(f'{check}: 분류 하한 없음' + (f' (보고된 분류: {_some(classes)})' if classes else ''))
+                floors.append({'type': 'class-floor', 'check': check, 'tests': [],
+                               'observed': seen.get('classes', [])})
 
-    guard = [gap for rule in sorted(protected) for gap in unmapped.get(rule, ())]
-    sections = (('required_predicates 없는 증명 (보호 여부와 관계없이 통과할 수 없음)', proofs),
-                ('보호 규칙의 대응 없는 행 (보호 기준 대조에서 실패)', guard),
-                ('여러 규칙·시험을 묶은 명령 (실행 시간이 긴 순)', [entry[-1] for entry in sorted(wide)]),
-                ('도달 분류 하한이 없는 생성 검사', floors))
-    if not any(entries for _, entries in sections):
+    unmapped.sort(key=lambda entry: not entry['why'])
+    wide.sort(key=lambda entry: (not entry['why'], -(entry['duration_ms'] or 0), -len(entry['rules']),
+                                 -entry['count'], entry['check']))
+    marked = sum(bool(entry['why']) for entry in unmapped)
+    return [*unmapped[:marked], *wide, *floors, *unmapped[marked:]]
+
+
+def _evidence(root, data, digest, groups):
+    """Return (JSON evidence, observed names). A saved summary is never a fresh verdict."""
+    report, unavailable = _saved_summary(root, data, digest)
+    if unavailable:
+        return {'unavailable': unavailable}, {}
+    without = []
+    for scope, axis in (('formal', report), ('properties', report.get('properties'))):
+        for group, rows_of_axis in groups[scope].items():
+            rows = axis.get(group) if isinstance(axis, dict) else None
+            without.extend({'axis': scope, 'group': group, 'id': key} for key, row in rows_of_axis.items()
+                           if row.get('checks') and not (isinstance(rows, dict) and isinstance(rows.get(key), dict)
+                                                         and rows[key].get('status') == 'passed'))
+    execution, scenarios = report.get('scenario_execution'), None
+    if (isinstance(execution, dict) and isinstance(execution.get('linked_without_checks'), list)
+            and isinstance(execution.get('tests'), dict)):
+        scenarios = {'linked_without_checks': execution['linked_without_checks'],
+                     'not_reported': execution['tests'].get('not_reported', 0)}
+    return {'without_pass': without, 'scenario_execution': scenarios}, _observed(report)
+
+
+def _assess(root, adopted, baseline):
+    """Preflight the adopted list against the current contract without running or changing anything."""
+    data, _, groups, contracts, digest = adopted
+    evidence, observed = _evidence(root, data, digest, groups)
+    marks = _marks(data, groups, baseline)
+    blockers, recommendations = list(_blockers(data, groups, contracts, marks, observed)), []
+    if baseline:
+        for blocking, entry in _baseline_changes(data, groups, baseline):
+            (blockers if blocking else recommendations).append(entry)
+    recommendations.extend(_recommendations(data, groups, marks, observed))
+    return {'blockers': blockers, 'recommendations': recommendations, 'evidence': evidence}
+
+
+def _entry_line(entry):
+    axis = f"{AXIS_LABELS[entry['axis']]} " if 'axis' in entry else ''
+    kind = entry['type']
+    if kind == 'check-policy':
+        unbound = set(entry['unbound']) if entry['missing'] == 'bindings' else None
+        rows = [f"{AXIS_LABELS[row['axis']]} {row['id']}" for row in entry['rows']
+                if unbound is None or row['id'] in unbound]
+        notes = [entry['kind'], _some(rows), *entry['why']]
+        if 'observed' in entry:
+            unit = '명제' if entry['field'] == 'required_predicates' else '시험'
+            notes.append(f"보고된 {unit}: {_some(entry['observed'])}")
+        return f"{entry['check']} · {entry['missing']} 누락 ({'; '.join(notes)})"
+    if kind == 'protected-unmapped':
+        return f"{axis}{entry['id']}({entry['coverage']}) · 보호 규칙의 대응 없는 행"
+    if kind == 'baseline-narrowed':
+        return f"{axis}{entry['id']}: {entry['message']}"
+    if kind == 'unmapped':
+        return f"{axis}{entry['id']}({entry['coverage']}) · {'; '.join(entry['why'])}"
+    if kind == 'broad-command':
+        actions, names = [], entry['names']
+        if entry['missing']:
+            actions.append(f"{entry['missing']} 지정" + (f' (보고된 ID: {_some(names)})' if names else ''))
+        if entry['needs_bindings']:
+            actions.append('보호하려면 규칙·경계조건별 bindings 지정')
+        duration = entry['duration_ms']
+        if duration is not None:
+            actions.append('실행 비용이 크면 명령 분할 검토')
+        if entry['blocked_by']:
+            actions.append(f"보호 전 대응 필요: {_some(entry['blocked_by'])}")
+        unit = '명제' if entry['kind'] in ('model', 'proof') else '시험'
+        size = f"규칙 {len(entry['rules'])}개" + (f" · {unit} {entry['count']}개" if entry['count'] else '')
+        cost = '' if duration is None else f' · {duration / 1000:.1f}s'
+        return f"{entry['check']} ({entry['kind']}) · {size}{cost}: {'; '.join(actions)}"
+    if tests := entry['tests']:
+        details = [f"{item['test']} [보고된 분류: {_some(item['observed'])}]" if item['observed'] else item['test']
+                   for item in tests[:5]]
+        extra = f' 외 {len(tests) - 5}개' if len(tests) > 5 else ''
+        return f"{entry['check']}: required_test_classes 없는 시험 {', '.join(details)}{extra}"
+    classes = entry['observed']
+    return f"{entry['check']}: 분류 하한 없음" + (f' (보고된 분류: {_some(classes)})' if classes else '')
+
+
+def _section_lines(title, entries):
+    if entries:
+        yield f'  {title}: {len(entries)}개'
+        yield from (f'     - {_entry_line(entry)}' for entry in entries[:5])
+        if len(entries) > 5:
+            yield f'     - 외 {len(entries) - 5}개'
+
+
+def _assessment_lines(assessment):
+    blockers, recommendations = assessment['blockers'], assessment['recommendations']
+    if blockers:
+        yield f'차단 항목 {len(blockers)}개 (어떤 실행 결과로도 통과할 수 없음, 전체 목록은 --json):'
+        for title, kind in (('정책 근거 누락', 'check-policy'), ('보호 규칙의 대응 없는 행', 'protected-unmapped'),
+                            ('보호 대상 축소', 'baseline-narrowed')):
+            yield from _section_lines(title, [entry for entry in blockers if entry['type'] == kind])
+
+    sections = (('이전 목록 대비 축소 (검토)', 'baseline-narrowed'), ('명시 표시가 있는 대응 없는 행', 'unmapped'),
+                ('여러 규칙·시험을 묶은 명령 (표시된 규칙 먼저, 실행 시간이 긴 순)', 'broad-command'),
+                ('도달 분류 하한이 없는 생성 검사', 'class-floor'))
+    lines = [line for title, kind in sections for line in _section_lines(
+        title, [entry for entry in recommendations
+                if entry['type'] == kind and (kind != 'unmapped' or entry['why'])])]
+    if lines:
+        yield '권고 (선택. 규칙 목록을 바꾸지 않으며 위험도는 업무 규칙별로 판단):'
+        yield from lines
+
+    evidence = assessment['evidence']
+    if 'unavailable' in evidence:
+        yield f"실행 근거: {evidence['unavailable']}"
         return
-    yield '보호 정책 후보 (우선순위순. 채택은 선택이며 규칙 목록을 바꾸지 않음, 위험도는 업무 규칙별로 판단):'
-    for priority, (title, entries) in enumerate(sections, 1):
-        if entries:
-            yield f'  {priority}. {title}: {len(entries)}개'
-            yield from (f'     - {entry}' for entry in entries[:5])
-            if len(entries) > 5:
-                yield f'     - 외 {len(entries) - 5}개'
+    yield '저장된 보고서 기준 (현재 코드·로그는 재검증하지 않음):'
+    for scope, label in AXIS_LABELS.items():
+        for group, title in (('rules', '규칙'), ('boundaries', '경계조건')):
+            if missing := [entry['id'] for entry in evidence['without_pass']
+                           if entry['axis'] == scope and entry['group'] == group]:
+                yield f"  {label} {title} 통과 근거 없음 {len(missing)}개 ({', '.join(missing[:5])})"
+    if execution := evidence['scenario_execution']:
+        yield (f"  규칙만 연결 {len(execution['linked_without_checks'])}개 · "
+               f"일반 시험 미제출 {execution['not_reported']}개")
+    else:
+        yield '  시나리오 실행 집계 없음'
 
 
-def _adoption_lines(root, adopted):
-    """Inspect scope even without a runner installation. A saved summary is never a fresh verdict."""
-    data, checks, groups, contracts, digest = adopted
+def _adoption_lines(adopted, assessment):
+    """Inspect scope even without a runner installation."""
+    data, checks, groups = adopted[:3]
     protection = data.get('protection', {})
     yield f"규칙 목록: 설계 검사 {len(checks['formal'])}개, 구현 검사 {len(checks['properties'])}개"
     yield (f"보호: 규칙 {len(protection.get('rules', []))}개 · 시나리오 {len(protection.get('scenarios', []))}개 · "
            f"필수 변형 {len(protection.get('mutations', []))}개 · 하한 지정 검사 {len(data.get('minimums', {}))}개")
-    for axis, label in (('formal', '설계'), ('properties', '구현')):
+    for axis, label in AXIS_LABELS.items():
         for group, title in (('rules', '규칙'), ('boundaries', '경계조건')):
             rows = groups[axis][group]
             if not rows:
                 continue
-            gaps = [key for key, row in rows.items() if row['coverage'] in ('none', 'unclassified')]
+            gaps = [key for key, row in rows.items() if row['coverage'] in UNMAPPED]
             unknown = sum(rows[key]['coverage'] == 'unclassified' for key in gaps)
             examples = f" ({', '.join(gaps[:5])})" if gaps else ''
             yield f"{label} {title}: 미분류 {unknown}개 · 대응 없음 {len(gaps) - unknown}개{examples}"
@@ -453,43 +690,18 @@ def _adoption_lines(root, adopted):
         if policies:
             count = sum(field in entry for entry in policies)
             yield f"정책: {kind} · {field} 지정 {count}/{len(policies)}개"
-    gaps = []
-    for check, contract in contracts.items():
-        if unbound := contract.get('unbound'):
-            policy = contract['policy']
-            field = 'required_predicates' if policy['kind'] in ('model', 'proof') else 'test_ids'
-            missing = 'bindings' if policy.get(field) else field
-            gaps.append(f"{check} · {missing} 누락 ({', '.join(unbound[:5])})")
-    if gaps:
-        yield f"보호 근거 부족 {len(gaps)}개 검사 (최대 5개 표시):"
-        yield from gaps[:5]
-
-    report, unavailable = _saved_summary(root, data, digest)
-    yield from _candidate_lines(data, groups, _observed(report) if report else {})
-    if unavailable:
-        yield f'실행 근거: {unavailable}'
-        return
-    yield '저장된 보고서 기준 (현재 코드·로그는 재검증하지 않음):'
-    for scope, label, axis in (('formal', '설계', report), ('properties', '구현', report.get('properties'))):
-        for group, title in (('rules', '규칙'), ('boundaries', '경계조건')):
-            rows = axis.get(group) if isinstance(axis, dict) else None
-            missing = [key for key, row in groups[scope][group].items() if row.get('checks')
-                       and not (isinstance(rows, dict) and isinstance(rows.get(key), dict)
-                                and rows[key].get('status') == 'passed')]
-            if missing:
-                yield f"  {label} {title} 통과 근거 없음 {len(missing)}개 ({', '.join(missing[:5])})"
-    execution = report.get('scenario_execution')
-    if (isinstance(execution, dict) and isinstance(execution.get('linked_without_checks'), list)
-            and isinstance(execution.get('tests'), dict)):
-        yield (f"  규칙만 연결 {len(execution['linked_without_checks'])}개 · "
-               f"일반 시험 미제출 {execution['tests'].get('not_reported', 0)}개")
-    else:
-        yield '  시나리오 실행 집계 없음'
+    yield from _assessment_lines(assessment)
 
 
-def diagnose(root, record):
+def diagnose(root, record, *, baseline_path=None, as_json=False):
     """Report what the product still needs. Reads only: no install, no product checks, no approval."""
     adopted = adopted_inventory(root)
+    baseline = None
+    if baseline_path:
+        try:
+            baseline = parse_inventory(baseline_path)
+        except ValueError as error:
+            raise ValueError(f'--baseline {baseline_path}: {error}') from error
     locked = set(record['features']) if record else set()
     required, problems = set(), []
     intact = gated = False
@@ -505,6 +717,8 @@ def diagnose(root, record):
         problems.append(f'{LOCK} 없이 {RECIPES} 또는 import가 있습니다. 설치 전이면 설치하고, '
                         '설치했던 제품이면 채택 커밋의 파일과 잠금을 함께 복구하세요')
     traces = bool(problems)
+    if baseline and not adopted:
+        problems.append(f'--baseline과 비교할 {INVENTORY}이 없습니다')
 
     if adopted:
         data, checks = adopted[:2]
@@ -532,12 +746,10 @@ def diagnose(root, record):
                                             '다른 실행기로 같은 항목을 확인하는 제품은 설치하지 않아도 됩니다')
     else:
         status, summary = 'not-adopted', '규칙 목록과 공통 도구가 없습니다. 지금 설치할 것은 없으며 검증 통과를 뜻하지 않습니다'
-    lines = [f'상태: {status}: {summary}', *(f'- {problem}' for problem in problems)]
-
-    if adopted:
-        lines.extend(_adoption_lines(root, adopted))
+    assessment = _assess(root, adopted, baseline) if adopted else None
+    guidance = []
     if status == 'not-adopted':
-        lines.extend([
+        guidance.extend([
             '도입 수준은 업무 규칙별로 정합니다 (docs/how-to/AGENTS.md의 "검증 도입 수준").',
             '  최소: 기존 단위·통합 시험만 씁니다.',
             '  표준: 기존 시험 명령에 실제 구현의 속성 검사를 더합니다. 순서·원자성이 결과를 바꾸는 규칙만 설계 검증을 더합니다.',
@@ -547,19 +759,41 @@ def diagnose(root, record):
         # Installation refuses modified or missing managed files, so repair comes first.
         if (record and intact and missing) or (not record and (required or traces)):
             if required:
-                lines.append(f"최소 기능: {' '.join(sorted(required))}")
-                lines.append('언어 어댑터(python·tlc 등)와 선택 도구는 명세 명령이 쓰는 것만 추가합니다.')
+                guidance.append(f"최소 기능: {' '.join(sorted(required))}")
+                guidance.append('언어 어댑터(python·tlc 등)와 선택 도구는 명세 명령이 쓰는 것만 추가합니다.')
             features = ' '.join(sorted(required | locked)) or '<쓸 기능>'
             commit = record['commit'] if record else '<채택할 템플릿 전체 커밋 ID>'
-            lines.extend(['설치 (해당 커밋의 템플릿 저장소에서 실행):',
-                          f'  uv run --script {INSTALLER} install "{root.as_posix()}" --commit {commit} '
-                          f'--features {features}'])
+            guidance.extend(['설치 (해당 커밋의 템플릿 저장소에서 실행):',
+                             f'  uv run --script {INSTALLER} install "{root.as_posix()}" --commit {commit} '
+                             f'--features {features}'])
         elif record and not intact:
-            lines.append(f"커밋 {record['commit']}의 파일로 복구한 뒤 다시 진단하세요.")
+            guidance.append(f"커밋 {record['commit']}의 파일로 복구한 뒤 다시 진단하세요.")
         if required:
-            lines.extend(setup_lines(adopted[0]))
-    print('\n'.join(lines))
-    return 0 if status in ('configured', 'not-adopted') else 1
+            guidance.extend(setup_lines(adopted[0]))
+
+    blockers = assessment['blockers'] if assessment else []
+    if blockers and status == 'configured':
+        status, summary = 'blocked', '도구와 설정은 일치하지만 현재 계약에서 통과할 수 없는 항목이 있습니다'
+    if as_json:
+        inventory = None
+        if adopted:
+            data, checks, _, _, digest = adopted
+            inventory = {'revision': data['revision'], 'hash': digest,
+                         'checks': {axis: sorted(ids) for axis, ids in checks.items()},
+                         'protection': data.get('protection', {'rules': [], 'scenarios': []})}
+        print(json.dumps({
+            'version': 1, 'status': status, 'summary': summary, 'problems': problems,
+            'features': {'required': sorted(required), 'installed': sorted(locked)},
+            'inventory': inventory,
+            'baseline': {'revision': baseline[0]['revision'], 'hash': baseline[4]} if baseline else None,
+            **(assessment or {'blockers': [], 'recommendations': [], 'evidence': None}),
+            'guidance': guidance}, ensure_ascii=False, indent=2))
+    else:
+        lines = [f'상태: {status}: {summary}', *(f'- {problem}' for problem in problems)]
+        if adopted:
+            lines.extend(_adoption_lines(adopted, assessment))
+        print('\n'.join(lines + guidance))
+    return 0 if status in ('configured', 'not-adopted') and not blockers else 1
 
 
 def _cleanup(stage):
@@ -639,6 +873,9 @@ def main():
         cmd.add_argument('--features', nargs='+', choices=sorted(FEATURES), required=installing)
     cmd = commands.add_parser('diagnose', allow_abbrev=False, help='파일을 바꾸지 않고 필요한 설정을 진단')
     cmd.add_argument('project', type=Path, nargs='?', default=Path('.'))
+    cmd.add_argument('--json', action='store_true', help='차단·권고 전체 목록을 JSON으로 출력')
+    cmd.add_argument('--baseline', type=Path, metavar='PATH',
+                     help='이전 formal-coverage.json과 비교해 보호 범위 축소를 확인')
     cmd.set_defaults(commit=None)
     args = parser.parse_args()
     try:
@@ -650,7 +887,7 @@ def main():
         if args.action == 'install':
             return install(root, previous, args)
         if args.action == 'diagnose':
-            return diagnose(root, previous)
+            return diagnose(root, previous, baseline_path=args.baseline, as_json=args.json)
         if not previous:
             raise ValueError(f'{LOCK} 누락')
         return check(root, previous, args)

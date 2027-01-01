@@ -346,6 +346,17 @@ test('amount', () => {
         self.assertEqual(result['tool_observations'], {'node_version': subprocess.check_output(
             ['node', '--version'], text=True).strip()})
 
+    def test_fixed_durations_need_one_measured_time_per_unique_id(self):
+        result = self.node("test('a', () => new Promise(done => setTimeout(done, 30)));\n",
+                           FORMAL_FIXED_TIMING='1')
+        self.assertEqual(list(result['test_ns']), result['test_ids'], self.log)
+        self.assertTrue(20_000_000 <= result['test_ns']['case0.test.mjs::a'] < 10_000_000_000, result)
+        # Suite names are not part of the ID, so these two cannot be told apart.
+        result = self.node("describe('s', () => { it('a', () => {}); });\n"
+                           "describe('t', () => { it('a', () => {}); });\n", FORMAL_FIXED_TIMING='1')
+        self.check(result, 'passed', 2, 2, 0)
+        self.assertFalse({'test_ids', 'test_ns'} & result.keys(), result)
+
     def test_common_verdicts(self):
         assertion = "test('a', () => assert.strictEqual(41, 42));\n"
         exception = "test('b', () => null.amount);\n"
@@ -436,6 +447,19 @@ class GoTest(AdapterCase):
         for omitted in ('go.mod', 'tagged.go', 'limit.txt'):
             with self.subTest(omitted=omitted):
                 self.assertFalse(run([name for name in files if name != omitted]), self.log)
+
+    def test_fixed_durations_are_the_elapsed_times_go_reports(self):
+        (self.root / 'go.mod').write_text('module example/probe\n\ngo 1.22\n', encoding='utf-8')
+        (self.root / 'probe_test.go').write_text(
+            'package probe\n\nimport (\n\t"testing"\n\t"time"\n)\n\n'
+            'func TestSlow(t *testing.T) { t.Run("sub", func(t *testing.T) { time.Sleep(50 * time.Millisecond) }) }\n',
+            encoding='utf-8')
+        result = self.adapt('go', 'go', 'test', './...', FORMAL_FIXED_TIMING='1', GOFLAGS='', GOWORK='off',
+                            GOTOOLCHAIN='local')
+        self.check(result, 'passed', 2, 2, 0)
+        self.assertEqual(list(result['test_ns']), result['test_ids'], self.log)
+        for ns in result['test_ns'].values():
+            self.assertTrue(40_000_000 <= ns < 10_000_000_000, result)
 
 
 class JUnitTest(AdapterCase):
@@ -652,6 +676,25 @@ class JUnitTest(AdapterCase):
         self.check(result, 'failed', 1, 1, 0)
         self.assertIn('테스트 1개 실패', result['reason'])
         self.assertIn('cases', result['reason'])
+
+    def test_fixed_durations_are_reported_only_when_every_test_has_a_usable_time(self):
+        def run(*times, **env):
+            cases = ''.join(f'<testcase name="t{i}"' + ('' if value is None else f' time="{value}"') + '/>'
+                            for i, value in enumerate(times))
+            script = self.root / 'timed.py'
+            script.write_text('import sys\nfrom pathlib import Path\n'
+                              f'Path(sys.argv[1]).write_text({f"<testsuite>{cases}</testsuite>"!r})\n',
+                              encoding='utf-8')
+            result = self.adapt('junit', sys.executable, str(script), '{report}', **env)
+            self.assertEqual((result['status'], result['test_ids']), ('passed', [f't{i}' for i in range(len(times))]))
+            return result.get('test_ns')
+
+        self.assertEqual(run('1.5', '0', '0.000000001', FORMAL_FIXED_TIMING='1'),
+                         {'t0': 1_500_000_000, 't1': 0, 't2': 1})
+        for unusable in (None, '', '1,000.5', '-1', 'nan', 'inf'):
+            with self.subTest(unusable=unusable):
+                self.assertIsNone(run('1', unusable, FORMAL_FIXED_TIMING='1'))
+        self.assertIsNone(run('1', FORMAL_FIXED_TIMING=''))
 
     def test_ids_include_the_suite_class_when_reported(self):
         xml = '<testsuite><testcase classname="Refund" name="once"/><testcase name="retry"/></testsuite>'

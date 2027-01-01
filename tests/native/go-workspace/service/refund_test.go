@@ -3,10 +3,14 @@
 package service
 
 import (
+	"errors"
+	"flag"
 	"fmt"
-	"math/rand/v2"
 	"slices"
+	"strconv"
 	"testing"
+
+	"pgregory.net/rapid"
 )
 
 const (
@@ -14,6 +18,17 @@ const (
 	runs  = 100
 	limit = 8
 )
+
+// Defaults for rapid's flags: a fixed seed that the command line can override, and no fail files.
+func init() {
+	if err := errors.Join(
+		flag.Set("rapid.seed", strconv.Itoa(seed)),
+		flag.Set("rapid.checks", strconv.Itoa(runs)),
+		flag.Set("rapid.nofailfile", "true"),
+	); err != nil {
+		panic(err)
+	}
+}
 
 // judge refunds one sequence of orders and stops at the first total that its own prefix disagrees with.
 func judge(refunds *Refunds, orders []int) (steps int, duplicate, retry, valid bool) {
@@ -32,40 +47,26 @@ func judge(refunds *Refunds, orders []int) (steps int, duplicate, retry, valid b
 	return len(orders), duplicate, retry, true
 }
 
-// shrink removes single orders as long as the sequence still violates the rule.
-func shrink(orders []int) []int {
-	for i := range orders {
-		shorter := slices.Delete(slices.Clone(orders), i, i+1)
-		if _, _, _, valid := judge(NewRefunds(), shorter); !valid {
-			return shrink(shorter)
-		}
-	}
-	return orders
-}
-
 func TestRefundsEachOrderOnce(t *testing.T) {
 	meter := NewMeter(t, limit)
-	random := rand.New(rand.NewPCG(seed, 0))
-	var failing []int
-	for range runs {
-		meter.Start()
-		orders := make([]int, 1+random.IntN(limit))
-		for i := range orders {
-			orders[i] = random.IntN(4)
+	var violation string // The latest one: rapid ends a failure by replaying the reduced input.
+	defer func() {
+		meter.Write()
+		if violation != "" {
+			t.Attr("formal.violation", violation)
 		}
+	}()
+	sequences := rapid.SliceOfN(rapid.IntRange(0, 3), 1, limit)
+	rapid.Check(t, func(r *rapid.T) {
+		meter.Start()
+		orders := sequences.Draw(r, "orders")
 		refunds := NewRefunds()
 		meter.Prepared()
 		steps, duplicate, retry, valid := judge(refunds, orders)
 		meter.Judged(valid, steps, map[string]bool{"duplicate": duplicate, "retry": retry})
 		if !valid {
-			failing = orders
-			break
+			violation = fmt.Sprintf("seed=%s minimal=%v", flag.Lookup("rapid.seed").Value, orders)
+			r.Fatalf("total disagrees with the paid prefix: %v", orders)
 		}
-	}
-	meter.Write()
-	if failing != nil {
-		minimal := fmt.Sprintf("seed=%d minimal=%v", seed, shrink(failing))
-		t.Attr("formal.violation", minimal)
-		t.Fatalf("total disagrees with the paid prefix: %s", minimal)
-	}
+	})
 }

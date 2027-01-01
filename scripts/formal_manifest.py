@@ -50,7 +50,7 @@ def observe(commands, env, scope, contracts, *, partial):
         with tempfile.TemporaryDirectory(dir=parent, prefix='formal-manifest-') as directory:
             tmp = Path(directory).resolve()
             contract = contracts.get(check, {})
-            code, _ = formal.invoke_command(argv, env, scope, check, tmp, None, contract.get('policy', {}))
+            code, _, _ = formal.invoke_command(argv, env, scope, check, tmp, None, contract.get('policy', {}))
             if code is None:
                 raise ValueError(f'{check}: 관찰 검사 제한 시간 {contract["policy"]["timeout_seconds"]}초 초과')
             item, _ = formal.adapter_result(tmp, check, code, contract)

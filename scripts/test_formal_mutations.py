@@ -177,6 +177,57 @@ class DetectionCostTest(unittest.TestCase):
                 self.assertEqual((costs['budget_ns'], costs['unit'], costs['generated']), (None, None, None))
                 self.assertEqual([(row['unit'], row['generated']) for row in costs['rounds']], [(None, None)] * 3)
 
+    def test_optional_comparison_identifies_each_failure_without_protecting_the_defect(self):
+        row = self.pair('a')
+
+        def judge(item):
+            output = summarize({'a': self.spec}, runs(a=item), self.base)
+            self.assertNotIn('unmet', output)
+            attempt, costs = output['items']['a'], output['comparison']
+            if costs['incomplete']:
+                self.assertEqual((costs['budget_ns'], costs['unit'], costs['generated']), (None, None, None))
+            return attempt['unit']['verdict'], attempt['verdict'], costs['budget_ns']
+
+        def reporting(side, failed_id):
+            attempt = dict(row['unit'] if side == 'unit' else row, failed_id=failed_id)
+            if failed_id is None:
+                del attempt['failed_id']
+            return dict(row, unit=attempt) if side == 'unit' else attempt
+
+        complete = ('detected', 'detected', 4)
+        # The single registered name of each check needs no row binding.
+        self.assertEqual(judge(row), complete)
+        rules = self.base['properties']['rules']['refund']
+        policies = self.base['check_policy']
+        for side, check in (('unit', 'unit'), ('generated', 'prop')):
+            rejected = (('inconclusive', 'detected', None) if side == 'unit'
+                        else ('detected', 'inconclusive', None))
+            with self.subTest(side=side):
+                for failed_id in (None, 'Refund.other'):
+                    self.assertEqual(judge(reporting(side, failed_id)), rejected)
+                single = policies[check]
+                policies[check] = dict(single, test_ids=[WITNESS[check], 'Refund.other'])
+                self.assertEqual(judge(row), rejected)
+                rules['bindings'] = {check: [WITNESS[check]]}
+                self.assertEqual(judge(row), complete)
+                self.assertEqual(judge(reporting(side, 'Refund.other')), rejected)
+                del rules['bindings']
+                policies[check] = single
+
+    def test_every_compared_attempt_needs_its_own_execution_identity(self):
+        for row in (self.pair('a'), self.pair('a', 'passed', 'passed')):
+            unit = {k: v for k, v in row['unit'].items() if k != 'execution_id'}
+            generated = {k: v for k, v in row.items() if k != 'execution_id'}
+            for item in (generated, dict(row, unit=unit)):
+                with self.subTest(item=item), self.assertRaisesRegex(ValueError, 'execution_id'):
+                    self.compare(a=item)
+            with self.assertRaisesRegex(ValueError, '중복된 execution_id'):
+                self.compare(a=dict(row, unit=dict(row['unit'], execution_id=row['execution_id'])))
+            value = runs(a=row)
+            del value['run_id']
+            with self.assertRaisesRegex(ValueError, 'run_id'):
+                summarize({'a': self.spec}, value, self.base)
+
     def protected_report(self, value, mutations=None):
         data = copy.deepcopy(DATA)
         data['check_policy'].update(self.base['check_policy'])
@@ -249,7 +300,7 @@ class DetectionCostTest(unittest.TestCase):
                        {'duration_ns': 1_000_000_001}, {'log_hash': 'bad'}):
             invalid.append(dict(second, unit={**second['unit'], **change}))
         invalid += [{k: v for k, v in second.items() if k != field}
-                    for field in ('log_hash', 'duration_ns', 'mutant_hash')]
+                    for field in ('log_hash', 'duration_ns', 'mutant_hash', 'execution_id')]
         invalid.append(None)
         for row in invalid:
             with self.subTest(row=row), self.assertRaises(ValueError):
@@ -339,19 +390,18 @@ class DetectionCostTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'run_id'):
                 verify()
 
-    def test_every_round_needs_its_own_unchanged_log(self):
+    def test_every_round_of_an_optional_comparison_needs_its_own_identified_log(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
-            def log(row):
-                # An optional comparison may report plain logs without execution metadata.
-                del row['execution_id']
+            def save(row, raw):
                 path = Path(row['evidence'])
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(row['evidence'].encode())
-                row['log_hash'] = hashlib.sha256(path.read_bytes()).hexdigest()
+                path.write_bytes(raw)
+                row['log_hash'] = hashlib.sha256(raw).hexdigest()
 
             rounds = [{'a': self.pair('a', number=number)} for number in (1, 2)]
-            for row in (row for records in rounds for row in (records['a'], records['a']['unit'])):
-                log(row)
+            for number, records in enumerate(rounds, 1):
+                for row in (records['a'], records['a']['unit']):
+                    save(row, log_bytes(row, 'a', number))
             value = dict(runs(**rounds[0]), rounds=['unit_first', 'generated_first'], repeats=rounds[1:])
 
             def verify():
@@ -365,15 +415,19 @@ class DetectionCostTest(unittest.TestCase):
             path.write_bytes(b'changed')
             with self.assertRaisesRegex(ValueError, '지문 불일치'):
                 verify()
+            # The log of a compared attempt binds its failing test as well.
+            save(repeat, log_bytes(repeat, 'a', 2, failed_id='Refund.other'))
+            with self.assertRaisesRegex(ValueError, '로그의 실행 정보'):
+                verify()
             # The same file under another spelling or name cannot stand for a second round.
             original = rounds[0]['a']['unit']
             path.unlink()
             os.link(original['evidence'], path)
             repeat['log_hash'] = original['log_hash']
-            with self.assertRaisesRegex(ValueError, '같은 파일'):
+            with self.assertRaisesRegex(ValueError, '로그의 실행 정보'):
                 verify()
             repeat['evidence'] = './' + original['evidence']
-            with self.assertRaisesRegex(ValueError, '같은 파일'):
+            with self.assertRaisesRegex(ValueError, '로그의 실행 정보'):
                 verify()
             with self.assertRaisesRegex(ValueError, '덮어쓸 수 없습니다'):
                 verify_evidence_files(dict(self.base, protection={'mutations': []}, test_results=None),
