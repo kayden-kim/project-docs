@@ -14,7 +14,9 @@
 
 `maintenance`가 있으면 `review` 중 실제 조건이 바뀐 원본만 수정한다. `manifests`는 자동 생성 후에도 조건부 입력과 수동 설정을 대조한다. `generated`에 표시된 실행 원본·보고서는 직접 고치지 말고 해당 프로젝트 명령으로 다시 만든다. 보호 기준은 현재 결과로 덮어쓰지 않는다.
 
-지원하는 프로젝트에서는 `just formal-impact --since 커밋ID --json`으로 보호 검사에 연결된 변경 입력을 찾는다. `--guard`의 `review_candidates`도 확인한다. 같은 ID라도 모델의 전이·명제나 구현의 생성기·기대값이 약해졌는지 검토한다. 입력 변경은 후보일 뿐이다. 규칙·시나리오 변경으로 `review_changes`에 나온 검사별 근거는 별도로 남긴다.
+지원하는 프로젝트에서는 `just formal-impact --since 커밋ID --json`으로 보호 검사에 연결된 변경 입력을 찾는다. `--guard`의 `review_candidates`도 확인한다. 같은 ID라도 모델의 전이·명제나 구현의 생성기·기대값이 약해졌는지 검토한다.
+
+고위험 검사에서 본문 변경을 반드시 검토할 때만 보호한 검사의 `check_policy.review_inputs`에 명세 입력 중 해당 파일 경로를 지정한다. 규칙 목록 자체는 넣지 않는다. 지정한 파일의 `run.review_hash`가 달라지거나 규칙·시나리오가 바뀌면 `review_changes`에서 변경 지문과 대상 검사를 확인하고 `rule_reviews`에 검사별 근거를 남긴다. 다른 입력 변경만으로는 기록을 요구하지 않는다.
 
 `just formal-sync --subsystem 이름 --json`은 `coverage.json`의 `sync_commit` 이후 검토 후보를 추린다. 같은 `checks`에 `role: caller`와 `role: observation`을 연결해 `mapped`에서 바뀌지 않은 호출자와 최종 반환·저장 지점까지 확인한다. 실제 호출 경로와 `unmapped`의 새 호출자도 직접 대조한다. 심볼이 남았다고 같은 동작으로 판단하지 않는다. 종료 코드 1은 검토 필요, 2는 기준이나 대응을 확인할 수 없다는 뜻이다. 도구는 대조 시점을 바꾸지 않는다.
 

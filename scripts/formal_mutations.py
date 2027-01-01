@@ -38,11 +38,12 @@ def detection_problem(item):
     return None
 
 
-def _judge(key, record, check, result, expected, used_evidence, *, policy=None, allow_unit=False):
+def _judge(key, record, check, result, expected, used_evidence, *, policy, paired, allow_unit=False):
     """Apply the same binding, baseline, failure and evidence rules to either side of a comparison.
 
     One batch gives every check the same run ID, so a record also names its check and normal input.
     """
+    timed = paired or 'timeout_seconds' in policy
     current = result is not None and (result['run']['origin'] != 'previous' or result['status'] == 'failed')
     normal = result['status'] if current else 'not_run'
     status = 'not_run'
@@ -53,10 +54,12 @@ def _judge(key, record, check, result, expected, used_evidence, *, policy=None, 
         if record.get('status') != 'not_run':
             if 'execution_id' in record:
                 required.update(('execution_id', 'mutant_hash', 'log_hash'))
-            if policy is not None:
-                required.update(('log_hash', 'mutant_hash', 'duration_ns'))
+            if paired:
+                required.update(('log_hash', 'mutant_hash'))
             else:
                 required.update(record.keys() & {'log_hash', 'mutant_hash'})
+            if timed:
+                required.add('duration_ns')
         fields(record, required, {'unit'} if allow_unit else set(), key)
         for name in required - {'duration_ns'}:
             text(record[name], f'{key}.{name}')
@@ -77,7 +80,7 @@ def _judge(key, record, check, result, expected, used_evidence, *, policy=None, 
             if record['evidence'] in used_evidence:
                 raise ValueError(f'{key}.evidence: 정상 검사나 다른 변이의 기록은 증거로 쓸 수 없습니다')
             used_evidence.add(record['evidence'])
-            if policy is not None:
+            if timed:
                 elapsed = record['duration_ns']
                 if type(elapsed) is not int or not 0 < elapsed < 2**63:
                     raise ValueError(f'{key}.duration_ns: 양의 64비트 정수 나노초가 필요합니다')
@@ -102,9 +105,9 @@ def _judge(key, record, check, result, expected, used_evidence, *, policy=None, 
             'baseline_input_hash': record.get('baseline_input_hash')}
     if 'execution_id' in record:
         item.update(execution_id=record['execution_id'], log_hash=record['log_hash'])
-    if policy is not None or 'mutant_hash' in record:
+    if paired or 'mutant_hash' in record:
         item['mutant_hash'] = record.get('mutant_hash')
-    if policy is not None:
+    if timed:
         item['duration_ns'] = record.get('duration_ns')
     return item
 
@@ -114,20 +117,20 @@ def _attempt(label, records, key, spec, results, policies, used_evidence):
     record = records.get(key)
     if key in records and not isinstance(record, dict):
         raise ValueError(f'{label}: 변이 실행 결과 객체가 필요합니다')
-    timed = 'unit_check' in spec
+    paired = 'unit_check' in spec
     unit = None
-    if timed and record is not None and 'unit' in record:
+    if paired and record is not None and 'unit' in record:
         unit = record['unit']
         if not isinstance(unit, dict):
             raise ValueError(f'{label}.unit: 단위 검사 결과 객체가 필요합니다')
 
     check = spec['check']
     item = _judge(label, record, check, results.get(check), spec['expected'], used_evidence,
-                  policy=policies[check] if timed else None, allow_unit=timed)
-    if timed:
+                  policy=policies[check], paired=paired, allow_unit=paired)
+    if paired:
         check = spec['unit_check']
         item['unit'] = _judge(f'{label}.unit', unit, check, results.get(check), spec['expected'], used_evidence,
-                              policy=policies[check])
+                              policy=policies[check], paired=True)
     return item
 
 

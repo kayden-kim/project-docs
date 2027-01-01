@@ -69,7 +69,7 @@
 | `just doctor`, `just setup`, `just dev`, `just build` | 각각 도구·환경 진단, 개발 의존성 설치, 로컬 실행, 빌드에 쓴다. `doctor`는 환경을 바꾸지 않는다. | 반복해서 쓰는 절차가 있는 저장소 |
 | `just smoke`, `just bench <대상>`, `just package`, `just verify-ci` | 각각 짧은 동작 확인, 성능 측정, 게시 없는 배포 묶음 생성, 별도 CI 검사 범위 실행에 쓴다. | 독립 실행할 절차가 있는 저장소 |
 
-`formal`, `properties`, `properties-extended`에서 [독립 검사 병렬 실행](../how-to/AGENTS.md#독립-검사-병렬-실행)을 지원하면 `--jobs N`으로 동시 실행 상한을 정하고 `--serial 검사ID`로 단독 실행할 검사를 지정한다. 기본은 순차 실행이다.
+[독립 검사 병렬 실행](../how-to/AGENTS.md#독립-검사-병렬-실행)을 지원하면 `--jobs N`으로 동시 실행 상한을 정하고 `--serial 검사ID`로 단독 실행할 검사를 지정한다. 기본은 순차 실행이다. `formal-verify`의 설정은 `formal_evidence`에 고정한다. `formal`, `properties`, `properties-extended`를 따로 실행할 때는 해당 범위의 ID만 지정한다.
 
 - `verify-scope`는 Git 변경 목록에서 범위를 추정하지 않는다. 범위별 검사만으로 완료를 판단할 수 있는 경우와 추가 수동·실환경 검증이 필요한 경우는 검증 how-to에서 구분한다.
 - 검증 타깃은 배포·릴리스 게시·클라우드 로그인·운영 데이터 변경을 호출하지 않는다. 외부 상태를 바꾸는 작업은 별도 타깃으로 둔다.

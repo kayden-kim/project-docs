@@ -585,7 +585,7 @@ def _weeks(rows):
                              if 'completion' in members[0] else None})
     gaps = days // 7 + 1 - len(buckets)
     return {'span_days': days, 'missing_weeks': gaps, 'continuous_multiweek': days >= 14 and not gaps,
-            'observations': observations}
+            'continuous_four_weeks': days >= 28 and not gaps, 'observations': observations}
 
 
 def trend(paths):
@@ -680,7 +680,8 @@ def trend(paths):
             'builds': builds,
             'catalog': (batch['revision'], batch['inventory_hash'], total),
             'selection': _selection(runs['properties'][1] if runs and 'properties' in runs else batch),
-            'setup': (epoch, metrics['jobs'], metrics.get('serial'), metrics.get('shared_snapshot')),
+            'setup': (epoch, metrics['jobs'], metrics.get('serial'), metrics.get('shared_snapshot'),
+                      {name: run[1]['metrics'].get('serial', []) for name, run in runs.items()} if runs else None),
             'workload': {name: _workload(run[2]) for name, run in runs.items()} if runs else _workload(items)}
         windows = series[kind]
         if not windows or windows[-1]['conditions'] != conditions:

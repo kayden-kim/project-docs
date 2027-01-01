@@ -87,6 +87,20 @@ class WorkspaceTest(unittest.TestCase):
         with self.assertRaises(KeyError):
             ws['ignored.log']
 
+    @unittest.skipUnless(os.name == 'nt', 'Git for Windows가 사용자 프로필에서 HOME을 유도합니다')
+    def test_listing_keeps_the_users_global_excludes_without_home(self):
+        profile = self.root.parent / 'profile'
+        profile.mkdir()
+        (profile / 'ignore').write_bytes(b'*.secret\n')
+        (profile / '.gitconfig').write_text(f'[core]\n\texcludesFile = {(profile / "ignore").as_posix()}\n',
+                                            encoding='utf-8')
+        self.put('a.secret')
+        self.put('a.txt')
+        with patch.dict(os.environ, USERPROFILE=str(profile)):
+            for name in ('HOME', 'HOMEDRIVE', 'HOMEPATH', 'GIT_CONFIG_GLOBAL'):
+                os.environ.pop(name, None)
+            self.assertEqual(set(Workspace().names), {'a.txt'})
+
     def test_hashes_lazily_once(self):
         self.put('a', b'abc')
         self.put('b', b'defgh')

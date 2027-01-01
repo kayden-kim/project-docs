@@ -7,6 +7,7 @@ from itertools import islice
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 from time import perf_counter_ns
@@ -28,6 +29,20 @@ def _hash(path):
 
 def file_hash(path):
     return _hash(path)[0]
+
+
+def _listing_git():
+    """The Git that lists the work tree, without the Git for Windows launcher.
+
+    `cmd\\git.exe` only starts the real Git, so every listing would pay for process start-up twice.
+    """
+    found = shutil.which('git') if os.name == 'nt' else None
+    if found and Path(found).parent.name.lower() == 'cmd':
+        for build in ('mingw64', 'clangarm64', 'mingw32'):
+            real = Path(found).parents[1] / build / 'bin/git.exe'
+            if real.is_file():
+                return str(real)
+    return 'git'
 
 
 def ci_identity():
@@ -52,7 +67,7 @@ class Workspace:
     def __init__(self):
         start = perf_counter_ns()
         self._root = Path.cwd().resolve()
-        listing = subprocess.run(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+        listing = subprocess.run([_listing_git(), 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
                                  stdout=subprocess.PIPE)
         if listing.returncode:
             raise ValueError('Git 작업 트리의 입력 목록을 확인하지 못했습니다')

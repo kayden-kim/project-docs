@@ -57,6 +57,9 @@ def design_folders(root=Path('.'), *, registering=None, guides=None):
     if registering is not None:
         register(registering)
     for folder in base.glob('*'):
+        if folder.name in ('__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.hypothesis'):
+            if not any((folder / name).exists() for name in ('manifest.json', 'coverage.json')):
+                continue
         if folder.is_dir():
             register(folder)
     for folder in (root / PROJECT_SKILLS).glob('verify-*'):
@@ -118,14 +121,25 @@ def text(value, where):
     return value
 
 
-def unique_ids(values, where):
+def id_set(values, where):
     if not isinstance(values, list):
         raise ValueError(f'{where}: ID 배열이 필요합니다')
-    for value in values:
-        text(value, where)
-    if len(set(values)) != len(values):
+    ids = {text(value, where) for value in values}
+    if len(ids) != len(values):
         raise ValueError(f'{where}: 중복 ID')
-    return sorted(values)
+    return ids
+
+
+def unique_ids(values, where):
+    return sorted(id_set(values, where))
+
+
+def serial_checks(values, required):
+    """Validate against both axes before starting the first command of a completion run."""
+    requested = id_set(values or [], '--serial')
+    if unknown := requested.difference(*required.values()):
+        raise ValueError(f'--serial: 필수 검사 목록에 없는 검사: {sorted(unknown)}')
+    return requested
 
 
 def inventory(data, implementation=False):
@@ -255,7 +269,7 @@ def catalog(data):
     for check, entry in policy.items():
         where = f'check_policy.{check}'
         fields(entry, {'kind'}, {'test_ids', 'required_classes', 'required_test_classes', 'required_states',
-                                 'required_predicates', 'timeout_seconds', 'native_inputs'}, where)
+                                 'required_predicates', 'timeout_seconds', 'native_inputs', 'review_inputs'}, where)
         if 'timeout_seconds' in entry:
             limit = entry['timeout_seconds']
             if type(limit) is not int or not 1 <= limit <= 86400:
@@ -318,14 +332,21 @@ def catalog(data):
     contracts = {check: {'policy': entry, 'minimums': minimums.get(check, {})}
                  for check, entry in policy.items()}
     # Protection follows a rule to every boundary and to checks shared with other rules.
-    if protected:
-        for rows in groups['properties'].values():
-            for key, row in rows.items():
-                if key.partition('/')[0] not in protected:
-                    continue
-                for check in row.get('checks', []):
-                    if policy[check]['kind'] == 'test':
-                        contracts[check]['protected'] = True
+    protected_checks = {check for tables in groups.values() for rows in tables.values()
+                        for key, row in rows.items() if key.partition('/')[0] in protected
+                        for check in row.get('checks', ())} if protected else set()
+    for check, entry in policy.items():
+        if check in protected_checks and entry['kind'] in ('test', 'generated'):
+            contracts[check]['protected'] = True
+        if 'review_inputs' in entry:
+            where = f'check_policy.{check}.review_inputs'
+            paths = id_set(entry['review_inputs'], where)
+            if not paths or check not in protected_checks:
+                raise ValueError(f'{where}: 보호 규칙에 연결한 검사의 파일을 하나 이상 지정하세요')
+            for path in paths:
+                if (path == 'formal-coverage.json' or '\\' in path or ':' in path
+                        or any(part in ('', '.', '..') for part in path.split('/'))):
+                    raise ValueError(f'{where}: 규칙 목록 이외의 저장소 상대 경로가 필요합니다: {path}')
     return groups, checks, contracts
 
 
@@ -358,8 +379,8 @@ def pass_problem(item, workload, contract):
         expected, found = set(policy['test_ids']), set(actual)
         if expected != found:
             return f'시험 ID 불일치: 누락 {sorted(expected - found)}, 미등록 {sorted(found - expected)}'
-    elif item['collected'] > 1 and (policy.get('kind') == 'generated' or contract.get('protected')):
-        return '여러 생성 시험 또는 보호된 고정 시험을 함께 실행하면 전체 test_ids를 등록해야 합니다'
+    elif contract.get('protected') or (policy.get('kind') == 'generated' and item['collected'] > 1):
+        return '보호 규칙의 고정·생성 시험 또는 여러 생성 시험에는 전체 test_ids를 등록해야 합니다'
     counts = workload.get('test_cases')
     if policy.get('kind') == 'generated' and item['collected'] > 1 and not counts:
         return 'test_cases: 필수 생성 시험별 판정 건수 누락'
@@ -569,9 +590,10 @@ def validate_evidence(result, key, revision, axis, contract):
     text(result['evidence'], f'{key}.evidence')
     run = result['run']
     fields(run, {'id', 'at', 'revision', 'scope', 'origin', 'observed', 'input_hash', 'log_hash'},
-           {'duration_ms', 'workload', 'source_revision', 'batch_id', 'sources_hash'}, f'{key}.run')
-    if 'sources_hash' in run and not re.fullmatch('[0-9a-f]{64}', text(run['sources_hash'], f'{key}.run.sources_hash')):
-        raise ValueError(f'{key}.run.sources_hash: 입력 파일의 SHA-256 지문이 필요합니다')
+           {'duration_ms', 'workload', 'source_revision', 'batch_id', 'sources_hash', 'review_hash'}, f'{key}.run')
+    for field in ('sources_hash', 'review_hash'):
+        if field in run and not re.fullmatch('[0-9a-f]{64}', text(run[field], f'{key}.run.{field}')):
+            raise ValueError(f'{key}.run.{field}: 입력 파일의 SHA-256 지문이 필요합니다')
     if 'batch_id' in run:
         if axis != 'properties':
             raise ValueError(f'{key}: batch_id는 구현 검사에만 지정합니다')
@@ -587,6 +609,8 @@ def validate_evidence(result, key, revision, axis, contract):
     if 'workload' in run:
         validate_workload(run['workload'], key)
     if result['status'] == 'passed':
+        if 'review_inputs' in contract['policy'] and 'review_hash' not in run:
+            raise ValueError(f'{key}.run.review_hash: 필수 검토 파일 지문이 필요합니다')
         timeout = contract['policy'].get('timeout_seconds')
         if timeout and ('duration_ms' not in run or run['duration_ms'] > timeout * 1000):
             raise ValueError(f'{key}: 제한 시간 {timeout}초 이내의 실행 근거가 필요합니다')

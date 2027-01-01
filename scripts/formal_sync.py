@@ -75,6 +75,10 @@ FIELD_FUNCTION = re.compile(MODIFIERS + r'(?:readonly\s+)?([\w$]+)\s*=\s*(?:asyn
                             r'(?:\([^)]*\)|[\w$]+)\s*(?::[^=]+)?=>')
 STATEMENTS = frozenset(('if', 'for', 'while', 'switch', 'catch', 'return', 'synchronized', 'super', 'this', 'new'))
 CONSTRUCTORS = frozenset(('__init__', '__post_init__', 'constructor', 'new'))
+# Python only: a literal stored in a private attribute, and a class line naming no parent.
+NEW_STATE = re.compile(r'self\.(_(?!_)\w+)\s*(?::[^=#]+)?=\s*(?:None|True|False|-?\d[\d_.]*|"[^"\\]*"|\'[^\'\\]*\''
+                       r'|\{\}|\[\]|\(\)|(?:dict|list|set)\(\))\s*(?:#.*)?')
+BARE_CLASS = re.compile(r'class\s+\w+\s*(?:\(\s*(?:object\s*)?\))?\s*:')
 
 
 def git(root, *args, data=None, ok=(0,)):
@@ -348,6 +352,24 @@ def definitions(family, text):
     return found
 
 
+def adds_only_private_state(key, before, after, old):
+    """Whether a Python class differs only by new private attributes that no existing code can read.
+
+    Constructor lines count as the class, so such a line would otherwise list every file constructing it.
+    """
+    if key[0] != 'class' or key not in before or key not in after or not any(map(BARE_CLASS.match, after[key])):
+        return False
+    kept = [line for line in after[key]
+            if not ((match := NEW_STATE.fullmatch(line)) and not re.search(rf'\b{match[1]}\b', old))]
+    if kept != before[key]:
+        return False
+    # Private helpers, dunder hooks and properties reach users only through the class; their change keeps it.
+    return all(before.get(other) == after.get(other) for other in before.keys() | after.keys()
+               if other[0] == 'private' and (other in before or other[1].startswith('__'))
+               or any(line.startswith('@') and 'property' in line
+                      for line in (*before.get(other, ()), *after.get(other, ()))))
+
+
 def source_text(repo, path, entry, current):
     """The text of one side of a change; None when it cannot be read safely."""
     if entry is None:
@@ -390,7 +412,8 @@ def changed_names(repo, base, sources):
         for key in sorted(before.keys() | after.keys()):
             kind, name = key
             # Short names (get, set, run) match unrelated code.
-            if kind != 'private' and len(name) >= 4 and before.get(key) != after.get(key):
+            if (kind != 'private' and len(name) >= 4 and before.get(key) != after.get(key)
+                    and not (family == 'python' and adds_only_private_state(key, before, after, old))):
                 wanted.setdefault(family, {}).setdefault(name, set()).add((path, kind == 'method', stems))
     return wanted, omitted
 
@@ -417,7 +440,7 @@ def find_callers(repo, base, sources, skip, declared):
                      *(f'*{suffix}' for suffix in FAMILIES[family]),
                      data=''.join(f'{pattern}\n' for pattern in sorted({*names, *stems})).encode(),
                      ok=(0, 1)).stdout
-        calls, mentioned, imported = {}, {}, {}
+        calls, mentioned, imported, qualified = {}, {}, {}, {}
         records = output.split(b'\0')
         path = os.fsdecode(records[0])
         for record in records[1:]:
@@ -431,6 +454,15 @@ def find_callers(repo, base, sources, skip, declared):
                 continue
             if modules:
                 imported.setdefault(current, set()).update(modules.findall(code))
+            if family == 'python' and code.startswith('from '):
+                # Common module stems (app, api) can swamp a real, explicitly named import.
+                match = re.match(r'from\s+(\w+(?:\.\w+)+)\s+import\s+(.+)', code)
+                if match:
+                    module, items = match.groups()
+                    for item in items.lstrip('(').split(','):
+                        imported_name = item.strip().partition(' ')[0].rstrip(')')
+                        if imported_name in names:
+                            qualified.setdefault(imported_name, {}).setdefault(module, set()).add(current)
             for name in member.findall(code):
                 calls.setdefault(name, set()).add(current)
             for name in word.findall(code):
@@ -447,8 +479,19 @@ def find_callers(repo, base, sources, skip, declared):
                 if family == 'go' and name[0].islower():
                     files = {p for p in files if PurePosixPath(p).parent == folder}
                 if len(files) > CALLER_LIMIT:
-                    omitted.append({'source': source, 'name': name, 'files': len(files)})
-                    continue
+                    direct = set()
+                    if not method and name in qualified:
+                        module_path = PurePosixPath(source).with_suffix('')
+                        if module_path.name == '__init__':
+                            module_path = module_path.parent
+                        for module, paths in qualified[name].items():
+                            parts = tuple(module.split('.'))
+                            if module_path.parts[-len(parts):] == parts:
+                                direct.update(paths & files)
+                    if len(direct) > CALLER_LIMIT:
+                        direct.clear()
+                    omitted.append({'source': source, 'name': name, 'files': len(files) - len(direct)})
+                    files = direct
                 for path_found in files:
                     found.setdefault(path_found, set()).add((name, source))
     candidates = [{'path': path, 'declared': path in declared,

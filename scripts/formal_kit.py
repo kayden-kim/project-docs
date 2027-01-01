@@ -173,8 +173,6 @@ def adopted_inventory(root):
     from formal_contract import catalog, read
     data = read(path)
     _, checks, _ = catalog(data)
-    if not isinstance(data.get('protection', {}), dict):
-        raise ValueError(f'{INVENTORY}: protection 객체가 필요합니다')
     return data, checks
 
 
@@ -191,6 +189,7 @@ def producer_options(protection):
 
 def completion_problems(root, features):
     """Compare a formal-verify product's wiring with its rule list. Tool files must already match the lock."""
+    from formal_contract import serial_checks
     from formal_guard import completion_pin, parse_evidence
 
     product = dump(root / 'justfile')
@@ -229,9 +228,9 @@ def completion_problems(root, features):
         if not isinstance(evidence, str):
             raise ValueError('상수 문자열이 아닙니다')
         options = parse_evidence(evidence)
+        serial_checks(options.serial, checks)
     except ValueError as error:
-        return [*problems, 'formal_evidence는 --jobs, --guard, --scenario-target, --mutation-target을 '
-                           f'한 번씩만 지정하는 문자열로 고정해야 합니다: {error}']
+        return [*problems, f'formal_evidence: {error}']
     protection = data.get('protection', {})
     try:
         completion_pin(protection, options.guard)

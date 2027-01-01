@@ -4,6 +4,8 @@
     "cancel/concurrent/RefundOnce": {"kind": "model"},
     "cancel/retry/RefundOnce": {
       "kind": "model",
+      "timeout_seconds": 30,
+      "review_inputs": ["tests/formal/cancel/model/check.py"],
       "required_states": {"reply-lost": 1},
       "required_predicates": ["RefundOnce"]
     },

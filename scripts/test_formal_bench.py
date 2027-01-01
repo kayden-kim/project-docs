@@ -292,11 +292,11 @@ class SeriesTest(unittest.TestCase):
 
     def test_trend_separates_short_runs_and_missing_weeks_from_continuous_measurements(self):
         paths = []
-        for day in (0, 7, 14):
+        for day in (0, 7, 14, 27, 28):
             path = self.run_and_save(str(day), '--fresh')
             batch = formal.read(path)
             for item in batch['results'].values():
-                item['run']['at'] = f'2026-02-{day + 1:02d}T08:00:00+09:00'
+                item['run']['at'] = f'2026-03-{day + 1:02d}T08:00:00+09:00'
             path.write_text(json.dumps(batch))
             paths.append(path)
 
@@ -305,13 +305,16 @@ class SeriesTest(unittest.TestCase):
             return window['weeks']
 
         self.assertFalse(period(paths[:2])['continuous_multiweek'])
-        gap = period(paths[::2])
+        gap = period(paths[:3:2])
         self.assertFalse(gap['continuous_multiweek'])
         self.assertEqual(gap['missing_weeks'], 1)
         self.assertEqual([row['week'] for row in gap['observations']], [1, 3])
         complete = period(paths)
         self.assertTrue(complete['continuous_multiweek'])
-        self.assertEqual(complete['span_days'], 14)
+        self.assertEqual(complete['span_days'], 28)
+        self.assertTrue(complete['continuous_four_weeks'])
+        self.assertFalse(period(paths[:-1])['continuous_four_weeks'])
+        self.assertFalse(period(paths[::2])['continuous_four_weeks'])
         last = complete['observations'][-1]
         self.assertIsNone(last['coverage_ms'])
         self.assertEqual(last['median_ms']['collect_ms'], formal.read(paths[-1])['metrics']['collect_ms'])

@@ -214,7 +214,9 @@ if __name__ == '__main__':
             'commands': {'refund': ['python', 'scripts/formal_python.py', 'amount.py'],
                          'conservation': ['python', 'scripts/formal_python.py', 'generated.py']}})
         self.write('formal-coverage.json', {
-            'revision': 'r1', 'check_policy': {'refund': {'kind': 'test'}, 'conservation': {'kind': 'generated'}},
+            'revision': 'r1', 'check_policy': {
+                'refund': {'kind': 'test', 'test_ids': ['Amount.test_balance']},
+                'conservation': {'kind': 'generated', 'test_ids': ['Balance.test_conservation']}},
             'rules': [{'id': 'balance', 'source': 'orders', 'description': 'refund',
                        'scenarios': ['orders.md:SCN-1'], 'coverage': 'not_applicable', 'note': 'no model',
                        'properties': {'coverage': 'direct', 'checks': ['refund', 'conservation']}}],

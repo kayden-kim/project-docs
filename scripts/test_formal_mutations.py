@@ -55,7 +55,7 @@ def make_report(design=None, properties=None):
     results = {'revision': 'v2',
                'results': {'model': normal('model')} if design is None else design,
                'properties': {'prop': normal('prop', scope='properties')} if properties is None else properties}
-    return report(DATA, results, adopted={SCENARIO: {}})
+    return report(dict(DATA, check_policy=DATA['check_policy'].copy()), results, adopted={SCENARIO: {}})
 
 
 def mutant(axis='design', target='refund', check='model'):
@@ -87,7 +87,7 @@ def log_bytes(row, key='m', number=1, body=b'Invariant NoDoubleRefund', **change
 class DetectionCostTest(unittest.TestCase):
     def setUp(self):
         self.base = make_report()
-        self.base['check_policy'] = {'prop': {'kind': 'generated'}, 'unit': {'kind': 'test', 'timeout_seconds': 1}}
+        self.base['check_policy'].update(prop={'kind': 'generated'}, unit={'kind': 'test', 'timeout_seconds': 1})
         self.base['properties']['rules']['refund']['checks'] = ['prop', 'unit']
         self.base['properties']['results']['unit'] = normal('unit', scope='properties')
         self.base['properties']['results']['unit']['run']['duration_ms'] = 10
@@ -481,6 +481,8 @@ class MutationTest(unittest.TestCase):
                     item['run']['workload']['depth'] = 3
                     item['run']['workload']['state_hits'] = {'reply-lost': 1}
                     item['run']['workload']['checked_predicates'] = ['RefundOnce']
+                    if 'review_inputs' in catalog['check_policy'][check]:
+                        item['run'].update(duration_ms=15, review_hash=input_hash('check.py'))
                 results[axis][check] = item
         output = report(catalog, results, adopted=tags, mutations=runs)
         self.assertEqual(output['mutations']['summary']['design']['detected'], 1)
@@ -513,6 +515,27 @@ class MutationTest(unittest.TestCase):
         self.assertIn('expected', regressions(original, aggregate(other, record(failure='other')))[0])
         with self.assertRaisesRegex(ValueError, 'protection.mutations'):
             aggregate(dict(catalog, mutations={}))
+
+    def test_standalone_timeouts_apply_to_model_and_implementation_on_every_attempt(self):
+        for spec in (mutant(), mutant('properties', 'refund', 'prop')):
+            check = spec['check']
+            base = make_report()
+            base['protection']['mutations'] = ['m']
+            base['check_policy'][check] = dict(base['check_policy'][check], timeout_seconds=1)
+            first = dict(record(check=check), duration_ns=1_000_000_000)
+
+            def repeat(status='failed', **changes):
+                second = dict(record(status, check, name='second'), **changes)
+                batch = dict(runs(m=first), rounds=['check_only'] * 2, repeats=[{'m': second}])
+                return summarize({'m': spec}, batch, base)
+
+            self.assertEqual(repeat(duration_ns=1_000_000_000)['unmet'], [])
+            for timing in ({}, {'duration_ns': True}, {'duration_ns': 0}, {'duration_ns': 1_000_000_001},
+                           {'duration_ns': 1_000_000_001, 'status': 'passed'}):
+                with self.subTest(check=check, timing=timing), self.assertRaises(ValueError):
+                    repeat(**timing)
+            timeout = runs(m=record('not_run', check))
+            self.assertEqual(summarize({'m': spec}, timeout, base)['unmet'], ['m'])
 
     def test_protected_standalone_model_and_implementation_need_every_round(self):
         catalog = dict(DATA, mutations={'m': mutant(), 'p': mutant('properties', 'refund', 'prop')},

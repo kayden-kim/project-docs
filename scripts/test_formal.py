@@ -216,6 +216,14 @@ class FormalTest(unittest.TestCase):
         self.formal()
         self.runs(A)
 
+    def test_tool_caches_do_not_declare_models_or_hide_incomplete_ones(self):
+        self.put('tests/formal/__pycache__/helpers.cpython-313.pyc', 'cache')
+        self.put('tests/formal/.pytest_cache/v/cache/nodeids', '[]')
+        self.formal('--plan')
+        self.put('tests/formal/__pycache__/manifest.json', '{}')
+        self.assertIn('__pycache__', self.formal('--plan', expected=2))
+        self.runs()
+
     def test_duplicate_or_incomplete_design_cannot_hide_behind_selection(self):
         self.put(f'.agents/skills/{A}/SKILL.md', 'Read the model')
         self.put(f'.agents/skills/{A}/coverage.json', {'sync_commit': 'base'})
@@ -774,7 +782,8 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text(json.dumps(
                 'commands': {key: [sys.executable, 'scripts/formal_python.py', 'tests/properties/check.py', key]}})
         data = formal.read(self.root / 'formal-coverage.json')
         data['rules'][0]['properties'] = {'coverage': 'direct', 'checks': ['orders', 'inventory']}
-        data['check_policy'].update({key: {'kind': 'test'} for key in ('orders', 'inventory')})
+        data['check_policy'].update({key: {'kind': 'test', 'test_ids': ['Limit.test_limit']}
+                                     for key in ('orders', 'inventory')})
         data['protection'] = {'rules': ['limit'], 'scenarios': []}
         self.put('formal-coverage.json', data)
         self.cmd('just', 'properties', '--changed', '--plan', '--jobs', '2', '--serial', 'inventory')
@@ -892,6 +901,9 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text(json.dumps(
         self.property_suite()
         key = 'orders/limit'
         policy = formal.read(self.root / formal.INVENTORY)
+        policy['protection'] = {'rules': ['limit'], 'scenarios': []}
+        self.put(formal.INVENTORY, policy)
+        self.assertIn('test_ids', self.formal('--scope', 'properties', expected=2))
         policy['check_policy'][key]['test_ids'] = ['Limit.test_limit']
         self.put(formal.INVENTORY, policy)
         self.formal()
@@ -965,7 +977,7 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text(json.dumps(
         self.property_suite()
         data = formal.read(self.root / formal.INVENTORY)
         key = 'orders/limit'
-        data['check_policy'][key] = {'kind': 'generated'}
+        data['check_policy'][key] = {'kind': 'generated', 'test_ids': ['Limit.test_limit']}
         data['protection'] = {'rules': ['limit'], 'scenarios': []}
         data['minimums'] = {A: {'depth': 3}, key: {'max_sequence': 3}}
         self.put(formal.INVENTORY, data)
@@ -1286,6 +1298,7 @@ subprocess.run([sys.executable, '-V'], check=True)
         data = formal.read(self.root / formal.INVENTORY)
         tag = 'limits.md:SCN-1'
         data['protection'] = {'rules': ['limit'], 'scenarios': [tag]}
+        data['check_policy']['orders/limit']['test_ids'] = ['Limit.test_limit']
         self.put(formal.INVENTORY, data)
         self.scenario_results(tag, 'a', 'b')
         self.cmd('just', 'formal-coverage', '--scenario-results', '.work/tests.json')
@@ -1293,7 +1306,7 @@ subprocess.run([sys.executable, '-V'], check=True)
         summary.rename(self.root / '.work/before.json')
         self.assertIn('--guard', self.cmd('just', 'formal-verify', expected=2))
         self.runs(A, B, 'native')
-        settings = 'formal_evidence=--guard .work/before.json'
+        settings = f'formal_evidence=--guard .work/before.json --jobs 2 --serial {A} --serial orders/limit'
         guard = ('--complete', '--guard', '.work/before.json')
         self.assertIn('FORMAL_GUARD_SHA256', self.invoke(formal_coverage.main, guard, 2))
         for invalid in ('', 'BAD', 'b' * 64):
@@ -1301,6 +1314,9 @@ subprocess.run([sys.executable, '-V'], check=True)
             self.invoke(formal_coverage.main, guard, 2)
         self.env['FORMAL_GUARD_SHA256'] = hashlib.sha256((self.root / '.work/before.json').read_bytes()).hexdigest()
         self.cmd('just', settings, 'formal-verify', expected=1)
+        for axis, check in (('formal', A), ('properties', 'orders/limit')):
+            batch = formal.read(self.root / formal.OUTPUT / f'{axis}.json')
+            self.assertEqual(batch['metrics']['serial'], [check])
         self.assertIn('not_reported', ' '.join(formal.read(summary)['regressions']))
         self.runs('native')
         collect = ('formal-coverage', '--complete', '--guard', '.work/before.json', '--scenario-results', '.work/tests.json')
@@ -1422,6 +1438,7 @@ Path(sys.argv[1]).write_text(json.dumps(dict(revision='v1', tests={'limit': case
         self.property_suite()
         data = formal.read(self.root / formal.INVENTORY)
         data['protection'] = {'rules': ['limit'], 'scenarios': []}
+        data['check_policy']['orders/limit']['test_ids'] = ['Limit.test_limit']
         self.put(formal.INVENTORY, data)
         self.formal('--scope', 'required')
         self.coverage('--strict')
@@ -1440,10 +1457,47 @@ Path(sys.argv[1]).write_text(json.dumps(dict(revision='v1', tests={'limit': case
         self.assertEqual(result['review_candidates'][A]['basis'], 'sources_hash')
         self.assertEqual(result['review_changes'], {})
 
+    def test_review_inputs_pin_only_registered_check_files_not_product_or_environment_changes(self):
+        self.property_suite()
+        data = formal.read(self.root / formal.INVENTORY)
+        data['protection'] = {'rules': ['limit'], 'scenarios': []}
+        key = 'orders/limit'
+        policy = data['check_policy'][key]
+        policy.update(test_ids=['Limit.test_limit'], review_inputs=['product.py'])
+        self.put(formal.INVENTORY, data)
+        self.assertIn('review_inputs', self.formal('--scope', 'properties', '--plan', expected=2))
+        policy['review_inputs'] = ['tests/properties/check.py']
+        data['check_policy'][A]['review_inputs'] = [self.file(A, 'check.py')]
+        self.put(formal.INVENTORY, data)
+        self.formal('--scope', 'required')
+        self.coverage('--strict')
+        summary = self.root / formal_coverage.DEFAULT_OUTPUT
+        before = summary.rename(self.root / '.work/before.json')
+        self.put('implementation.py', 'limit = 5')
+        self.formal('--scope', 'required')
+        self.coverage('--strict', '--guard', str(before))
+        self.assertEqual(formal.read(summary)['review_changes'], {})
+        self.put('tests/properties/check.py', PROPERTY_CHECK.replace('self.assertLessEqual(value, limit)',
+                                                                     'self.assertTrue(value <= limit)'))
+        self.formal('--scope', 'required')
+        output = self.coverage('--strict', '--guard', str(before), expected=1)
+        self.assertIn('필수 검토 입력 orders/limit', output)
+        change = formal.read(summary)['review_changes']['limit']
+        self.assertEqual(change['inputs'], [key])
+        self.assertEqual(change['status'], 'missing')
+        data['rule_reviews'] = {'limit': {'change_hash': change['change_hash'],
+                                           'design': {A: '상한과 같은 값 허용', B: '상한 초과 거부'},
+                                           'properties': {key: '등호를 포함한 비교식 유지'}}}
+        self.put(formal.INVENTORY, data)
+        self.formal('--scope', 'required')
+        self.coverage('--strict', '--guard', str(before))
+        self.assertEqual(formal.read(summary)['review_changes']['limit']['status'], 'reviewed')
+
     def test_guard_requires_review_of_changed_meaning_even_with_a_separate_scenario_baseline(self):
         self.property_suite()
         data = formal.read(self.root / formal.INVENTORY)
         data['protection'] = {'rules': ['limit'], 'scenarios': []}
+        data['check_policy']['orders/limit']['test_ids'] = ['Limit.test_limit']
         self.put(formal.INVENTORY, data)
         self.coverage()
         summary = self.root / formal_coverage.DEFAULT_OUTPUT
@@ -1489,6 +1543,7 @@ Path(sys.argv[1]).write_text(json.dumps(dict(revision='v1', tests={'limit': case
         tag = 'limits.md:SCN-1'
         data = formal.read(self.root / 'formal-coverage.json')
         data['protection'] = {'rules': ['limit'], 'scenarios': [tag]}
+        data['check_policy']['orders/limit']['test_ids'] = ['Limit.test_limit']
         self.put('formal-coverage.json', data)
         self.cmd('just', 'formal')
         self.cmd('just', 'properties')
@@ -1606,7 +1661,7 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text('{"states": 1}')
             return result
 
         with patch.object(formal, 'invoke_command', coordinated):
-            self.formal(*args)
+            self.formal(*args, '--scope', 'required')
         receipt = self.root / formal.OUTPUT / 'formal.json'
         batch = formal.read(receipt)
         self.assertEqual(list(batch['results']), [*checks, A])
@@ -1638,6 +1693,8 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text('{"states": 1}')
                 formal.main(['--jobs', count])
             self.assertEqual(error.exception.code, 2)
         self.formal('--jobs', '2', '--serial', 'missing', expected=2)
+        for check in ('missing', A):
+            self.assertIn('--serial', self.formal('--scope', 'required', '--serial', A, '--serial', check, expected=2))
         self.runs()
 
     def test_measurements_separate_new_work_from_reused_results(self):

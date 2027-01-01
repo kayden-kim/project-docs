@@ -27,7 +27,7 @@
 
 1. **정책은 루트 `formal-coverage.json`에 둔다.** `check_policy[검사 ID]`에 `kind`(`generated` 생성, `test` 고정 입력, `proof` 직접 증명)와 필수 시험 목록 `test_ids`를, `minimums[검사 ID]`에 하한을 적는다. 기본 `manifest.json`은 실행 명령·입력·도구·환경만 정의한다. 양쪽의 검사 ID를 대조하고, `test_ids`는 어댑터가 수집한 전체 시험 이름과 대조한다.
    생성 검사는 필터를 통과해 실제로 판정한 `cases`를, 직접 증명은 확인한 `proofs`를 `FORMAL_WORKLOAD`에 기록한다. 별도 하한이 없어도 필수다. 필수 분류별 하한은 정책의 `required_classes`에, 실제 판정한 분류별 건수는 `class_hits`에 둔다. 이 기능이 없으면 시험에서 직접 하한을 단언한다.
-   보호 규칙(`protection.rules`)이나 그 경계조건의 `test` 명령이 여러 시험을 수집하면 `test_ids`가 필수다. 통과 건수만으로 누락을 구별할 수 없으므로 변경 전 필수 시험과 대조한 전체 목록을 등록한다.
+   보호 규칙(`protection.rules`)이나 그 경계조건의 `test`·`generated`는 시험이 하나여도 `test_ids`가 필수다. 변경 전에 채택한 전체 목록을 등록한다. 실행한 시험이 바뀌어도 건수는 같을 수 있으므로 새 결과에서 기대 목록을 복사하지 않는다.
 
    `generated` 한 명령이 여러 시험을 수집하면 `test_ids`와 시험별 실측치 `test_cases`가 모두 필수다. `FORMAL_WORKLOAD` 파일의 최상위에 `{"cases":31,"test_cases":{"Refund.test_once":30,"Refund.test_retry":1}}`처럼 쓴다. 실행기가 이를 결과의 `run.workload`에 넣는다. 이름 집합이 같고 모두 1건 이상이며 합이 `cases`와 같아야 한다. 한 시험이 0건이면 총량이 충분해도 미실행이다. 구별할 수 없다면 명령을 분리한다.
 
@@ -52,7 +52,7 @@
    외부 CI의 `--complete`에서는 전체 기본 실행을 시작할 때 발급한 `properties_batch`를 기대 파일에 보관하고 각 구현 결과의 `run.batch_id`와 대조한다. 같은 CI 작업이라도 재실행은 새 배치다. 작업자별 `run.id`가 다르다는 이유로 배치 ID를 생략하거나 나중에 덧붙이지 않는다.
 
    보호 시나리오의 일반 시험을 실행하면 각 시험에 저장소 내 원본 로그나 결과 파일의 경로(`evidence`)와 `log_hash`를 남긴다. 원본 하나를 여러 시험이 공유해도 된다. 로컬은 `formal-verify`가 발급한 `FORMAL_SCENARIO_RUN`을 결과 최상위 `run_id`에 쓴다. 직접 집계할 때는 시험 전에 발급해 양쪽에 전달한다.
-   로컬에서 보호 시나리오를 실행하지 않았으면 일반 시험의 `run_id`를 생략해도 된다. 명시하면 완료 검사와 `--trend` 모두 이번 시도와 대조한다. `formal_evidence`는 중복·축약 없는 상수 문자열로 고정한다.
+   로컬에서 보호 시나리오를 실행하지 않았으면 일반 시험의 `run_id`를 생략해도 된다. 명시하면 완료 검사와 `--trend` 모두 이번 시도와 대조한다. `formal_evidence`에는 축약 없이 옵션을 한 번씩 쓴다. `--serial 검사ID`만 설계·구현의 서로 다른 필수 검사마다 반복할 수 있다.
 
    외부 CI에서 일반 시험도 집계하면 기대 파일의 `scenario_run`과 결과의 `run_id`, `scenario_hash`와 일반 결과 전체의 SHA-256도 대조한다. 받은 결과에서 기대값을 만들지 않는다.
 
@@ -63,6 +63,8 @@
 정상 통과를 확인한 뒤 격리한 **실제 코드 사본**에 한 가지 결함만 넣는다. 예: 중복 쓰기 방지를 제거한다. 시험·기대값과 입력 조건은 유지한다. 변경한 경로를 실행해 의도한 위반이 나와야 검출이다. 변형 통과는 미검출, 빌드 오류·시간 초과·다른 위반은 검출 근거가 아니다. 정상 실행과 다른 위치에 로그를 보존하고 사본을 정리한 뒤 원본을 다시 확인한다. `--mutations`는 관찰한 결과를 집계할 뿐 직접 변형하지 않는다.
 
 변형 기록마다 실제 검사 ID(`check`)와 그 정상 결과의 `run.id`(`baseline_run`)·`run.input_hash`(`baseline_input_hash`)를 함께 남긴다. 같은 배치라면 실행 ID가 같을 수 있다. 위 세 값이 없거나 서로 다른 검사를 가리키면 근거를 다시 수집한다. 정상 입력 지문과 변형 구현·로그 지문은 서로 대체할 수 없다.
+
+`timeout_seconds`가 있는 검사는 단위 시험과 비교하지 않는 변형도 회차별로 `passed`·`failed`에 `duration_ns`를 남긴다. 한도 초과는 `not_run`과 사유를 남기고 검출로 세지 않는다.
 
 결함 주입 결과의 최상위 `run_id`는 `formal-verify`가 전달한 `FORMAL_MUTATION_RUN`을 쓴다. `--complete`를 직접 호출하면 결함 주입 전에 발급해 양쪽에 전달한다. 외부 CI는 따로 보관한 `mutation_run`과 결과 JSON 전체의 `mutations_hash`를 대조한다. 이전 결과에 이번 ID를 붙이지 않는다.
 
@@ -99,6 +101,7 @@
 - `exploration_warnings`에서 실제 `max_sequence`, 시험별 판정 건수(`test_cases`), 전체·시험별 분류 도달량(`class_hits`, `test_class_hits`)이 이전 통과의 절반 이하로 줄어든 이유를 확인한다. `exploration_skipped`의 미측정은 0회와 다르다.
 - 고위험 경로에서 최소 길이가 명확할 때만 `minimums`에 `max_sequence`를 지정한다. 설정한 `sequence_limit`이 아니라 실제 판정한 길이가 통과 조건이다. 필요한 동작 순서에 도달했다는 근거는 별도 분류로 확인한다.
 - 지원하면 `just formal-impact --since 커밋ID --json`과 `--guard`의 `review_candidates`로 생성기·기대값의 변경을 찾는다. `--since`의 `caller_candidates`에 있는 변경되지 않은 파일과 `omitted_references`의 생략 항목도 검토한다. 호출 후보는 확정된 경로가 아니다. 검사 ID가 같아도 입력 생성에서 빠진 조건과 실제 호출자의 최종 관찰 결과를 대조한다. 후보 자체는 재검토 기록을 요구하지 않는다.
+- 고위험 검사의 생성기·기대값 변경을 반드시 검토할 때만 보호한 검사의 `check_policy.review_inputs`에 등록 입력 중 해당 파일을 지정한다. `run.review_hash`가 바뀌면 `review_changes`에서 대상 검사를 확인하고 `rule_reviews`에 검사별 대조 근거를 남긴다.
 - `--guard`의 `scenario_changes`에서 조건이나 기대 결과가 바뀐 시나리오를 찾아 생성기와 기대값을 대조한다. 보호 규칙의 `review_changes`는 시나리오 비교 기준을 바꿔도 보호 기준과 대조한다. 설계와 구현 각각의 검사별 대조 근거와 변경 지문을 `rule_reviews`에 기록하고 완료 명령을 다시 실행한다.
 - `formal_bench.py --top N --report 경로`의 연결 수와 직접 실행 시간은 다르다. 한 검사 시간이 여러 입력에 잡히므로 파일별 시간을 합치지 않는다.
 - `just properties --changed --plan`과 `metrics.input_cost.unclassified`에서 미분류 변경 폴더와 재선택된 검사를 확인한다. 입력 등록으로 재실행 범위를 좁혀도 읽기와 재대조 비용은 남는다. 병렬 작업 시간의 합은 경과 시간이 아니다.

@@ -644,6 +644,8 @@ def main(argv=None, *, attempt=None):
     for rule, change in result.get('review_changes', {}).items():
         print(f"보호 규칙 재검토 {rule} ({change['status']}): {change['change_hash']} · "
               f"설계 {change['design']}, 구현 {change['properties']}")
+        for check in change['inputs']:
+            print(f"  필수 검토 입력 {check}: {result['check_policy'][check]['review_inputs']}")
     if tests is not None:
         print(f"일반 테스트: {dict(Counter(item['status'] for item in tests['tests'].values()))}")
     if 'mutations' in result:

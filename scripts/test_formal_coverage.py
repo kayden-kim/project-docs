@@ -415,12 +415,55 @@ class CoverageTest(unittest.TestCase):
         item.update(status='failed')
         self.assertEqual(status(), 'failed')
         item.update(status='passed', collected=1, executed=1, test_ids=['a'])
-        self.assertEqual(status(), 'passed')
+        with self.assertRaisesRegex(ValueError, 'test_ids'):
+            status()
         data['check_policy']['native']['test_ids'] = ['a', 'b']
         with self.assertRaisesRegex(ValueError, '누락.*b'):
             status()
         item.update(collected=2, executed=2, test_ids=['b', 'a'])
         self.assertEqual(status(), 'passed')
+
+    def test_single_protected_generator_cannot_substitute_another_test_at_the_same_volume(self):
+        data = inventory(dict(RULE, properties={'coverage': 'direct', 'checks': ['native']}))
+        data['check_policy']['native'] = policy = {'kind': 'generated'}
+        item = evidence('passed', 'properties')
+        item['run']['workload'] = {'cases': 100}
+        run = dict(results(), properties={'native': item})
+        self.assertEqual(report(data, run, adopted=ADOPTED)['properties']['rules']['refund']['status'], 'passed')
+        data['protection'] = {'rules': ['refund'], 'scenarios': []}
+        with self.assertRaisesRegex(ValueError, 'test_ids'):
+            report(data, run, adopted=ADOPTED)
+        policy['test_ids'] = ['Refund.test_retry']
+        item['test_ids'] = ['Refund.test_success']
+        with self.assertRaisesRegex(ValueError, '누락.*test_retry'):
+            report(data, run, adopted=ADOPTED)
+        item['test_ids'] = ['Refund.test_retry']
+        self.assertEqual(report(data, run, adopted=ADOPTED)['properties']['rules']['refund']['status'], 'passed')
+
+    def test_review_inputs_need_a_protected_check_and_a_fingerprint_on_external_passes(self):
+        data = inventory(dict(RULE, checks=['retry']))
+        item = evidence('passed')
+        policy = data['check_policy']['retry']
+        policy['review_inputs'] = ['model.tla']
+
+        def aggregate():
+            return report(data, results(retry=item), adopted=ADOPTED)['rules']['refund']['status']
+
+        with self.assertRaisesRegex(ValueError, 'review_inputs'):
+            aggregate()
+        data['protection'] = {'rules': ['refund'], 'scenarios': []}
+        for paths in ([], ['model.tla'] * 2, ['../model.tla'], ['/model.tla'], ['formal-coverage.json']):
+            policy['review_inputs'] = paths
+            with self.subTest(paths=paths), self.assertRaisesRegex(ValueError, 'review_inputs'):
+                aggregate()
+        policy['review_inputs'] = ['model.tla']
+        with self.assertRaisesRegex(ValueError, 'review_hash'):
+            aggregate()
+        item['run']['review_hash'] = 'bad'
+        with self.assertRaisesRegex(ValueError, 'review_hash'):
+            aggregate()
+        item['run']['review_hash'] = 'a' * 64
+        self.assertEqual(aggregate(), 'passed')
 
     def test_declared_tests_need_the_complete_actual_list_not_only_totals(self):
         data = inventory(dict(RULE, properties={'coverage': 'direct', 'checks': ['native']}))
@@ -521,7 +564,7 @@ class CoverageTest(unittest.TestCase):
 
     def test_observed_floors_are_opt_in_kind_specific_and_cannot_be_met_by_configured_limits(self):
         data = inventory(dict(RULE, checks=['retry'], properties={'coverage': 'direct', 'checks': ['native']}))
-        data['check_policy']['native'] = {'kind': 'generated'}
+        data['check_policy']['native'] = {'kind': 'generated', 'test_ids': ['Refund.test_retry']}
         data['protection'] = {'rules': ['refund'], 'scenarios': []}
         for check, field, stats in (('retry', 'depth', {'states': 30, 'depth_limit': 10}),
                                     ('native', 'max_sequence', {'cases': 30, 'sequence_limit': 10})):
@@ -530,6 +573,8 @@ class CoverageTest(unittest.TestCase):
                 report(dict(data, minimums={other: {field: 3}}), adopted=ADOPTED)
             data['minimums'] = {check: {field: 3}}
             item = evidence('passed', 'formal' if check == 'retry' else 'properties')
+            if check == 'native':
+                item['test_ids'] = ['Refund.test_retry']
             run = results(retry=item) if check == 'retry' else dict(results(), properties={check: item})
             for value in (None, 2, 11):
                 item['run']['workload'] = stats if value is None else dict(stats, **{field: value})

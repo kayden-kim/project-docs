@@ -41,7 +41,10 @@ def main():
 def _verify(args, receipt):
     at = datetime.now(timezone.utc).isoformat()
     start = perf_counter_ns()
-    status = formal.main(['--scope', 'required', '--jobs', str(args.jobs)])
+    options = ['--scope', 'required', '--jobs', str(args.jobs)]
+    for check in args.serial or ():
+        options.extend(['--serial', check])
+    status = formal.main(options)
     if status:
         return status
 

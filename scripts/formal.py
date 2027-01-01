@@ -26,7 +26,8 @@ from jsonschema.exceptions import SchemaError, ValidationError
 
 sys.dont_write_bytecode = True
 from formal_contract import (RESULT_OPTIONS, SUBSYSTEM, catalog, design_folders, design_target, fields,
-                             pass_problem, read, read_inventory, runner_batch, text, validate_counts, validate_workload)
+                             pass_problem, read, read_inventory, runner_batch, serial_checks, text, validate_counts,
+                             validate_workload)
 from formal_workspace import Workspace, ci_identity, file_hash
 
 
@@ -451,6 +452,8 @@ def snapshot(scope='formal', target=None, *, require_inventory=False, workspace=
             env = environment(data)
             for check, argv in data['commands'].items():
                 policy = contracts.get(check, {}).get('policy', {})
+                if 'review_inputs' in policy and (missing := set(policy['review_inputs']) - selected):
+                    raise ValueError(f'{check}.review_inputs: 검사에 등록하지 않은 입력: {sorted(missing)}')
                 if native_command(argv, policy) and (argv[1] not in selected or argv[4] not in data.get('tools', [])):
                     raise ValueError(f'{check}: native_inputs를 쓰려면 {argv[1]}을 inputs에, {argv[4]}을 tools에 등록하세요')
             versions = {}
@@ -503,6 +506,12 @@ def input_hashes(keys):
     return sources, {check: digest((common, check, contract)) for check, contract in keys['contracts'].items()}
 
 
+def _review_hash(keys, check):
+    # Use the same file snapshot as execution, never a second read after the command.
+    paths = keys['contracts'][check].get('policy', {}).get('review_inputs')
+    return digest({path: keys['files'][path] for path in paths}) if paths else None
+
+
 def reason(plan, record, shared):
     commands, _, keys = plan
     if not record:
@@ -529,6 +538,7 @@ def reason(plan, record, shared):
         return '검사 결과 누락'
     sources, fingerprints = input_hashes(old)
     if any(item['run']['input_hash'] != fingerprints.get(check) or item['run'].get('sources_hash') != sources
+           or item['run'].get('review_hash') != _review_hash(old, check)
            for check, item in record['results'].items()):
         return '실행 입력 지문 불일치'
     return ''
@@ -753,6 +763,8 @@ def run_check(task, *, pending, fingerprints, scope, run_id, revision):
             sources, hashes = fingerprints[name]
             item['run'] = dict(id=run_id, at=at, revision=revision, scope=scope, origin='executed', observed=complete,
                                input_hash=hashes[check], sources_hash=sources, log_hash=file_hash(log), duration_ms=elapsed)
+            if review := _review_hash(keys, check):
+                item['run']['review_hash'] = review
             if scope == 'properties':
                 # This runner already allocates one execution ID per batch. External workers may have their own IDs.
                 item['run']['batch_id'] = run_id
@@ -1032,6 +1044,7 @@ def run_required(args):
     _, required, _ = catalog(data)
     if not any(required.values()):
         raise ValueError('규칙 목록에 연결한 필수 검사가 없습니다')
+    serial = serial_checks(args.serial, required)
     # Only the adjacent post-design / pre-implementation boundary has no intervening project command.
     workspace = None
     for scope, checks in required.items():
@@ -1040,6 +1053,7 @@ def run_required(args):
         print(f'{scope} 필수 검사 시작', flush=True)
         options = argparse.Namespace(**vars(args))
         options.scope, options.require_inventory = scope, True
+        options.serial = serial & checks
         status, workspace = dispatch(options, workspace=workspace)
         if status:
             print(f'{scope} 필수 검사 실패', flush=True)
@@ -1069,8 +1083,8 @@ def main(argv=None):
         parser.error('속성 테스트에는 --subsystem 또는 --changed를 사용하세요')
     if args.scope == 'formal' and args.changed:
         parser.error('설계 검증은 기본적으로 변경분을 실행합니다. 강제 실행은 --subsystem 또는 --fresh를 사용하세요')
-    if args.scope == 'required' and (args.plan or args.changed or args.subsystem or args.serial):
-        parser.error('필수 검사에는 계획·부분 선택·종류별 단독 실행 옵션을 쓸 수 없습니다')
+    if args.scope == 'required' and (args.plan or args.changed or args.subsystem):
+        parser.error('필수 검사에는 계획·부분 선택 옵션을 쓸 수 없습니다')
     try:
         return run_required(args) if args.scope == 'required' else dispatch(args)[0]
     except (OSError, ValueError) as error:

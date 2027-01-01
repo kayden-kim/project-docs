@@ -180,8 +180,11 @@ import 'formal-kit.just'
                 self.assertIn('의존 관계', self.kit('check', code=1))
         self.wire(inventory="''")
         self.assertIn('formal_inventory', self.kit('check', code=1))
-        self.wire(evidence="'--jobs 32'")
+        self.wire(evidence="'--jobs 32 --serial model --serial unit'")
         self.kit('check')
+        for serial in ('--serial missing', '--serial unit --serial unit', '--serial @file'):
+            self.wire(evidence=f"'{serial}'")
+            self.assertIn('--serial', self.kit('check', code=1))
         for evidence in ("'--guard'", "'--guard --guard'", "'--results a.json'", "'--guard a.json --guard b.json'",
                          "'--jobs 0'", "'--jobs 33'", "'--jobs 1 --jobs 2'", "'--help'",
                          "'--guard a.json & echo ran > marker'", '`echo ran > marker`'):

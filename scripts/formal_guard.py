@@ -7,10 +7,10 @@ import os
 import re
 
 if __package__:
-    from .formal_contract import HIT_FIELDS, hit_counts, validate_minimums
+    from .formal_contract import HIT_FIELDS, hit_counts, id_set as ids, validate_minimums
     from .formal_mutations import detection_problem, minimum_rounds
 else:
-    from formal_contract import HIT_FIELDS, hit_counts, validate_minimums
+    from formal_contract import HIT_FIELDS, hit_counts, id_set as ids, validate_minimums
     from formal_mutations import detection_problem, minimum_rounds
 
 
@@ -56,7 +56,7 @@ class _EvidenceParser(argparse.ArgumentParser):
 def add_completion_options(parser):
     """The single definition of completion options, shared by formal_evidence and the formal-verify command line.
 
-    Omitted options are None so that the parser can tell a repeated option from a default.
+    Only --serial may repeat, for distinct checks validated against the adopted catalog.
     """
     target = _matching('[A-Za-z_][A-Za-z0-9_-]*', 'just 타깃 이름이 필요합니다')
     parser.add_argument('--guard', action=_Once, help='이전 채택본의 보호 기준 보고서',
@@ -67,6 +67,8 @@ def add_completion_options(parser):
                         help='결함을 주입해 지정한 경로에 결과를 쓰는 just 타깃')
     parser.add_argument('--jobs', action=_Once, metavar='N', help='독립 검사 동시 실행 상한 (1~32, 기본 1)',
                         type=_matching('[1-9]|[12][0-9]|3[0-2]', '1~32의 정수가 필요합니다', int))
+    parser.add_argument('--serial', action='append', metavar='ID', help='단독 실행할 필수 검사 ID (여러 ID는 반복)',
+                        type=_matching(r'[\w./][\w./:-]*', '검사 ID가 필요합니다'))
     return parser
 
 
@@ -79,13 +81,6 @@ def mapping(value, where):
     if not isinstance(value, dict):
         raise ValueError(f'{where}: 객체가 필요합니다')
     return value
-
-
-def ids(value, where):
-    if (not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value)
-            or len(set(value)) != len(value)):
-        raise ValueError(f'{where}: 중복 없는 ID 배열이 필요합니다')
-    return set(value)
 
 
 def load(report, where):
@@ -204,7 +199,7 @@ def scenario_regressions(tag, old, new):
 
 
 def _rule_review(rule, previous, current, old, new):
-    """Compare business content, not test results, table order, or requirement links."""
+    """Compare business content and opted-in check inputs, never execution times or review notes."""
     if rule not in old[0]['rules'] or rule not in new[0]['rules']:
         return None
     keys = [rule, *sorted(key for key in old[0]['boundaries'].keys() | new[0]['boundaries'].keys()
@@ -231,16 +226,26 @@ def _rule_review(rule, previous, current, old, new):
     after, new_specs = content(new, current)
     changed = [key for key in keys if before[key] != after[key]]
     tags = sorted(tag for tag in old_specs.keys() | new_specs.keys() if old_specs.get(tag) != new_specs.get(tag))
-    if not changed and not tags:
-        return None
-
-    checks = {}
-    for axis, table in zip(('design', 'properties'), new):
+    checks, inputs = {}, {}
+    for axis, prior, table in zip(('design', 'properties'), old, new):
         parent = mapping(table['rules'].get(rule), f'{rule}.{axis}')
-        rows = [parent, *(row for key, row in table['boundaries'].items() if key.startswith(f'{rule}/'))]
+        rows = [parent, *(table['boundaries'][key] for key in keys[1:] if key in table['boundaries'])]
         checks[axis] = sorted({check for row in rows for check in row.get('checks', [])})
-    # Exclude review notes and execution data: writing the review must not change its own fingerprint.
+        for check in checks[axis]:
+            paths = current['check_policy'][check].get('review_inputs')
+            if not paths:
+                continue
+            latest = table['results'].get(check, {}).get('run', {})
+            if not latest or latest['origin'] == 'previous':
+                continue  # A missing current pass already fails rule_regressions.
+            prior_hash = prior['results'].get(check, {}).get('run', {}).get('review_hash')
+            if prior_hash != latest.get('review_hash'):
+                inputs[check] = [sorted(paths), prior_hash, latest.get('review_hash')]
+    if not changed and not tags and not inputs:
+        return None
     payload = [rule, before, old_specs, after, new_specs, checks]
+    if inputs:
+        payload.append(inputs)
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     review = current.get('rule_reviews', {}).get(rule)
     if not review:
@@ -251,7 +256,8 @@ def _rule_review(rule, previous, current, old, new):
         status = 'incomplete'
     else:
         status = 'reviewed'
-    return {'change_hash': digest, 'status': status, 'rows': changed, 'scenarios': tags, **checks}
+    return {'change_hash': digest, 'status': status, 'rows': changed, 'scenarios': tags,
+            'inputs': sorted(inputs), **checks}
 
 
 def _input_reviews(protected, old, new):
@@ -330,7 +336,7 @@ def regressions(previous, current):
             after = mapping(new_policy[check], check)
             if before.get('kind') != after.get('kind'):
                 found.append(f'{check}: 검사 종류 변경 ({before.get("kind")} → {after.get("kind")})')
-            for field, label in (('test_ids', '시험'), ('required_predicates', '명제')):
+            for field, label in (('test_ids', '시험'), ('required_predicates', '명제'), ('review_inputs', '검토 입력')):
                 if lost := ids(before.get(field, []), check) - ids(after.get(field, []), check):
                     found.append(f'{check}: 필수 {label} 삭제: {", ".join(sorted(lost))}')
             floors = [(field, before[field], after.get(field, {}))

@@ -380,6 +380,44 @@ class SyncTest(unittest.TestCase):
         skill = self.skill(1)
         self.assertEqual((skill['mapped'][0]['change'], skill['caller_candidates']), ('modified', []))
 
+    def test_only_unreadable_new_private_state_leaves_the_class_users_out(self):
+        source = ('class Broker:\n'
+                  '    def __init__(self):\n'
+                  '        self._limit = 1\n'
+                  '    def _check(self):\n'
+                  '        return self._limit\n'
+                  '    @property\n'
+                  '    def ready(self):\n'
+                  '        return True\n')
+        self.start({'broker.py': source, 'use.py': 'from broker import Broker\nBroker().submit()\n'},
+                   [{'path': 'broker.py'}])
+
+        def state(line):
+            return source.replace('self._limit = 1\n', f'self._limit = 1\n        {line}\n')
+
+        added = state('self._joined: dict[str, int | None] = {}  # filled by join')
+        # The new public method's own callers are still searched for; nothing here calls it but use.py.
+        for case, changed, listed in (
+                ('state for a new method', added + '    def submit(self):\n        return self._joined\n',
+                 [['submit']]),
+                ('state alone', added, []),
+                ('new private helper', added + '    def _join(self):\n        return self._joined\n', []),
+                ('existing value changed', source.replace('= 1\n', '= 0\n'), [['Broker']]),
+                ('existing state reset again', state('self._limit = None'), [['Broker']]),
+                ('initializer runs code', state('self._joined = connect()'), [['Broker']]),
+                ('public attribute', state('self.joined = None'), [['Broker']]),
+                ('initializer signature', added.replace('(self):\n        self._limit', '(self, key):\n        self._limit'),
+                 [['Broker']]),
+                ('parent may read it', added.replace('class Broker:', 'class Broker(Base):'), [['Broker']]),
+                ('private helper now reads it', added.replace('return self._limit\n', 'return self._joined\n'),
+                 [['Broker']]),
+                ('dunder hook added', added + '    def __bool__(self):\n        return False\n', [['Broker']]),
+                ('property now reads it', added.replace('return True', 'return not self._joined'), [['Broker']])):
+            with self.subTest(case):
+                self.put('broker.py', changed)
+                self.assertEqual([[reference['name'] for reference in item['references']]
+                                  for item in self.skill(1)['caller_candidates']], listed)
+
     def test_removed_method_still_finds_its_remaining_callers(self):
         self.interface_project()
         start = self.MARKET.index('    def close_date')
@@ -431,6 +469,19 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(skill['caller_candidates'], [])
         self.assertEqual(skill['omitted_references'], [{'source': 'cache.py', 'name': 'refresh_all', 'files': 21}])
         self.assertIn('refresh_all 사용 파일 21개', self.run_cli(code=1))
+
+    def test_common_module_stem_keeps_package_qualified_imports_and_reports_other_hits(self):
+        others = {f'tests/t{i}.py': 'from assets.app import create_app\ncreate_app()\n' for i in range(21)}
+        self.start({'src/trader/app.py': 'def create_app():\n    return 1\n',
+                    'server.py': 'from trader.app import create_app as start\nstart()\n',
+                    'api.py': 'from trader.app import status, create_app\ncreate_app()\n',
+                    'alias.py': 'from assets.app import make as create_app\ncreate_app()\n', **others},
+                   [{'path': 'src/trader/app.py'}])
+        self.put('src/trader/app.py', 'def create_app():\n    return 2\n')
+        skill = self.skill(1)
+        self.assertEqual([row['path'] for row in skill['caller_candidates']], ['api.py', 'server.py'])
+        self.assertEqual(skill['omitted_references'], [
+            {'source': 'src/trader/app.py', 'name': 'create_app', 'files': 22}])
 
     def test_evaluation_counts_discovered_callers_and_keeps_scoring_older_reports(self):
         before = self.interface_project()

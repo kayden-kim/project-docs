@@ -79,6 +79,25 @@ class GuardTest(unittest.TestCase):
             'retry': {'axis': 'design', 'rules': ['refund'], 'basis': 'sources_hash'},
             'native': {'axis': 'properties', 'rules': ['refund'], 'basis': 'input_hash'}})
 
+    def test_review_is_bound_to_the_selected_files_and_cannot_be_disabled_silently(self):
+        old, new = summary(), summary()
+        for data in (old, new):
+            data['check_policy']['race']['review_inputs'] = ['orders/race.tla']
+            data['results']['race']['run']['review_hash'] = 'a' * 64
+        self.assertEqual(regressions(old, new), [])
+        new['results']['race']['run']['review_hash'] = 'b' * 64
+        self.assert_messages(regressions(old, new), ('refund', 'missing'))
+        change = new['review_changes']['refund']
+        self.assertEqual(change['inputs'], ['race'])
+        new['rule_reviews'] = {'refund': {'change_hash': change['change_hash'],
+                                          'design': {'retry': '재시도 기한', 'race': '경합 순서'},
+                                          'properties': {'native': '기한 경계값'}}}
+        self.assertEqual(regressions(old, new), [])
+        new['results']['race']['run']['review_hash'] = 'c' * 64
+        self.assert_messages(regressions(old, new), ('refund', 'stale'))
+        del new['check_policy']['race']['review_inputs']
+        self.assert_messages(regressions(old, new), ('race', '검토 입력 삭제', 'orders/race.tla'))
+
     def test_review_is_bound_to_the_rule_boundary_and_both_sets_of_checks(self):
         before = summary()
         rule = dict(RULE, description='주문마다 7일 안에 한 번만 환불')
