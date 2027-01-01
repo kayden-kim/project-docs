@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["jsonschema==4.25.1"]
 # ///
-"""Select verification skills by their inputs, not by the model's sync commit."""
+"""Select verification groups by their inputs, not by the model's sync commit."""
 
 import argparse
 from collections import Counter
@@ -25,12 +25,11 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError, ValidationError
 
 sys.dont_write_bytecode = True
-from formal_contract import (RESULT_OPTIONS, SUBSYSTEM, catalog, fields, pass_problem, read, read_inventory,
-                             runner_batch, text, validate_counts, validate_workload)
+from formal_contract import (RESULT_OPTIONS, SUBSYSTEM, catalog, design_folders, design_target, fields,
+                             pass_problem, read, read_inventory, runner_batch, text, validate_counts, validate_workload)
 from formal_workspace import Workspace, ci_identity, file_hash
 
 
-SKILLS = Path('.agents/skills')
 PROPERTIES = Path('tests/properties')
 MANIFEST_SCHEMA = Path('docs/templates/formal-manifest.v1.schema.json')
 OUTPUT = Path('.work/reports/formal')
@@ -93,7 +92,7 @@ def manifest(folder, validator, filename='manifest.json'):
 
 
 class SharedInputs:
-    """One immutable unclassified path map per content version, not per skill."""
+    """One immutable unclassified path map per content version, not per group."""
 
     def __init__(self, files, names, expected=None):
         self.files = files
@@ -409,16 +408,18 @@ def snapshot(scope='formal', target=None, *, require_inventory=False, workspace=
     declared = {'formal': set(), 'properties': set()}
     files = workspace if workspace is not None else Workspace()
     plans, errors, owners, tools, runtimes = {}, {}, {}, {}, {}
-    models = [f for f in sorted(SKILLS.glob('verify-*')) if f.is_dir()]
-    groups = property_folders()
+    guides = set()
+    models = design_folders(guides=guides)
     extended = scope == 'properties-extended'
+    groups = ((property_group(folder, extended=extended), folder) for folder in property_folders())
     native = scope.startswith('properties')
     unknown = files.names - IGNORED
+    for guide in guides:
+        unknown.difference_update(files.under(guide.as_posix()))
     unregistered = set(files.under(PROPERTIES.as_posix()))
     commands = {}
-    for folder in [*models, *groups]:
+    for name, folder in chain(models.items(), groups):
         implementation = folder.is_relative_to(PROPERTIES)
-        name = property_group(folder, extended=extended) if implementation else folder.name
         try:
             data = manifest(folder, validator)
             declared['properties' if implementation else 'formal'].update(data['commands'])
@@ -860,7 +861,10 @@ def dispatch(args, *, workspace=None):
     receipt = OUTPUT / f'{args.scope}.json'
     if not args.plan:
         receipt.unlink(missing_ok=True)
-    target = f'{args.scope}/{args.subsystem}' if args.subsystem else args.skill
+    if args.scope == 'formal':
+        target = design_target(args.subsystem, args.skill)
+    else:
+        target = f'{args.scope}/{args.subsystem}' if args.subsystem else None
     start = perf_counter_ns()
     previous_ns = workspace.elapsed_ns if workspace is not None else 0
     previous_files = workspace.hashed if workspace is not None else 0
@@ -1053,18 +1057,18 @@ def main(argv=None):
     parser.add_argument('--jobs', type=int, default=1, help='독립 검사 동시 실행 상한 (1~32, 기본 1)')
     parser.add_argument('--serial', action='append', default=[], metavar='ID', help='앞선 검사가 끝난 뒤 단독 실행할 검사 ID')
     parser.add_argument('--fresh', action='store_true', help='통과 결과를 재사용하지 않고 실행')
-    parser.add_argument('--skill', help='지정한 스킬만 강제 실행')
     selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--skill', help='설계 검증 묶음 ID로 강제 실행 (예: verify-orders)')
     selection.add_argument('--changed', action='store_true', help='영향받은 구현 서브시스템만 실행')
-    selection.add_argument('--subsystem', help='지정한 구현 서브시스템만 실행')
+    selection.add_argument('--subsystem', help='지정한 서브시스템만 실행 (예: orders)')
     parser.add_argument('--scope', choices=('formal', 'properties', 'properties-extended', 'required'), default='formal')
     args = parser.parse_args(argv)
     if not 1 <= args.jobs <= 32:
         parser.error('--jobs는 1~32 사이 정수여야 합니다')
     if args.scope != 'formal' and (args.skill or args.fresh):
         parser.error('속성 테스트에는 --subsystem 또는 --changed를 사용하세요')
-    if args.scope == 'formal' and (args.changed or args.subsystem):
-        parser.error('설계 검증에는 --skill 또는 --fresh를 사용하세요')
+    if args.scope == 'formal' and args.changed:
+        parser.error('설계 검증은 기본적으로 변경분을 실행합니다. 강제 실행은 --subsystem 또는 --fresh를 사용하세요')
     if args.scope == 'required' and (args.plan or args.changed or args.subsystem or args.serial):
         parser.error('필수 검사에는 계획·부분 선택·종류별 단독 실행 옵션을 쓸 수 없습니다')
     try:

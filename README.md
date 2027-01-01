@@ -38,10 +38,10 @@
 | `.agents/skills/` | 대상 저장소에 복사하지 않는다. [스킬 설치](#스킬-설치)에 따라 사용자 디렉터리에 설치한다. |
 | `.gitignore`의 `/.work/` 항목 | [부수 파일 위치](AGENTS.md#부수-파일-위치)의 `.work/`가 Git에서 제외되도록 병합한다. |
 | 문서 검사(선택) | `scripts/docs_check.py`를 복사하고 루트 `justfile`의 `docs-check` 레시피를 병합한다. 기존 레시피와 셸 설정은 보존한다. |
-| [형식 검증 선택 실행](#변경된-스킬만-실행하기) | [공통 스키마](docs/templates/formal-manifest.v1.schema.json)와 [명세 양식](docs/templates/formal-manifest.template.json)을 쓴다. 기본 실행기는 `scripts/formal.py`, `scripts/formal_workspace.py`, `scripts/formal_contract.py`와 `justfile`의 `formal_python`·`formal_inventory` 변수다. 설계 검증에는 `formal` 레시피를, 단일 프로세스 Python 검사에는 `scripts/formal_python.py`를 추가한다. |
+| [형식 검증 선택 실행](#설계-검증-선택-실행) | [공통 스키마](docs/templates/formal-manifest.v1.schema.json)와 [명세 양식](docs/templates/formal-manifest.template.json)을 쓴다. 기본 실행기는 `scripts/formal.py`, `scripts/formal_workspace.py`, `scripts/formal_contract.py`와 `justfile`의 `formal_python`·`formal_inventory` 변수다. 설계 검증에는 `formal` 레시피를, 단일 프로세스 Python 검사에는 `scripts/formal_python.py`를 추가한다. |
 | [구현 속성 테스트](#구현-속성-테스트) | 위 기본 실행기와 `properties`, 필요 시 `properties-extended` 레시피, [사용할 어댑터](#언어별-검사-결과-수집)(`scripts/formal_python.py` 또는 `scripts/formal_native.py`)를 옮긴다. [구현 명세 양식](docs/templates/properties-manifest.template.json)에 기존 시험을 연결한다. [개발용 직접 실행](#속성-검사를-직접-실행하기)은 제품의 기존 명령을 쓰거나 `properties-dev`의 본문을 그 명령으로 바꾼다. 템플릿의 `tests/`와 자체 검사용 `verify`, `verify-tools`, `verify-languages`, `verify-release`, `_verify-native`는 복사하지 않는다. |
 | [실행 명세 자동 생성](#실행-명세-자동-생성)(선택) | 위 기본 실행기와 함께 `scripts/formal_manifest.py`와 `formal-manifest` 레시피를 옮긴다. 기존 빌드 도구에서 검사 명령을 내보내거나 명령을 직접 지정한다. |
-| [코드 대조 후보 조회](docs/how-to/AGENTS.md#형식-검증-선택-실행)(선택) | `scripts/formal_sync.py`와 `formal-sync` 레시피를 옮긴다. Git과 Python 표준 라이브러리만 사용한다. |
+| [코드 대조 후보 조회](docs/how-to/AGENTS.md#형식-검증-선택-실행)(선택) | `scripts/formal_sync.py`, `scripts/formal_contract.py`와 `formal-sync` 레시피를 옮긴다. Git과 Python 표준 라이브러리만 사용한다. |
 | [규칙 변경 영향 조회](docs/how-to/AGENTS.md#규칙-변경-영향-조회)(선택) | [공통 도구](#공통-검증-도구의-버전-고정)에서 `formal-impact`를 선택한다. 규칙·시나리오에서 검사, 기본·확장 명세, 모델과 시험의 입력, 결함 변형까지 추적한다. |
 | [형식 검증 커버리지 집계](#형식-검증-커버리지-집계)(선택) | 기존 집계기를 연결하거나 `scripts/docs_check.py`, `scripts/formal_contract.py`, `scripts/formal_coverage.py`, `scripts/formal_guard.py`, `scripts/formal_mutations.py`, `formal_python` 변수와 `formal-coverage` 레시피를 옮긴다. `--current`와 로컬 `--results`에는 기본 실행기, 외부 CI의 `--expected-runs`에는 `scripts/formal_workspace.py`가 필요하다. 외부 CI에서 구현 검사까지 `--complete`로 판정하려면 기본 명세를 읽을 `scripts/formal.py`와 공통 스키마도 옮긴다. 실행 방법은 프로젝트 검증 how-to에 남긴다. |
 | [규칙 목록 채택 후 완료 검사](#규칙-목록-채택-후-완료-검사) | 기본 실행기와 집계기를 함께 쓰면 `scripts/formal_verify.py`, `formal_evidence` 변수와 `formal-verify` 레시피 블록(`_formal-verify` 포함)을 옮겨 제품의 기존 `verify`에 연결한다. 외부 실행기는 같은 검사 결과를 `formal-coverage --complete`로 판정한다. |
@@ -72,7 +72,7 @@
 | `docs/` 구조·폴더별 `README.md` | 모든 하위 디렉터리를 반영하고 기존 프로젝트 전용 폴더와 문서는 보존한다. 목록에는 실제 작성한 문서만 등록한다. 아키텍처의 구현 대조 기록과 how-to의 검증 환경·버전·일자는 해당 본문에서 찾을 수 있게 한 뒤 목록의 중복 열을 뺀다. |
 | 작업 지침 | 대상 루트 `AGENTS.md`의 프로젝트 규칙·링크·역할과 변경 관리 방식을 보존한다. [작업 방식 확인](AGENTS.md#작업-방식-확인)에 따라 빠졌거나 달라진 부분만 갱신한다. |
 | 저장소의 템플릿 스킬 사본 | 사본에 프로젝트에서 고친 내용이 있는지 확인한다. 프로젝트 규칙은 프로젝트 문서로 옮기고 사본은 제거한다. 스킬은 [스킬 설치](#스킬-설치)에 따라 사용자 디렉터리에서 갱신한다. 템플릿에 없는 프로젝트 전용 스킬은 보존한다. |
-| 프로젝트 전용 검증 스킬(`verify-*` 등) | [공통 실행 명세](#변경된-스킬만-실행하기)와 [시나리오 연결 형식](#형식-검증-커버리지-집계)으로 전환하되 담당 규칙, 검사 ID와 모델 대조 기록은 보존한다. |
+| 기존 `.agents/skills/verify-*/`의 검증 | 기존 위치에서도 [선택 실행](#설계-검증-선택-실행)할 수 있다. [옮길 때](docs/how-to/AGENTS.md#서브시스템별-설계-검증)는 명세·모델·증명·대조 기록을 함께 옮기고 담당 규칙과 검사 ID를 유지한다. |
 | 흩어진 부수 파일 폴더 | [작업 보고](AGENTS.md#작업-보고) 기준에 따라 위치를 알린다. 지우거나 `.work/`로 옮기기 전에 사용자에게 확인한다. |
 | 원본에서 삭제·이동한 파일 | 프로젝트의 사용 여부와 참조를 확인하고 필요한 대체 경로를 연결한다. |
 
@@ -159,13 +159,13 @@ $simplify {{기능}}을 바꿀 때 같은 판단을 여러 곳에서 고치는 �
 
 **어디까지 도입할까?** [규칙별 도입 수준](docs/how-to/AGENTS.md#검증-도입-수준)을 먼저 고른다. 최소는 기존 단위·통합 시험만, 표준은 입력 조합을 다루는 속성 검사부터 시작한다. 경합과 재시도가 중요하면 해당 모델을 추가한다. 고위험은 설계·구현 검증에 결함 주입과 보호 기준까지 연결한다. 모든 제품에 공통 실행기나 전체 도구 설치가 필요한 것은 아니다.
 
-모델 검사와 증명은 [formal-verification](.agents/skills/formal-verification/SKILL.md), 실제 구현의 속성 검사는 [property-testing](.agents/skills/property-testing/SKILL.md)을 쓴다. 각 스킬이 해당 검증의 생성·실행·갱신·평가를 맡는다. 독립적으로 사용할 수 있으며 스킬 없이도 같은 [도입과 유지 절차](docs/how-to/AGENTS.md#형식-검증-도입과-유지)를 적용한다.
+**검증을 실행하거나 통과 여부를 판정하는 데 AI나 스킬은 필요하지 않다.** 모델·증명은 `tests/formal/<이름>/`, 구현 속성 검사는 `tests/properties/`에서 관리한다. 필수 검사와 보호 기준은 루트 `formal-coverage.json`에 연결한다. 기존 명령이나 CI가 실제 검사를 실행하고 근거를 확인한다.
 
-공통 스킬은 [사용자 디렉터리에 설치](#스킬-설치)한다. 프로젝트의 `verify-*`·모델·증명·구현 시험은 해당 저장소에 보존한다. TLA+ 결과를 읽는 `statechart`는 별도 도구 스킬이다. 템플릿을 갱신해도 기존 검증 범위와 필수 검사를 유지한다.
+에이전트로 검사를 설계·갱신하고 반례를 해석할 때는 모델·증명에 [formal-verification](.agents/skills/formal-verification/SKILL.md), 실제 구현 시험에 [property-testing](.agents/skills/property-testing/SKILL.md)을 쓴다. 공통 스킬은 [사용자 디렉터리에 설치](#스킬-설치)한다. TLA+ 결과 해석을 돕는 `statechart`는 별도 도구다.
 
 스펙의 규칙을 먼저 정하고 [질문에 맞는 검사](docs/how-to/AGENTS.md#설계-검증과-구현-속성-테스트)를 고른다. 예를 들어 “환불은 한 번만”이라는 규칙에서 **설계**는 응답 유실과 재시도가 겹치는 순서를 모델로 탐색한다. **구현**은 생성한 취소 요청을 실제 코드에 보내 환불 횟수를 확인한다. 규칙 ID는 공유하지만 통과 근거는 별개다. 생성 테스트로 모든 순서를 증명했다고 보고하지 않는다.
 
-[서브시스템별 스킬](docs/how-to/AGENTS.md#서브시스템별-검증-스킬)은 모델의 가정과 구현 시험 위치를 연결한다. 구현 테스트 본문은 복제하지 않는다. 기존 검사에서 모델이 제품 코드를 직접 읽는다면 그 의존성을 유지한다. 전환 전후에 필수 검사 ID와 실패 전파를 대조하고 새 검증으로 대체되지 않은 기존 검사를 제거하지 않는다.
+[서브시스템별 설계 검증](docs/how-to/AGENTS.md#서브시스템별-설계-검증)에 전용 스킬을 만들 필요는 없다. 도메인 가정이나 반례 판독 절차를 반복해서 안내해야 할 때만 `verify-*`에 절차와 원본 위치를 적는다. 기존 검사에서 모델이 제품 코드를 직접 읽는다면 그 의존성을 유지한다. 전환 전후에 필수 검사 ID와 실패 전파를 대조한다.
 
 ```text
 $formal-verification $property-testing 주문 취소의 설계 검증과 구현 속성 테스트 커버리지를 평가해 줘.
@@ -303,15 +303,15 @@ $formal-verification $property-testing 환불 처리의 잠금 범위가 바뀌�
 
 **TLA+ 예시:** [환불 모델](tests/native/Refund.tla)과 [설정](tests/native/Refund.cfg)은 응답 유실 뒤 재시도해도 중복 환불되지 않는지 확인한다. `tlc_check.py`에 모델·설정 경로를 전달한다. `--reach 'reply-lost=reply = "lost"'`는 해당 상태에 도달했는지, 검사 정책의 `"required_predicates":["AtMostOnce","DoneMeansRefunded"]`는 두 불변조건을 실제로 평가했는지 확인한다. 후자는 TLC의 계측 보고서를 사용하며 시간 속성까지 확인하지 않는다.
 
-기본 모드는 JVM의 입력을 모두 알 수 없으므로 매번 실행하고 이번 `--results`로 집계한다. **외부 입력 없이 결정적으로 동작하는 모델**만 [격리 실행](docs/how-to/AGENTS.md#tlc-격리-실행과-재사용)을 선택한다. 아래는 위 두 파일과 어댑터를 배치한 프로젝트의 `manifest.json` 예시다. `JAVA`에는 버전 관리자 대신 JDK의 실제 실행 파일을 지정한다.
+기본 모드는 JVM의 입력을 모두 알 수 없으므로 매번 실행하고 이번 `--results`로 집계한다. **외부 입력 없이 결정적으로 동작하는 모델**만 [격리 실행](docs/how-to/AGENTS.md#tlc-격리-실행과-재사용)을 선택한다. 아래는 모델과 설정을 `tests/formal/refund/model/`에 둔 프로젝트의 `tests/formal/refund/manifest.json`이다. `JAVA`에는 버전 관리자 대신 JDK의 실제 실행 파일을 지정한다.
 
 ```json
 {
   "schema_version": 1,
-  "inputs": ["tests/native/tlc_check.py", "tests/native/Refund.tla", "tests/native/Refund.cfg"],
+  "inputs": ["tests/native/tlc_check.py"],
   "env": ["JAVA", "TLA2TOOLS"],
   "commands": {
-    "refund/safety": ["python", "tests/native/tlc_check.py", "tests/native/Refund.tla", "tests/native/Refund.cfg", "--isolated"]
+    "refund/safety": ["python", "tests/native/tlc_check.py", "tests/formal/refund/model/Refund.tla", "tests/formal/refund/model/Refund.cfg", "--isolated"]
   }
 }
 ```
@@ -356,23 +356,33 @@ just formal-manifest tests/properties/manifest.json --check --observe --add cove
 
 - `--observe`와 `--observe-partial`은 실제 명령을 실행한다. 전자는 완전한 관찰을 요구하고 후자는 네이티브 어댑터가 찾은 일부 경로도 추가한다. `--check`와 함께 써도 실행하므로 신뢰하는 검사에만 사용한다. 정상 검사 결과를 저장하거나 재사용하지 않는다.
 - `--check`는 명세를 쓰지 않는다. 일치하면 `0`, 생성·갱신이 필요하면 `1`, 명령·경로·관찰 오류는 `2`다. 빌드 정의 변경을 대조하려면 최신 `--commands` 파일을 함께 넘긴다.
-- 설계는 `.agents/skills/verify-<이름>/manifest.json`, 구현은 공통 또는 서브시스템별 `manifest.json`과 `extended.json`을 지정한다. [자동으로 찾을 수 없는 입력과 갱신 기준](docs/how-to/AGENTS.md#실행-명세-자동-생성)을 확인하고 생성 후 `--plan`과 정상 검사를 실행한다.
+- 설계는 `tests/formal/<이름>/manifest.json`, 구현은 공통 또는 서브시스템별 `manifest.json`과 `extended.json`을 지정한다. [자동으로 찾을 수 없는 입력과 갱신 기준](docs/how-to/AGENTS.md#실행-명세-자동-생성)을 확인하고 생성 후 `--plan`과 정상 검사를 실행한다.
 
-### 변경된 스킬만 실행하기
+### 설계 검증 선택 실행
 
-기존 도구가 [선택 실행 기준](docs/how-to/AGENTS.md#형식-검증-선택-실행)을 충족하면 그대로 쓴다. 실행 명세의 형식은 도구에 관계없이 [JSON Schema v1](docs/templates/formal-manifest.v1.schema.json)으로 고정한다. 기본 실행기는 Git 작업 트리에서 `just`와 `uv`를 사용하며 처음 실행할 때 스키마 검사 도구를 설치할 수 있다. 신뢰하는 저장소에서만 실행한다. 템플릿 자체에는 제품 검증 스킬이 없다.
+기존 도구가 [선택 실행 기준](docs/how-to/AGENTS.md#형식-검증-선택-실행)을 충족하면 그대로 쓴다. 실행 명세는 [JSON Schema v1](docs/templates/formal-manifest.v1.schema.json)을 따른다. 기본 실행기는 Git 작업 트리에서 `just`와 `uv`를 사용하며 처음 실행할 때 스키마 검사 도구를 설치할 수 있다. 신뢰하는 저장소에서만 실행한다. 템플릿 자체에는 제품의 설계 명세가 없다.
 
-**1. 스킬마다 실행 명세를 등록한다.** 기본 도구는 `.agents/skills/verify-*/`를 대상으로 한다. 다른 위치나 이름을 쓰는 프로젝트는 기존 스킬을 빠뜨리지 않도록 탐색 범위를 먼저 맞춘다. `SKILL.md`에서 모델 대조 기록(`coverage.json`)과 실행 명세(`manifest.json`)를 연결한다. 전자의 `sync_commit`은 사람이든 에이전트든 모델과 코드를 실제로 대조했을 때만 갱신한다.
+**1. 서브시스템마다 실행 명세를 등록한다.** 예를 들어 주문 취소의 설계 검증은 다음과 같이 둔다. 모델이나 증명 중 필요한 것만 만든다.
 
-스킬별 `manifest.json`은 [자동 생성](#실행-명세-자동-생성)하거나 [주문 취소 예시 양식](docs/templates/formal-manifest.template.json)에 실행 명령과 입력을 채운다. `commands`의 키는 저장소에서 고유한 정상 검사 ID다. 명령은 루트에서 셸을 거치지 않고 인수 배열로 실행한다.
+```text
+tests/formal/cancel/
+  manifest.json   검사 ID별 명령과 입력
+  coverage.json   모델과 실제 코드의 대응, 마지막 대조 커밋
+  model/          모델과 설정
+  proofs/         증명
+```
+
+`manifest.json`은 [자동 생성](#실행-명세-자동-생성)하거나 [주문 취소 양식](docs/templates/formal-manifest.template.json)에 실행 명령과 입력을 채운다. `commands`의 키는 저장소에서 고유한 정상 검사 ID다. 명령은 루트에서 셸을 거치지 않고 인수 배열로 실행한다. `coverage.json`의 `sync_commit`은 모델과 코드를 실제로 대조했을 때만 갱신한다.
+
+기존 `.agents/skills/verify-cancel/`에 검사 대신 안내만 남겨도 된다. 두 위치에 검증 원본을 모두 두면 실행기가 거부한다. `--subsystem cancel`은 두 위치 중 원본이 있는 쪽을 선택한다. 실행 기록과 대조 보고서에서 쓰는 묶음 ID는 `verify-cancel`로 유지한다.
 
 **기존 명세 전환:** 버전이 없는 명세에는 `"schema_version": 1`을 넣고, 프로젝트 전용 필드는 별도 설정 파일로 옮겨 `inputs`에 연결한다. 명세 생성기와 실행기·집계기를 함께 갱신한다. `just formal --plan`에서 형식 오류가 없고 기존 필수 검사가 모두 포함됐는지 확인한 뒤 실행한다. 호환되지 않으면 명세와 도구를 함께 이전 버전으로 되돌린다. 버전 누락·불일치를 허용하거나 과거 통과 기록으로 대신하지 않는다.
 
-- `inputs`에는 근거 스펙·계약과 검증기가 읽는 제품 코드, 간접 의존성, 공통 검사 도구, 설정, 검증 자료, 버전 고정 파일을 루트 기준 경로로 적는다. 디렉터리는 하위 파일을 포함한다. 일부만 읽으면 파일별로 적는다. 스킬 폴더는 `SKILL.md`와 `coverage.json`을 제외하고 자동으로 포함한다. 다른 스킬의 파일을 읽으면 그 경로도 입력이다. `docs/templates/formal-manifest.v1.schema.json`은 공통 입력으로 자동 등록된다.
+- `inputs`에는 근거 스펙·계약과 검증기가 읽는 제품 코드, 간접 의존성, 공통 검사 도구, 설정, 검증 자료, 버전 고정 파일을 루트 기준 경로로 적는다. 디렉터리는 하위 파일을 포함한다. 설계 명세가 있는 폴더는 `SKILL.md`와 `coverage.json`을 제외하고 자동으로 포함한다. 다른 묶음의 파일을 읽으면 그 경로도 입력이다. `docs/templates/formal-manifest.v1.schema.json`은 공통 입력으로 자동 등록된다.
 - `env`는 추가로 전달할 환경 변수 이름, `tools`는 명령이 내부에서 사용하는 실행 파일 이름의 배열이다. 둘 다 생략할 수 있다. 실행기는 기본 경로·홈·임시 폴더·언어 등과 지정한 환경을 해시로 비교한다. 명령의 실행 파일과 추가 도구는 실제 경로와 내용을 비교한다. 명령이 내부에서 쓰는 프로그램이 `tools`에서 빠져도 실행기는 알리지 못하므로 검사 코드와 대조한다. 외부 패키지·런타임은 버전을 고정하고 설치 상태도 대조한다. 비밀 값은 명령이나 출력에 넣지 않는다.
-- 입력은 Git 추적 파일의 현재 내용과 무시하지 않은 새 파일에서 수집한다. 심볼릭 링크를 입력으로 쓰면 저장소 안의 실제 대상 파일·디렉터리도 같은 명세의 입력에 포함한다. `.work/`는 결과 전용이다. 구현 시험 폴더 밖의 미분류 경로가 바뀌면 그 경로를 이유로 표시하고 전체를 실행한다. 내용이 그대로인 파일을 `inputs`에 등록하면 등록한 스킬만 실행한다. 루트 `README.md`·`formal-coverage.json`과 위의 스킬 안내·대조 기록은 직접 입력으로 지정하지 않는 한 파일 비교에서 제외한다. 규칙 목록의 버전과 검사별 최소 조건은 별도로 확인한다.
+- 입력은 Git 추적 파일의 현재 내용과 무시하지 않은 새 파일에서 수집한다. 심볼릭 링크를 입력으로 쓰면 저장소 안의 실제 대상 파일·디렉터리도 같은 명세의 입력에 포함한다. `.work/`는 결과 전용이다. 구현 시험 폴더 밖의 미분류 경로가 바뀌면 그 경로를 이유로 표시하고 전체를 실행한다. 내용이 그대로인 파일을 `inputs`에 등록하면 등록한 묶음만 실행한다. 루트 `README.md`·`formal-coverage.json`과 위의 안내·대조 기록은 직접 입력으로 지정하지 않는 한 파일 비교에서 제외한다. 규칙 목록의 버전과 검사별 최소 조건은 별도로 확인한다.
 
-**2. 실행 중 실제로 읽은 입력을 확인한다.** 각 명령은 [표준 결과와 종료 코드](docs/how-to/AGENTS.md#검사별-실행-근거)를 함께 반환한다. 출력은 `.work/reports/formal/<스킬>/`에 저장한다. 관련 결과와 근거를 지우면 다음에 다시 실행한다.
+**2. 실행 중 실제로 읽은 입력을 확인한다.** 각 명령은 [표준 결과와 종료 코드](docs/how-to/AGENTS.md#검사별-실행-근거)를 함께 반환한다. 출력은 `.work/reports/formal/verify-<이름>/`에 저장한다. 관련 결과와 근거를 지우면 다음에 다시 실행한다.
 
 - 단일 프로세스 Python 검사에는 `scripts/formal_python.py`를 쓴다. 기본 실행기는 검사마다 빈 바이트코드 캐시 경로를 지정해 이전 `.pyc`가 소스와 크기·수정 시각이 같아도 가져오지 않는다. Python의 `open` 이벤트로 저장소 안의 파일과 불러온 모듈을 수집한다. 검사에서 디렉터리를 열거하거나 자식 프로세스를 띄우면 관찰이 불완전한 것으로 본다.
 - `Path.exists()` 같은 존재 여부 확인, 외부 패키지·네이티브 코드의 직접 접근은 자동으로 감지하지 못할 수 있다. 명령을 `["python","scripts/formal_python.py","--no-reuse","tests/check.py"]`처럼 지정해 재사용을 막는다. 입력은 직접 등록한다. 미등록 파일 읽기는 여전히 오류다. `--current` 대신 이번 실행 원본으로 [집계](#형식-검증-커버리지-집계)한다.
@@ -388,16 +398,16 @@ just formal-manifest tests/properties/manifest.json --check --observe --add cove
 
 `--json`의 `maintenance`에서 검토·수정 후보(`review`), 자동 생성 후에도 대조할 명세(`manifests`), 직접 고치지 않고 다시 만들 결과와 명령(`generated`)을 나눠 본다. 명령은 기본 도구를 쓰는 경우의 예다. 이전 기준 보고서는 현재 결과로 덮어쓰지 않는다.
 
-모델과 제품 코드의 대응을 관리하면 `just formal-sync --skill verify-cancel`로 `coverage.json`의 `sync_commit` 이후 담당 파일·심볼과 그 밖의 변경을 확인한다. `just formal-sync --json`은 모든 스킬의 후보를 출력한다. 후보가 있으면 `1`, 기준 커밋이나 대응을 확인할 수 없으면 `2`다. 실행 대상 선정과 별개의 검토 도구이며 대조 기록을 갱신하지 않는다.
+모델과 제품 코드의 대응을 관리하면 `just formal-sync --subsystem cancel`로 `coverage.json`의 `sync_commit` 이후 담당 파일·심볼과 그 밖의 변경을 확인한다. `just formal-sync --json`은 모든 설계 묶음의 후보를 출력한다. 후보가 있으면 `1`, 기준 커밋이나 대응을 확인할 수 없으면 `2`다. 실행 대상 선정과 별개의 검토 도구이며 대조 기록을 갱신하지 않는다.
 
 | 명령 | 기대 결과 |
 | --- | --- |
-| `just formal --plan` | 검증기를 실행하거나 결과를 쓰지 않고 스킬별 실행·재사용 이유를 표시한다. |
+| `just formal --plan` | 검증기를 실행하거나 결과를 쓰지 않고 묶음별 실행·재사용 이유를 표시한다. |
 | `just formal` | 첫 실행에서는 모두 검사한다. 같은 입력으로 다시 실행하면 근거가 온전한 통과 결과만 재사용한다. |
-| `just formal --skill verify-cancel` | 지정한 스킬만 강제 실행한다. 다른 스킬의 미검증 변경은 그대로 남는다. |
-| `just formal --fresh` | 이전 결과와 무관하게 모든 스킬을 실행한다. |
+| `just formal --subsystem cancel` | 주문 취소의 설계 검사만 강제 실행한다. 다른 묶음의 미검증 변경은 그대로 남는다. |
+| `just formal --fresh` | 이전 결과와 무관하게 모든 설계 검사를 실행한다. |
 
-한 스킬의 설정만 바꾼 뒤 `--plan`에 그 스킬과 바뀐 경로만 실행 대상으로 나오는지 확인한다. 공통 입력을 바꾸면 사용하는 스킬이 모두 나와야 한다. 최신 실행이 실패·중단됐거나 실행 중 입력이 바뀌면 이전 통과 결과를 쓰지 않는다. 템플릿의 실행기 회귀 검사는 `uv run --script scripts/test_formal.py`로 실행한다.
+한 묶음의 설정만 바꾼 뒤 `--plan`에 그 묶음과 바뀐 경로만 실행 대상으로 나오는지 확인한다. 공통 입력을 바꾸면 사용하는 묶음이 모두 나와야 한다. 최신 실행이 실패·중단됐거나 실행 중 입력이 바뀌면 이전 통과 결과를 쓰지 않는다. 템플릿의 실행기 회귀 검사는 `uv run --script scripts/test_formal.py`로 실행한다.
 
 규칙 목록의 `revision`만 바뀌었다면 `just formal`은 검사별 입력과 규칙을 대조해 유효한 설계 통과를 재사용한다. 같은 명세 안에서도 특정 검사에 연결한 규칙·경계조건·하한만 바뀌면 그 검사만 다시 실행할 수 있다. 명세나 공통 입력이 바뀌면 해당 묶음을 다시 실행한다. [재사용 근거](docs/how-to/AGENTS.md#형식-검증-선택-실행)는 원 실행 ID와 `run.source_revision`에서 확인한다. `--current`만으로 이전 버전을 채택하거나 구현 시험을 통과 처리하지 않는다.
 
@@ -433,7 +443,7 @@ uv run --script scripts/formal_bench.py . --report .work/reports/formal/properti
 
 입력당 처리 속도만으로 어떤 검사가 결함을 더 잘 찾는지는 알 수 없다. 같은 구현 결함을 고정 입력과 생성 입력에 각각 노출하고 [검출 한 건당 비용과 같은 시간 안에 찾은 결함 수](#단위-테스트와-속성-검사의-검출-비용)를 비교한다.
 
-작업 트리의 이름을 분류한 뒤 필요한 내용만 읽는다. 실행 전후에는 서로 다른 스냅샷을 사용한다. 스킬마다 반복되던 미분류 경로와 지문은 `.work/reports/formal/inputs/`에서 내용별로 공유한다. 실행기 교체 후에는 기존 결과를 다시 확인한다. 보존할 근거를 별도 저장한 뒤 이 디렉터리를 정리할 수 있다. 지문 파일을 지우면 해당 결과를 재사용할 수 없다.
+작업 트리의 이름을 분류한 뒤 필요한 내용만 읽는다. 실행 전후에는 서로 다른 스냅샷을 사용한다. 여러 묶음이 공통으로 쓰는 미분류 경로와 지문은 `.work/reports/formal/inputs/`에서 내용별로 공유한다. 실행기 교체 후에는 기존 결과를 다시 확인한다. 보존할 근거를 별도 저장한 뒤 이 디렉터리를 정리할 수 있다. 지문 파일을 지우면 해당 결과를 재사용할 수 없다.
 
 `just formal-verify`에서는 설계 검사 직후와 구현 검사 시작 시점의 입력을 한 번만 수집한다. `metrics.shared_snapshot`이 `true`면 앞 단계에서 이미 읽은 파일은 `hashed_files`에 다시 세지 않는다. 구현 검사 뒤와 최종 집계에서는 입력을 다시 읽는다.
 

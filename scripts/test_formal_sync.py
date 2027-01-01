@@ -202,7 +202,8 @@ class SyncTest(unittest.TestCase):
         self.assertIn('role', self.skill(2)['unsupported'][0]['reason'])
 
     def test_bad_markers_do_not_hide_other_skills(self):
-        sync = self.start({'a.py': 'x = 1\n'}, [{'path': 'a.py'}])
+        # The manifest keeps verify-b an asset while its record is missing or broken.
+        sync = self.start({'a.py': 'x = 1\n', '.agents/skills/verify-b/manifest.json': '{}'}, [{'path': 'a.py'}])
         other = '.agents/skills/verify-b/coverage.json'
         self.git('branch', 'abcdef0')
         for marker in ('0' * 40, 'HEAD', 'abcdef0', None, sync[:6]):
@@ -220,6 +221,93 @@ class SyncTest(unittest.TestCase):
         self.put(other, {'sync_commit': sync})
         skill = self.skill(2, '--skill', 'verify-b')
         self.assertIn('covers', skill['unsupported'][0]['reason'])
+
+    def test_project_models_need_no_skill_and_are_not_product_callers(self):
+        record = 'tests/formal/orders/coverage.json'
+        sibling = 'tests/formal/stock/model.py'
+        self.git('init', '-q')
+        uses = 'from app.orders import cancel_order\ncancel_order(1)\n'
+        for name, value in {'app/orders.py': 'def cancel_order(key):\n    return key\n', 'app/api.py': uses,
+                            'tests/formal/orders/model.py': uses, sibling: uses,
+                            'tests/formal/stock/coverage.json': {}}.items():
+            self.put(name, value)
+        sync = self.commit()
+        self.put(record, {'sync_commit': sync, 'covers': [{'path': 'app/orders.py'}]})
+        self.put('tests/formal/stock/coverage.json', {'sync_commit': sync, 'covers': [{'path': sibling}]})
+        self.commit()
+        self.assertEqual(self.skill(0, '--subsystem', 'orders')['caller_candidates'], [])
+
+        self.put('app/orders.py', 'def cancel_order(key):\n    return None\n')
+        self.put(record, {'sync_commit': sync, 'covers': [{'path': 'app/orders.py'}], 'note': 'edited'})
+        skill = self.skill(1, '--subsystem', 'orders')
+        self.assertEqual(skill, self.skill(1, '--skill', 'verify-orders'))
+        self.assertEqual((skill['skill'], [item['path'] for item in skill['mapped']], skill['unmapped']),
+                         ('verify-orders', ['app/orders.py'], []))
+        self.assertEqual([item['path'] for item in skill['caller_candidates']], ['app/api.py'])
+
+        # Records are bookkeeping; another target's model is still a change to look at.
+        self.put(sibling, uses + '# changed\n')
+        self.assertEqual([item['path'] for item in self.skill(1, '--subsystem', 'orders')['unmapped']], [sibling])
+        self.assertEqual([s['skill'] for s in self.report(1)['skills']], ['verify-orders', 'verify-stock'])
+        self.assertIn('--subsystem orders', self.run_cli(code=1))
+
+    def test_one_target_has_one_owner_and_guidance_alone_owns_nothing(self):
+        self.git('init', '-q')
+        self.put('a.py', 'x = 1\n')
+        self.put('.agents/skills/verify-orders/SKILL.md', 'guidance\n')
+        self.put('.agents/skills/verify-advice/SKILL.md', 'guidance\n')
+        self.put('tests/formal/orders/manifest.json', {})
+        sync = self.commit()
+        # An asset without its record is not silently unchanged.
+        skill = self.skill(2)
+        self.assertEqual(skill['skill'], 'verify-orders')
+        self.assertIn('tests/formal/orders/coverage.json', skill['errors'][0])
+
+        self.put('tests/formal/orders/coverage.json', {'sync_commit': sync, 'covers': [{'path': 'a.py'}]})
+        self.assertEqual(self.skill(0)['skill'], 'verify-orders')
+
+        self.put('.agents/skills/verify-orders/coverage.json', {'sync_commit': sync, 'covers': [{'path': 'a.py'}]})
+        for args in ((), ('--subsystem', 'orders')):
+            with self.subTest(args=args):
+                report = self.report(2, *args)
+                self.assertEqual(report['skills'], [])
+                self.assertTrue(report['errors'])
+
+    def test_unresolved_merge_conflict_stays_a_review_candidate(self):
+        self.git('init', '-q')
+        self.put('a.py', 'x = 1\n')
+        sync = self.commit()
+        self.put('tests/formal/a/coverage.json', {'sync_commit': sync, 'covers': [{'path': 'a.py'}]})
+        self.commit()
+        self.git('checkout', '-qb', 'side')
+        self.put('a.py', 'x = 2\n')
+        self.commit()
+        self.git('checkout', '-q', '-')
+        self.put('a.py', 'x = 3\n')
+        self.commit()
+        merge = subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', 'merge', 'side'],
+                               cwd=self.root, env=self.env, capture_output=True)
+        self.assertEqual(merge.returncode, 1, merge.stderr)
+        # Resolving the text back to the synced content in the work tree does not resolve the index.
+        self.put('a.py', 'x = 1\n')
+        item, = self.skill(1)['mapped']
+        self.assertEqual((item['path'], item.get('conflict')), ('a.py', True))
+
+    def test_running_from_the_reviewed_repository_writes_no_cache(self):
+        scripts = {f'scripts/{name}': SCRIPT.with_name(name).read_bytes()
+                   for name in ('formal_sync.py', 'formal_contract.py')}
+        self.git('init', '-q')
+        for name, value in {**scripts, 'a.py': 'x = 1\n'}.items():
+            self.put(name, value)
+        sync = self.commit()
+        self.put('tests/formal/a/coverage.json', {'sync_commit': sync, 'covers': [{'path': 'a.py'}]})
+        self.commit()
+        env = {key: value for key, value in self.env.items()
+               if key not in ('PYTHONDONTWRITEBYTECODE', 'PYTHONPYCACHEPREFIX')}
+        proc = subprocess.run([sys.executable, 'scripts/formal_sync.py', '--json'], cwd=self.root, env=env,
+                              capture_output=True, encoding='utf-8')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(list(self.root.rglob('__pycache__')), [])
 
     def test_sync_commit_outside_current_history_is_flagged(self):
         self.start({'a.py': 'x = 1\n'}, [{'path': 'a.py'}])
@@ -428,6 +516,40 @@ class SyncTest(unittest.TestCase):
                           'same_symbol_false_positives': ['control/f1', 'known/f2']})
         self.assertEqual(self.evaluate(1, control, known)['summary'], summary)
         self.assertEqual((self.root / '.git/index').read_bytes(), index)
+
+    def test_evaluation_ignores_records_but_not_model_changes_in_project_models(self):
+        model, record = 'tests/formal/a/model.py', 'tests/formal/a/coverage.json'
+        self.git('init', '-q')
+        self.put('.gitignore', '.work/\n')
+        self.put('src/a.py', 'def cancel(): pass\n')
+        self.put(model, 'STATE = 0\n')
+        before = self.commit()
+        # The record is first committed inside before..after, as when a model is adopted with the change.
+        self.put(record, {'sync_commit': before, 'covers': [{'path': 'src/a.py', 'symbols': ['cancel']}]})
+        self.put('src/a.py', 'def cancel(): return 1\n')
+        self.put(model, 'STATE = 1\n')
+        after = self.commit()
+        report = json.loads(self.run_cli('--json', '--subsystem', 'a', code=1))
+        self.put('.work/sync.json', report)
+        # Older reports listed records outside skill folders as ordinary unmapped changes.
+        older = json.loads(json.dumps(report))
+        older['skills'][0]['unmapped'].append({'path': record, 'change': 'added', 'layers': ['committed']})
+        self.put('.work/older.json', older)
+        trimmed = json.loads(json.dumps(report))
+        trimmed['skills'][0]['unmapped'] = []
+        self.put('.work/trimmed.json', trimmed)
+        self.put('.work/evidence.md', 'confirmed\n')
+        self.put('.work/review.json', {'reviewer': 'r', 'findings': []})
+        case = {'id': 'known', 'skill': 'verify-a', 'before': before, 'after': after, 'report': 'sync.json',
+                'review': 'review.json', 'evidence': ['evidence.md'], 'verdicts': {},
+                'mismatches': [{'id': 'm1', 'code': ['src/a.py'], 'model': [model]}]}
+        for name in ('sync.json', 'older.json'):
+            with self.subTest(name):
+                candidates = self.evaluate(1, {**case, 'report': name})['summary']['candidates']
+                self.assertEqual((candidates['mapped'], candidates['missed_files'], candidates['extra_files']),
+                                 (['known/m1'], [], 1))
+        error, = self.evaluate(2, {**case, 'report': 'trimmed.json'})['errors']
+        self.assertIn(model, error)
 
     def test_evaluation_never_matches_meaning_without_a_verdict(self):
         known = self.known_change()

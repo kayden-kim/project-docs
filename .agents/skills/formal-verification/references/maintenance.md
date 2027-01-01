@@ -16,7 +16,7 @@
 
 지원하는 프로젝트에서는 `just formal-impact --since 커밋ID --json`으로 보호 검사에 연결된 변경 입력을 찾는다. `--guard`의 `review_candidates`도 확인한다. 같은 ID라도 모델의 전이·명제나 구현의 생성기·기대값이 약해졌는지 검토한다. 입력 변경은 후보일 뿐이다. 규칙·시나리오 변경으로 `review_changes`에 나온 검사별 근거는 별도로 남긴다.
 
-`just formal-sync --skill verify-이름 --json`은 `coverage.json`의 `sync_commit` 이후 검토 후보를 추린다. 같은 `checks`에 `role: caller`와 `role: observation`을 연결해 `mapped`에서 바뀌지 않은 호출자와 최종 반환·저장 지점까지 확인한다. 실제 호출 경로와 `unmapped`의 새 호출자도 직접 대조한다. 심볼이 남았다고 같은 동작으로 판단하지 않는다. 종료 코드 1은 검토 필요, 2는 기준이나 대응을 확인할 수 없다는 뜻이다. 도구는 대조 시점을 바꾸지 않는다.
+`just formal-sync --subsystem 이름 --json`은 `coverage.json`의 `sync_commit` 이후 검토 후보를 추린다. 같은 `checks`에 `role: caller`와 `role: observation`을 연결해 `mapped`에서 바뀌지 않은 호출자와 최종 반환·저장 지점까지 확인한다. 실제 호출 경로와 `unmapped`의 새 호출자도 직접 대조한다. 심볼이 남았다고 같은 동작으로 판단하지 않는다. 종료 코드 1은 검토 필요, 2는 기준이나 대응을 확인할 수 없다는 뜻이다. 도구는 대조 시점을 바꾸지 않는다.
 
 `formal-sync`와 `formal-impact --since`의 `caller_candidates`에서 미등록 파일과 역할 없는 기존 파일도 확인한다. `declared`는 파일 등록 여부이지 호출 증명이 아니다. `omitted_references`와 동적 호출은 별도로 추적한다. 실제 경로만 등록하고 후보를 근거로 검사를 줄이지 않는다. `--evaluate`의 `discovered_files`와 `extra_discovered`로 누락 감소와 추가 검토량을 함께 본다.
 

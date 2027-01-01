@@ -531,7 +531,7 @@ def main(argv=None, *, attempt=None):
     parser.add_argument('inventory', type=Path, nargs='?', help='규칙 목록 (기본: formal-coverage.json)')
     sources = parser.add_mutually_exclusive_group()
     sources.add_argument('--results', type=Path, action='append', help='이번 실행 결과 JSON (여러 파일은 옵션 반복)')
-    sources.add_argument('--current', action='store_true', help='현재 입력과 일치하는 스킬별 실행 근거만 반영')
+    sources.add_argument('--current', action='store_true', help='현재 입력과 일치하는 검사 묶음별 실행 근거만 반영')
     parser.add_argument('--expected-runs', type=Path,
                         help='외부 CI의 규칙 목록·결과·시나리오·변형 원본 지문과 검사별 실행 ID·입력·로그 지문')
     parser.add_argument('--complete', action='store_true',

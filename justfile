@@ -30,11 +30,11 @@ formal-manifest *args:
 
 # 마지막 코드 대조 이후 검토 후보 조회. 변경 후보가 있으면 1, 확인 불가면 2.
 formal-sync *args:
-    @uv run --script scripts/formal_sync.py {{ if args =~ '^(--(json|skill verify-[A-Za-z0-9_-]+)( |$))*$' { args } else { error("옵션과 스킬 이름을 확인하세요.") } }}
+    @uv run --script scripts/formal_sync.py {{ if args =~ '^(--(json|subsystem [A-Za-z0-9][A-Za-z0-9_-]*|skill verify-[A-Za-z0-9_-]+)( |$))*$' { args } else { error("대조 옵션과 서브시스템 이름을 확인하세요.") } }}
 
-# 설계: 변경된 모델만 실행 (--plan, --fresh, --skill 이름)
+# 설계: 변경된 모델과 증명 실행 (--plan, --fresh, --subsystem 이름)
 formal *args:
-    @{{formal_python}} scripts/formal.py {{formal_inventory}} {{ if args =~ '^[A-Za-z0-9_./ -]*$' { args } else { error("옵션과 스킬 이름을 확인하세요.") } }} --scope formal
+    @{{formal_python}} scripts/formal.py {{formal_inventory}} {{ if args =~ '^[A-Za-z0-9_./ -]*$' { args } else { error("설계 검증 옵션과 서브시스템 이름을 확인하세요.") } }} --scope formal
 
 # 개발 전용: 제품의 테스트 러너를 직접 호출한다. 완료 근거는 만들지 않는다.
 properties-dev:

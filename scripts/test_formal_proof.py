@@ -14,10 +14,10 @@ import runpy
 import sys
 import unittest
 
-from test_formal_tools import DeploymentCase, NATIVE
+from test_formal_tools import DESIGN, DeploymentCase, NATIVE
 
 
-PROOF = 'tests/native/idempotency_proof.py'
+PROOF = f'{DESIGN}/proofs/idempotency_proof.py'
 RULE = 'ops.choose(ops.member(key, seen), total, total + amount)'
 
 
@@ -40,7 +40,7 @@ class Z3Proof(DeploymentCase):
         # `python` on PATH is the environment that holds the pinned solver.
         self.env['PATH'] = os.pathsep.join((str(Path(sys.executable).parent), self.env['PATH']))
         claims = ['FirstRequestCounts', 'RecordedKeyIsIgnored', 'RecordedKeyStaysRecorded']
-        self.register('formal', ['python', PROOF], [PROOF], {'kind': 'proof', 'required_predicates': claims})
+        self.register('formal', ['python', PROOF], [], {'kind': 'proof', 'required_predicates': claims})
         item, _ = self.verify('passed')
         self.assert_counts(item, executed=3, proofs=3)
         self.assertCountEqual(item['run']['workload']['checked_predicates'], claims)
@@ -59,7 +59,7 @@ class Z3Proof(DeploymentCase):
             self.assertEqual(self.refuted(item), {claim})
             undo()
 
-        manifest = '.agents/skills/verify-example/manifest.json'
+        manifest = f'{DESIGN}/manifest.json'
         command = f'"python", "{PROOF}"'
         undo = self.mutate(manifest, command, f'{command}, "--rlimit", "1"')
         item, _ = self.verify('not_run')

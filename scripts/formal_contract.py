@@ -6,17 +6,72 @@ import math
 import re
 from collections import Counter
 from datetime import datetime
+from pathlib import Path
 
 
 LEVELS = ('direct', 'partial', 'none', 'unclassified')
 STATUSES = ('passed', 'failed', 'not_run')
 RESULT_OPTIONS = {'reason', 'replay', 'test_ids', 'tool_observations'}
 SUBSYSTEM = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]*')
+FORMAL = Path('tests/formal')
+PROJECT_SKILLS = Path('.agents/skills')
 REACH_FIELDS = {'depth': 'model', 'max_sequence': 'generated'}
 MINIMUM_FIELDS = {'cases', 'depth_limit', 'sequence_limit', 'concurrency', *REACH_FIELDS}
 CASE_TIMES = {'setup_ns', 'judge_ns'}
 REQUIRED_STAT = {'generated': 'cases', 'model': 'states', 'proof': 'proofs'}
 HIT_FIELDS = {'generated': ('required_classes', 'class_hits'), 'model': ('required_states', 'state_hits')}
+
+
+def design_target(subsystem, skill):
+    """Group IDs, unlike paths, are shared by receipts, measurements and archived code reviews."""
+    if subsystem is not None:
+        if not SUBSYSTEM.fullmatch(subsystem):
+            raise ValueError(f'잘못된 서브시스템 이름: {subsystem}')
+        return f'verify-{subsystem}'
+    if skill is not None and not skill.startswith('verify-'):
+        raise ValueError(f'잘못된 설계 검증 묶음 ID: {skill}')
+    return skill
+
+
+def design_group(folder):
+    if folder.parent.parts[-2:] == FORMAL.parts:
+        return design_target(folder.name, None)
+    if folder.parent.parts[-2:] == PROJECT_SKILLS.parts and folder.name.startswith('verify-'):
+        return folder.name
+    raise ValueError(f'잘못된 설계 검증 경로: {folder}')
+
+
+def design_folders(root=Path('.'), *, registering=None, guides=None):
+    """Discover owners even when a manifest went missing. Never choose between two owners."""
+    base = root / FORMAL
+    if (base / 'manifest.json').exists() or (base / 'coverage.json').exists():
+        raise ValueError(f'{base}: manifest.json과 coverage.json은 서브시스템 폴더에 두세요')
+    owners = {}
+
+    def register(folder):
+        name = design_group(folder)
+        if name in owners and owners[name] != folder:
+            raise ValueError(f'설계 검증 묶음 중복 {name}: {owners[name]} / {folder}')
+        owners[name] = folder
+
+    if registering is not None:
+        register(registering)
+    for folder in base.glob('*'):
+        if folder.is_dir():
+            register(folder)
+    for folder in (root / PROJECT_SKILLS).glob('verify-*'):
+        if not folder.is_dir() or folder == registering:
+            continue
+        # An optional guide may be removed locally, leaving an empty directory next to the model.
+        if not (folder / 'manifest.json').exists() and (
+                folder.name in owners or (folder / 'SKILL.md').is_file()):
+            if all(p.is_dir() or p.suffix == '.md' or p == folder / 'agents/openai.yaml'
+                   for p in folder.rglob('*')):
+                if guides is not None:
+                    guides.add(folder)
+                continue
+        register(folder)
+    return dict(sorted(owners.items()))
 
 
 def unique_keys(pairs):

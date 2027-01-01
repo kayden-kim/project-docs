@@ -15,7 +15,7 @@ import subprocess
 import sys
 import unittest
 
-from test_formal_tools import NATIVE, DeploymentCase, java
+from test_formal_tools import DESIGN, NATIVE, DeploymentCase, java
 
 
 # Main EXTENDS Step, which reaches Bound only through INSTANCE.
@@ -40,7 +40,7 @@ Advance(x) == IF x < Limit THEN x + 1 ELSE 0
     'model/Main.cfg': 'SPECIFICATION Spec\nINVARIANT Bounded\n',
 }
 ADAPTER = 'tests/native/tlc_check.py'
-MANIFEST = '.agents/skills/verify-example/manifest.json'
+MANIFEST = f'{DESIGN}/manifest.json'
 
 
 class IsolatedTlc(DeploymentCase):

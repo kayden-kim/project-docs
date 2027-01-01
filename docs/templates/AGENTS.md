@@ -17,7 +17,7 @@
 | `DESIGN.template.md` | [design](../design/AGENTS.md) |
 | `coding-convention.template.md`, `frontend.template.md` | [conventions](../conventions/AGENTS.md) |
 | `how-to.template.md` | [how-to](../how-to/AGENTS.md) |
-| [formal-manifest.template.json](formal-manifest.template.json) | [형식 검증 스킬](../how-to/AGENTS.md#형식-검증-선택-실행)의 `manifest.json`. [공통 v1 스키마](formal-manifest.v1.schema.json)는 복제하지 않고 모든 스킬이 공유한다. |
+| [formal-manifest.template.json](formal-manifest.template.json) | [서브시스템별 설계 검증](../how-to/AGENTS.md#서브시스템별-설계-검증)의 `tests/formal/<이름>/manifest.json`. [공통 v1 스키마](formal-manifest.v1.schema.json)는 복제하지 않고 설계·구현 검사가 공유한다. |
 | [properties-manifest.template.json](properties-manifest.template.json) | [구현 속성 테스트](../how-to/AGENTS.md#설계-검증과-구현-속성-테스트)의 `tests/properties/<이름>/manifest.json`과 선택적 `extended.json`. 공통 묶음은 `tests/properties/` 바로 아래에 둔다. 설계와 같은 v1 스키마를 쓴다. |
 | [formal-coverage.template.json](formal-coverage.template.json) | [채택 시나리오와 검증 규칙](../AGENTS.md#형식-검증-커버리지)을 연결하는 루트 `formal-coverage.json`. 실행 명세와 구분한다. |
 | [formal-mutations.template.json](formal-mutations.template.json) | [결함 주입 결과](../how-to/AGENTS.md#결함-주입-결과-집계)를 수집하는 도구의 출력 예시. 정상 검사 결과와 별도로 관리한다. |

@@ -39,7 +39,7 @@ FEATURES = {
     'formal-coverage': REPORT,
     'formal-verify': (*RUNNER, *REPORT, 'scripts/formal_verify.py'),
     'formal-impact': (*RUNNER, *REPORT, 'scripts/formal_sync.py', 'scripts/formal_impact.py'),
-    'formal-sync': ('scripts/formal_sync.py',),
+    'formal-sync': ('scripts/formal_contract.py', 'scripts/formal_sync.py'),
     'python': (*RUNNER, 'scripts/formal_python.py'),
     'native': (*RUNNER, 'scripts/formal_native.py'),
     'tlc': (*RUNNER, 'tests/native/tlc_check.py'),
@@ -109,7 +109,7 @@ def local(root, name):
     return normalized(path.read_bytes()) if path.exists() else None
 
 
-def read_lock(data):
+def read_lock(data, *, installing=False):
     record = json.loads(data)
     if not isinstance(record, dict) or record.keys() != {'version', 'commit', 'features', 'sha256'} or (
             type(record['version']) is not int or record['version'] != 1):
@@ -119,7 +119,12 @@ def read_lock(data):
             or not features or not all(isinstance(name, str) and name in FEATURES for name in features)
             or features != sorted(set(features))):
         raise ValueError(f'{LOCK}: 커밋 또는 기능 목록 오류')
-    if (not isinstance(saved, dict) or saved.keys() != paths(features)
+    expected = paths(features)
+    # A sync-only installation previously shipped without the shared contract. Only an upgrade
+    # can extend that complete old file set; checks and diagnostics require the current set.
+    if installing and features == ['formal-sync'] and isinstance(saved, dict) and 'scripts/formal_contract.py' not in saved:
+        expected.remove('scripts/formal_contract.py')
+    if (not isinstance(saved, dict) or saved.keys() != expected
             or not all(isinstance(digest, str) and re.fullmatch('[a-f0-9]{64}', digest) for digest in saved.values())):
         raise ValueError(f'{LOCK}: 필요한 파일 목록 또는 SHA-256 불일치')
     return record
@@ -461,7 +466,7 @@ def main():
             raise ValueError('전체 커밋 ID가 필요합니다')
         root = args.project.resolve(strict=True)
         data = local(root, LOCK)
-        previous = read_lock(data) if data is not None else None
+        previous = read_lock(data, installing=args.action == 'install') if data is not None else None
         if args.action == 'install':
             return install(root, previous, args)
         if args.action == 'diagnose':

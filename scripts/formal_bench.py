@@ -9,6 +9,7 @@ import argparse
 from collections import defaultdict
 from contextlib import chdir
 from datetime import datetime
+from itertools import chain
 import hashlib
 import heapq
 import json
@@ -229,14 +230,12 @@ def impact(tree, paths, validator, top=10, report=None):
     groups, owners = [], defaultdict(lambda: [0, 0])
     group_count = total_commands = 0
     checks, commands = {}, {}
-    folders = [p.parent for p in formal.SKILLS.glob('verify-*/manifest.json')]
-    for folder in [*folders, *formal.property_folders()]:
+    models = formal.design_folders()
+    properties = ((formal.property_group(folder), folder) for folder in formal.property_folders())
+    for name, folder in chain(models.items(), properties):
         data = formal.manifest(folder, validator)
         selected = formal.inputs(folder, data, tree)
         implementation = folder.is_relative_to(formal.PROPERTIES)
-        name = folder.name
-        if implementation:
-            name = (Path('properties') / folder.relative_to(formal.PROPERTIES)).as_posix()
         formal.register_commands(data, name, implementation, checks, commands)
         group_count += 1
         total_commands += len(data['commands'])

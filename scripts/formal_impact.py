@@ -18,7 +18,7 @@ if __name__ == '__main__':
 
 import formal
 import formal_sync
-from formal_contract import catalog, read, unique_ids
+from formal_contract import FORMAL, PROJECT_SKILLS, catalog, design_folders, read, unique_ids
 from formal_coverage import DEFAULT_OUTPUT, adopted_scenarios, report
 
 AXES = {'formal': 'design', 'properties': 'implementation'}
@@ -136,25 +136,27 @@ def manifests(files, required):
     found = {}
     owners, commands, extended_owners, extended_commands = {}, {}, {}, {}
 
-    def add(folder, filename, tier, data, inputs):
-        found[(folder / filename).as_posix()] = {'folder': folder, 'tier': tier,
+    def add(folder, filename, tier, scope, group, data, inputs):
+        found[(folder / filename).as_posix()] = {'folder': folder, 'tier': tier, 'scope': scope, 'group': group,
                                                 'checks': set(data['commands']), 'inputs': inputs}
 
-    for folder in sorted(path for path in formal.SKILLS.glob('verify-*') if path.is_dir()):
+    for group, folder in design_folders().items():
         data = formal.manifest(folder, validator)
-        formal.register_commands(data, folder.name, False, owners, commands)
-        add(folder, 'manifest.json', 'main', data, set(data['inputs']) | formal.implicit_inputs(folder, files))
+        formal.register_commands(data, group, False, owners, commands)
+        add(folder, 'manifest.json', 'main', 'formal', group, data,
+            set(data['inputs']) | formal.implicit_inputs(folder, files))
     for folder in formal.property_folders():
         data = formal.manifest(folder, validator)
-        formal.register_commands(data, formal.property_group(folder), True, owners, commands)
+        group = formal.property_group(folder)
+        formal.register_commands(data, group, True, owners, commands)
         inputs = set(data['inputs']) | formal.implicit_inputs(folder, files)
-        add(folder, 'manifest.json', 'main', data, inputs)
+        add(folder, 'manifest.json', 'main', 'properties', group, data, inputs)
         if (folder / 'extended.json').exists():
             extra = formal.manifest(folder, validator, 'extended.json')
             formal.require_extension_ids(extra['commands'], data['commands'], required)
-            formal.register_commands(extra, formal.property_group(folder, extended=True), True,
-                                     extended_owners, extended_commands)
-            add(folder, 'extended.json', 'extended', extra,
+            group = formal.property_group(folder, extended=True)
+            formal.register_commands(extra, group, True, extended_owners, extended_commands)
+            add(folder, 'extended.json', 'extended', 'properties-extended', group, extra,
                 inputs | set(extra['inputs']) | {(folder / 'extended.json').as_posix()})
     return found
 
@@ -166,10 +168,10 @@ def repo_path(value, where):
     return path.as_posix()
 
 
-def coverage_records(skills):
-    """Return {skill folder: covers or None} with the path rules that formal-sync applies."""
+def coverage_records(folders):
+    """Return {group ID: covers or None} with the path rules that formal-sync applies."""
     records = {}
-    for folder in skills:
+    for group, folder in folders.items():
         source = folder / 'coverage.json'
         data = read(source) if source.is_file() else {}
         if not isinstance(data, dict):
@@ -184,7 +186,7 @@ def coverage_records(skills):
                 entries.append(formal_sync.cover(entry))
             except ValueError as error:
                 raise ValueError(f'{where}: {error}') from error
-        records[folder] = entries
+        records[group] = entries
     return records
 
 
@@ -206,13 +208,8 @@ def maintenance(owned, selected, specs, code_maps, locations, baseline, linked):
     inputs = sorted(name for name in inputs if not name.startswith(('.work/reports/', './.work/reports/')))
     receipts = {}
     for name in selected:
-        folder = owned[name]['folder']
-        if folder.is_relative_to(formal.SKILLS):
-            scope, group = 'formal', folder.name
-        else:
-            group = formal.property_group(folder, extended=owned[name]['tier'] == 'extended')
-            scope = group.partition('/')[0]
-        receipts.setdefault(scope, set()).add((formal.OUTPUT / group / 'last.json').as_posix())
+        row = owned[name]
+        receipts.setdefault(row['scope'], set()).add((formal.OUTPUT / row['group'] / 'last.json').as_posix())
     generated = [{'scope': scope, 'refresh': f'just {scope}',
                   'paths': [(formal.OUTPUT / f'{scope}.json').as_posix(), *sorted(paths)]}
                  for scope, paths in sorted(receipts.items())]
@@ -237,9 +234,8 @@ def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None, s
     versions = [current, previous] if previous else [current]
     files = formal.Workspace()
     owned = manifests(files, current.required)
-    records = coverage_records(sorted({m['folder'] for m in owned.values()
-                                       if m['folder'].is_relative_to(formal.SKILLS)}))
-    skill_checks = {folder: owned[(folder / 'manifest.json').as_posix()]['checks'] for folder in records}
+    designs = {m['group']: m for m in owned.values() if m['scope'] == 'formal'}
+    records = coverage_records({group: m['folder'] for group, m in designs.items()})
 
     all_keys = set().union(*(v.rows for v in versions))
     all_tags = set().union(*(v.tags for v in versions))
@@ -287,18 +283,25 @@ def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None, s
         covered.update([renames[path] for path in covered if path in renames])
         inputs = {entry for manifest in owned.values() for entry in manifest['inputs']}
         # Only changed product code that a record or manifest declares starts a caller search.
+        verification = tuple(f'{home.as_posix()}/' for home in (FORMAL, PROJECT_SKILLS))
         sources = [item for path, item in sorted(delta.items())
-                   if not path.startswith(f'{formal.SKILLS.as_posix()}/')
+                   if not path.startswith(verification)
                    and (path in covered or item.get('old_path') in covered
                         or any(related(entry, path) for entry in inputs))]
         callers, omitted = formal_sync.find_callers(repository, repository.tree(since), sources, changed, covered)
     for path in sorted(changed.union(selected_paths)):
         matched = False
+        removed = path in changed and not (root / path).exists()
         for manifest in owned.values():
-            folder = manifest['folder']
-            # A removed model file is absent from implicit_inputs in the current checkout.
-            in_skill = folder.is_relative_to(formal.SKILLS) and path.startswith(folder.as_posix() + '/')
-            implicit = in_skill and path[len(folder.as_posix()) + 1:] not in ('SKILL.md', 'coverage.json')
+            # A removed model file is absent from implicit_inputs in the current checkout. The group ID
+            # survives a move between the two asset locations, so its removed files still belong to it.
+            homes = ()
+            if manifest['scope'] == 'formal':
+                group = manifest['group']
+                homes = ((FORMAL / group.removeprefix('verify-'), PROJECT_SKILLS / group) if removed
+                         else (manifest['folder'],))
+            home = next((f'{h.as_posix()}/' for h in homes if path.startswith(f'{h.as_posix()}/')), None)
+            implicit = home is not None and path.removeprefix(home) not in ('SKILL.md', 'coverage.json')
             if (implicit or related(formal.MANIFEST_SCHEMA.as_posix(), path)
                     or any(related(entry, path) for entry in manifest['inputs'])):
                 matched = True
@@ -306,16 +309,16 @@ def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None, s
                 if path in changed:
                     for check in manifest['checks']:
                         review_inputs.setdefault(check, set()).add(path)
-            elif in_skill:
+            elif home is not None:
                 matched = True
                 seeds.update(manifest['checks'])
-        for folder, entries in records.items():
+        for group, entries in records.items():
             for entry in entries or ():
                 if entry['path'] == path or entry['path'].startswith(path + '/'):
                     matched = True
-                    ids, labels = skill_checks[folder], set(entry['checks'])
+                    ids, labels = designs[group]['checks'], set(entry['checks'])
                     hits = {check for check in ids if labels & labels_of([check])}
-                    # An unknown label cannot narrow the skill: keep every check of it.
+                    # An unknown label cannot narrow the model group: keep every check of it.
                     seeds.update(hits if hits and not labels - labels_of(ids) else ids)
         for tag in all_tags:
             spec = spec_of(tag)
@@ -423,7 +426,7 @@ def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None, s
         tests = set(current.data['check_policy'].get(check, {}).get('test_ids', ()))
         old_tests = set(previous.data['check_policy'].get(check, {}).get('test_ids', ())) if previous else set()
         axis = version.axis[check] if version else (
-            'design' if owned[runs[0]]['folder'].is_relative_to(formal.SKILLS) else 'implementation')
+            'design' if owned[runs[0]]['scope'] == 'formal' else 'implementation')
         check_rows[check] = {
             'state': 'current' if version is current else 'removed' if version else 'unlinked',
             'axis': axis, 'kind': policy.get('kind'), 'rules': sorted(now),
@@ -455,13 +458,14 @@ def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None, s
     # An implementation-only change can still affect the observation mapped by its rule's model.
     related_design = {check for key in keys for check in current.checks(key, 'design')}
     locations, code_maps = [], []
-    for folder, entries in records.items():
-        selected = skill_checks[folder] & affected
-        related_checks = skill_checks[folder] & related_design
+    for group, entries in records.items():
+        group_checks = designs[group]['checks']
+        selected = group_checks & affected
+        related_checks = group_checks & related_design
         if not selected and not related_checks:
             continue
-        code_map = (folder / 'coverage.json').as_posix()
-        known, wanted = labels_of(skill_checks[folder]), labels_of(selected)
+        code_map = (designs[group]['folder'] / 'coverage.json').as_posix()
+        known, wanted = labels_of(group_checks), labels_of(selected)
         related_labels = labels_of(related_checks)
         count = len(locations)
         for entry in entries or ():
@@ -474,13 +478,13 @@ def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None, s
             if match is None:
                 continue
             exists = entry['path'] in files.names
-            locations.append({'skill': folder.name, **entry, 'match': match, 'exists': exists})
+            locations.append({'skill': group, **entry, 'match': match, 'exists': exists})
             if not exists:
-                gaps.add(('missing_cover_path', f'{folder.name}: {entry["path"]}'))
+                gaps.add(('missing_cover_path', f'{group}: {entry["path"]}'))
             if match == 'unresolved':
-                gaps.add(('unresolved_cover_check', f'{folder.name}: {entry["path"]}'))
+                gaps.add(('unresolved_cover_check', f'{group}: {entry["path"]}'))
         if selected and len(locations) == count:
-            gaps.add(('no_coverage_record', folder.name))
+            gaps.add(('no_coverage_record', group))
         if (selected or len(locations) > count) and code_map in files.names:
             code_maps.append(code_map)
 

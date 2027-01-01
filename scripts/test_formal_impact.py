@@ -26,6 +26,7 @@ from test_formal_workspace import ci_checkout
 ROOT = Path(__file__).resolve().parents[1]
 ORDERS = '.agents/skills/verify-orders'
 PAYMENTS = '.agents/skills/verify-payments'
+INDEPENDENT = 'tests/formal/orders'
 MAIN = 'tests/properties/orders/manifest.json'
 EXTRA = 'tests/properties/orders/extended.json'
 SPEC = '''| 항목 | 값 |
@@ -318,6 +319,54 @@ class ImpactTest(unittest.TestCase):
         self.assertEqual(set(result['rules']), {'refund', 'refund/lost-reply'})
         self.assertEqual(set(result['checks']), {'orders/model', 'orders/prop'})
         self.assertEqual(result['maintenance']['review']['catalog'], ['formal-coverage.json'])
+
+    def test_independent_and_skill_owned_models_share_stable_group_ids(self):
+        shutil.move(ORDERS, INDEPENDENT)
+        # A guidance-only skill beside an independent model is not a second asset.
+        self.put(f'{ORDERS}/SKILL.md', 'guidance')
+        result = self.impact('--path', 'src/shared.py')
+        self.assertEqual(set(result['manifests']), {f'{INDEPENDENT}/manifest.json', f'{PAYMENTS}/manifest.json'})
+        self.assertEqual({row['skill'] for row in result['implementation_locations']}, {'verify-orders'})
+        self.assertEqual(self.gaps(result, 'no_coverage_record'), ['verify-payments'])
+        plan = result['maintenance']
+        self.assertEqual(plan['review']['code_maps'], [f'{INDEPENDENT}/coverage.json'])
+        self.assertEqual(plan['manifests'][f'{INDEPENDENT}/manifest.json'],
+                         f'just formal-manifest {INDEPENDENT}/manifest.json --check')
+        self.assertEqual(plan['generated'][0]['paths'], [
+            '.work/reports/formal/formal.json', '.work/reports/formal/verify-orders/last.json',
+            '.work/reports/formal/verify-payments/last.json'])
+
+        # Model files are inputs without being declared, and an unlinked check is still a design check.
+        model = self.impact('--path', f'{INDEPENDENT}/check.tla')
+        self.assertEqual(set(model['checks']), {'orders/model', 'orders/stale'})
+        self.assertEqual(model['checks']['orders/stale']['axis'], 'design')
+        # The other location is not an alias for this one.
+        self.run_query('--path', f'{ORDERS}/check.tla', expected=2)
+
+    def test_since_keeps_moved_and_removed_model_files_with_their_group(self):
+        self.put(f'{ORDERS}/helper.tla', 'helper')
+        subprocess.run(['git', 'add', '.'], check=True)
+        before = ci_checkout(Path.cwd(), os.environ.copy())['commit']
+        Path(INDEPENDENT).parent.mkdir(parents=True)
+        subprocess.run(['git', 'mv', ORDERS, INDEPENDENT], check=True)
+        subprocess.run(['git', 'rm', '-q', '-f', f'{INDEPENDENT}/helper.tla'], check=True)
+        result = self.impact('--since', before)
+        self.assertEqual(self.gaps(result, 'unowned_path'), [])
+        self.assertNotIn('pay/model', result['checks'])
+        paths = result['review_candidates']['orders/model']['paths']
+        self.assertLessEqual({f'{ORDERS}/check.tla', f'{INDEPENDENT}/check.tla', f'{ORDERS}/helper.tla'},
+                             set(paths))
+
+    def test_since_does_not_search_callers_of_model_code(self):
+        shutil.move(ORDERS, INDEPENDENT)
+        self.put(f'{INDEPENDENT}/model.py', 'def transition_order():\n    return 1\n')
+        self.put('src/other.py', 'from model import transition_order\ntransition_order()\n')
+        subprocess.run(['git', 'add', '.'], check=True)
+        before = ci_checkout(Path.cwd(), os.environ.copy())['commit']
+        self.put(f'{INDEPENDENT}/model.py', 'def transition_order():\n    return 2\n')
+        result = self.impact('--since', before)
+        self.assertEqual(result['caller_candidates'], [])
+        self.assertIn('orders/model', result['checks'])
 
     def test_missing_ownership_stays_visible(self):
         unowned = self.impact('--path', 'README.md')

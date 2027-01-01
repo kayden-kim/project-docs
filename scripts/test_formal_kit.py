@@ -366,6 +366,29 @@ import 'formal-kit.just'
         self.write(LOCK, record)
         self.assertIn('목록', self.kit('check', code=2))
 
+    def test_sync_only_upgrade_reads_an_independent_code_map_without_the_runner(self):
+        self.install('formal-sync')
+        contract = 'scripts/formal_contract.py'
+        record = json.loads((self.root / LOCK).read_bytes())
+        # A previous sync-only bundle did not have the shared contract in its file set.
+        del record['sha256'][contract]
+        (self.root / contract).unlink()
+        self.write(LOCK, record)
+        self.assertIn('목록', self.kit('check', code=2))
+        self.install('formal-sync', commit=self.second)
+        self.command('just', 'formal-kit-check')
+        self.write('src/order.py', 'limit = 1')
+        self.command('git', 'update-index', '--add', '--', 'src/order.py')
+        before = ci_checkout(self.root, self.env.copy())['commit']
+        self.write('tests/formal/order/coverage.json', {'sync_commit': before, 'covers': [{'path': 'src/order.py'}]})
+        self.write('src/order.py', 'limit = 2')
+        # Exit 1 means review needed. just writes its own diagnostic to stderr in that case.
+        review = subprocess.run(['just', 'formal-sync', '--subsystem', 'order', '--json'],
+                                cwd=self.root, env=self.env, capture_output=True)
+        self.assertEqual(review.returncode, 1, review.stderr)
+        group, = json.loads(review.stdout)['skills']
+        self.assertEqual([entry['path'] for entry in group['mapped']], ['src/order.py'])
+
     def test_missing_recipe_import_and_modified_fragment_block_check(self):
         self.write('justfile', 'verify:\n    @echo local\n')
         self.install('formal-sync')

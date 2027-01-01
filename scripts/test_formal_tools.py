@@ -24,6 +24,7 @@ import unittest
 SCRIPTS = Path(__file__).resolve().parent
 NATIVE = SCRIPTS.parent / 'tests/native'
 SCHEMA = 'docs/templates/formal-manifest.v1.schema.json'
+DESIGN = 'tests/formal/example'
 RUNNER = ('formal', 'formal_workspace', 'formal_contract', 'formal_python')
 PROPTEST = '1.9.0'
 SERDE_JSON = '1.0.158'
@@ -91,7 +92,7 @@ class DeploymentCase(unittest.TestCase):
         row = {'id': 'accept-once', 'source': 'example', 'scenarios': ['example.md:SCN-1'],
                'description': '같은 요청은 한 번만 처리한다.'}
         if scope == 'formal':
-            folder = '.agents/skills/verify-example'
+            folder = DESIGN
             row.update(coverage='direct', checks=[self.check])
         else:
             folder = 'tests/properties'
@@ -293,12 +294,13 @@ serde_json = "={SERDE_JSON}"
         self.env['JAVA'] = binary
         self.env['PATH'] = os.pathsep.join((str(Path(binary).parent), self.env['PATH']))
         self.env.setdefault('TLA2TOOLS', str(Path.home() / '.cache/tlaplus/v1.7.4/tla2tools.jar'))
-        for name in ('Refund.tla', 'Refund.cfg', 'tlc_check.py'):
-            self.copy(NATIVE / name, f'tests/native/{name}')
+        model, config = f'{DESIGN}/model/Refund.tla', f'{DESIGN}/model/Refund.cfg'
+        self.copy(NATIVE / 'Refund.tla', model)
+        self.copy(NATIVE / 'Refund.cfg', config)
+        self.copy(NATIVE / 'tlc_check.py', 'tests/native/tlc_check.py')
         self.register(
-            'formal', ['python', 'tests/native/tlc_check.py', 'tests/native/Refund.tla', 'tests/native/Refund.cfg',
-                       '--reach', 'reply-lost=reply = "lost"'],
-            ['tests/native/Refund.tla', 'tests/native/Refund.cfg', 'tests/native/tlc_check.py'],
+            'formal', ['python', 'tests/native/tlc_check.py', model, config, '--reach', 'reply-lost=reply = "lost"'],
+            ['tests/native/tlc_check.py'],
             {'kind': 'model', 'required_states': {'reply-lost': 1},
              'required_predicates': ['AtMostOnce', 'DoneMeansRefunded']}, env=['TLA2TOOLS', 'JAVA'], tools=['java'])
         item, _ = self.verify('passed')
@@ -309,7 +311,7 @@ serde_json = "={SERDE_JSON}"
         self.assertEqual(workload['checked_predicates'], ['AtMostOnce', 'DoneMeansRefunded'])
 
         # Same graph and reach count, but a commented-out invariant is no longer checked.
-        undo = self.mutate('tests/native/Refund.cfg', 'AtMostOnce DoneMeansRefunded', r'DoneMeansRefunded \* AtMostOnce')
+        undo = self.mutate(config, 'AtMostOnce DoneMeansRefunded', r'DoneMeansRefunded \* AtMostOnce')
         item, log = self.verify('not_run')
         self.assertIn('No error has been found', log)
         self.assertIn('AtMostOnce', item['reason'])
@@ -318,7 +320,7 @@ serde_json = "={SERDE_JSON}"
         self.assertEqual(measured['checked_predicates'], ['DoneMeansRefunded'])
         undo()
 
-        undo = self.mutate('tests/native/Refund.cfg', 'Dedupe = TRUE', 'Dedupe = FALSE')
+        undo = self.mutate(config, 'Dedupe = TRUE', 'Dedupe = FALSE')
         item, _ = self.verify('failed')
         self.assertIn('Invariant AtMostOnce is violated', item['replay'])
         self.assertRegex(item['replay'], r'reply = "lost"(?s:.)*refunds = 2')
@@ -326,20 +328,20 @@ serde_json = "={SERDE_JSON}"
         undo()
 
         # TLC itself succeeds on a model in which no request is ever sent.
-        undo = self.mutate('tests/native/Refund.cfg', 'MaxSends = 3', 'MaxSends = 0')
+        undo = self.mutate(config, 'MaxSends = 3', 'MaxSends = 0')
         item, log = self.verify('not_run')
         self.assertIn('No error has been found', log)
         self.assertIn('state_hits.reply-lost', item['reason'])
         undo()
 
-        manifest = '.agents/skills/verify-example/manifest.json'
+        manifest = f'{DESIGN}/manifest.json'
         for extra, reason in (('reply-lost=reply = \\"sent\\"', '이름 중복'), ('reply-sent', 'NAME=variable = value')):
             undo = self.mutate(manifest, '"--reach", ', f'"--reach", "{extra}", "--reach", ')
             item, _ = self.verify('not_run')
             self.assertIn(reason, item['reason'])
             undo()
 
-        undo = self.mutate('tests/native/Refund.cfg', 'AtMostOnce DoneMeansRefunded', 'Missing')
+        undo = self.mutate(config, 'AtMostOnce DoneMeansRefunded', 'Missing')
         item, _ = self.verify('not_run')
         self.assertIn('TLC 판정 없음', item['reason'])
         undo()

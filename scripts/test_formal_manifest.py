@@ -23,8 +23,8 @@ import formal_manifest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL = '.agents/skills/verify-order/manifest.json'
-ENTRY = '.agents/skills/verify-order/check.py'
+MODEL = 'tests/formal/order/manifest.json'
+ENTRY = 'tests/formal/order/model/check.py'
 BASE = 'tests/properties/orders/manifest.json'
 EXTRA = 'tests/properties/orders/extended.json'
 PYTHON = 'scripts/formal_python.py'
@@ -82,7 +82,6 @@ class GenerationTest(unittest.TestCase):
         self.assertIn('rule.py', self.invoke(formal.main, '--plan'))
 
     def test_commands_export_and_extension_inherit_actual_base_inputs(self):
-        Path('tests').mkdir()
         Path('tests/limit.py').write_text('''import os, sys, unittest
 from pathlib import Path
 from rule import limit
@@ -132,7 +131,6 @@ class Cases(unittest.TestCase):
         self.assertFalse(Path(EXTRA).exists())
 
     def test_suite_requires_every_file_even_without_observation(self):
-        Path('tests').mkdir()
         files = ('tests/a.py', 'tests/b.py')
         Path(files[0]).write_text('import unittest')
         args = ('--add', 'paired', sys.executable, PYTHON, '--no-reuse', '--suite', *files, '--', '--extended')
@@ -199,7 +197,6 @@ class Cases(unittest.TestCase):
             formal_bench.measure(Path.cwd(), ['ignored.txt'])
 
     def test_benchmark_attributes_only_matching_measured_checks_from_one_report(self):
-        Path('tests').mkdir()
         Path('refund.txt').write_text('1')
         for name in ('order', 'refund'):
             Path(f'tests/{name}.py').write_text(f'''import unittest
@@ -283,7 +280,6 @@ class Cases(unittest.TestCase):
             analyze('.work/broken.json')
 
     def test_native_commands_preserve_arguments_and_infer_tools_without_execution(self):
-        Path('tests').mkdir()
         Path('tests/order test.mjs').write_text('')
         commands = {'node': ['python', NATIVE, 'node', '--', 'node', '--test', 'tests/order test.mjs'],
                     'rust': ['python', NATIVE, 'rust', '--', 'cargo', 'test', '--test', 'orders'],
@@ -302,7 +298,7 @@ class Cases(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'node 없음')
     def test_native_observation_adds_inputs_but_never_enables_reuse(self):
         # This project has only an implementation check, not a model awaiting a manifest.
-        shutil.rmtree(Path(ENTRY).parent)
+        shutil.rmtree(Path(MODEL).parent)
         Path('amount.mjs').write_text('''
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -358,7 +354,7 @@ test('amount', () => {
 
     @unittest.skipUnless(shutil.which('node'), 'node 없음')
     def test_changed_selection_needs_reviewed_native_mode_and_live_module_evidence(self):
-        shutil.rmtree(Path(ENTRY).parent)
+        shutil.rmtree(Path(MODEL).parent)
         Path('limit.mjs').write_text('export const limit = 4;')
         Path('amount.test.mjs').write_text('''
 import {test} from 'node:test';
@@ -405,6 +401,21 @@ test('amount', () => {
                                'import threading; threading.Event().wait(30)', expected=2)
         self.assertIn('제한 시간', output)
         self.assertFalse(Path(MODEL).exists())
+
+    def test_generation_refuses_a_second_owner_even_before_the_folder_exists(self):
+        self.generate(MODEL, '--add', 'limit', sys.executable, PYTHON, ENTRY)
+        for path, check in (('.agents/skills/verify-order/manifest.json', 'other'),
+                            ('.agents/skills/verify-other/manifest.json', 'limit'),
+                            ('tests/formal/order/model/manifest.json', 'other'),
+                            ('tests/formal/manifest.json', 'other'),
+                            ('tests/formal/-wrong/manifest.json', 'other')):
+            with self.subTest(path=path):
+                self.generate(path, '--add', check, 'tool', expected=2)
+                self.assertFalse(Path(path).exists())
+        self.generate('.agents/skills/verify-other/manifest.json', '--add', 'other', 'tool')
+        self.assertIn('verify-other', self.generate('tests/formal/other/manifest.json',
+                                                   '--add', 'third', 'tool', expected=2))
+        self.assertFalse(Path('tests/formal/other').exists())
 
     def test_invalid_inputs_and_ambiguous_checks_leave_no_manifest(self):
         self.generate(MODEL, '--add', 'limit', sys.executable, PYTHON, ENTRY)

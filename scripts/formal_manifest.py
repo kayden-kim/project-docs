@@ -14,12 +14,14 @@ import tempfile
 
 sys.dont_write_bytecode = True
 import formal
+from formal_contract import FORMAL, PROJECT_SKILLS, design_folders, design_group
 
 
 def scope_for(path):
     if path.anchor or '..' in path.parts or path.is_symlink() or path.resolve() != Path.cwd().resolve() / path:
         raise ValueError('명세는 연결 경로가 아닌 저장소 안의 상대 경로로 지정하세요')
-    if re.fullmatch(r'\.agents/skills/verify-[^/]+/manifest\.json', path.as_posix()):
+    if path.name == 'manifest.json' and path.parent.parent in (FORMAL, PROJECT_SKILLS):
+        design_group(path.parent)
         return 'formal'
     if re.fullmatch(r'tests/properties/(?:[A-Za-z0-9][A-Za-z0-9_-]*/)?(manifest|extended)\.json', path.as_posix()):
         return 'properties' if path.name == 'manifest.json' else 'properties-extended'
@@ -29,13 +31,15 @@ def scope_for(path):
 def check_commands(path, data, validator):
     # Extended checks can reuse a base check ID, but not another extended check's ID.
     owners, commands = {}, {}
-    paths = sorted(formal.SKILLS.glob('verify-*/manifest.json'))
+    implementation = path.is_relative_to(formal.PROPERTIES)
+    models = design_folders(registering=None if implementation else path.parent)
+    paths = [folder / 'manifest.json' for folder in models.values()]
     paths.extend(folder / path.name for folder in formal.property_folders())
     for other in paths:
         if other != path and other.is_file():
             existing = formal.manifest(other.parent, validator, other.name)
             formal.register_commands(existing, other, other.is_relative_to(formal.PROPERTIES), owners, commands)
-    formal.register_commands(data, path, path.is_relative_to(formal.PROPERTIES), owners, commands)
+    formal.register_commands(data, path, implementation, owners, commands)
 
 
 def observe(commands, env, scope, contracts, *, partial):

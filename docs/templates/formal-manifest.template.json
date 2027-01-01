@@ -4,7 +4,7 @@
   "env": ["MARKET"],
   "tools": [],
   "commands": {
-    "cancel/concurrent/RefundOnce": ["python", "scripts/formal_python.py", ".agents/skills/verify-cancel/check.py", "concurrent"],
-    "cancel/retry/RefundOnce": ["python", "scripts/formal_python.py", ".agents/skills/verify-cancel/check.py", "retry"]
+    "cancel/concurrent/RefundOnce": ["python", "scripts/formal_python.py", "tests/formal/cancel/model/check.py", "concurrent"],
+    "cancel/retry/RefundOnce": ["python", "scripts/formal_python.py", "tests/formal/cancel/model/check.py", "retry"]
   }
 }

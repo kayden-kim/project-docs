@@ -60,8 +60,8 @@ class CopyTest(unittest.TestCase):
 
     def test_model_and_manifest_generator_without_aggregation_tools(self):
         self.install((*RUNNER, 'formal_manifest'), 'formal', 'formal-manifest')
-        folder = '.agents/skills/verify-refund'
-        self.write(f'{folder}/check.py', '''import json, os
+        folder = 'tests/formal/refund'
+        self.write(f'{folder}/model/check.py', '''import json, os
 from pathlib import Path
 states = {0}
 for _ in range(2):
@@ -71,8 +71,8 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text(json.dumps({'states': len(states)
 ''')
         manifest = f'{folder}/manifest.json'
         self.just('formal-manifest', manifest, '--observe', '--add', 'refund', 'python',
-                  'scripts/formal_python.py', f'{folder}/check.py')
-        self.just('formal')
+                  'scripts/formal_python.py', f'{folder}/model/check.py')
+        self.just('formal', '--subsystem', 'refund')
         receipt = json.loads((self.root / '.work/reports/formal/formal.json').read_bytes())
         self.assertEqual(receipt['results']['refund']['run']['workload']['states'], 2)
 

@@ -1,6 +1,7 @@
-"""List what to re-review since each verification skill's sync_commit. Reads only; judges nothing.
+"""List what to re-review since each verification target's sync_commit. Reads only; judges nothing.
 
-.agents/skills/verify-*/coverage.json:
+tests/formal/<name>/coverage.json or .agents/skills/verify-<name>/coverage.json, both with the ID
+verify-<name>; one name in both places is an error:
   {"sync_commit": "<commit id>",
    "covers": [{"path": "src/a.py", "symbols": ["Order.cancel"], "checks": ["RefundOnce"]}]}
 Other keys are ignored. Exit: 0 nothing changed, 1 review candidates, 2 could not determine.
@@ -38,14 +39,19 @@ import re
 import subprocess
 import sys
 
-SKILLS = '.agents/skills'
+sys.dont_write_bytecode = True  # Reads only: a __pycache__ would show up as a change in the reviewed tree.
+
+from formal_contract import FORMAL, PROJECT_SKILLS, design_folders, design_target
+
 CODES = {'clean': 0, 'review': 1, 'error': 2}
 CHANGES = {'modified': '수정', 'added': '추가', 'deleted': '삭제', 'renamed': '이동'}
 ROLES = {'caller': '호출자', 'observation': '최종 관찰 지점'}
 LAYERS = {'committed': '커밋', 'staged': '스테이징', 'unstaged': '미스테이징', 'untracked': '미추적'}
 NOTE = '검토 후보만 추립니다. 모델과 코드의 의미 일치는 판정하지 않으며 sync_commit을 바꾸지 않습니다.'
 EVALUATION_NOTE = '의미 일치는 verdicts만 따릅니다. 블라인드 검토와 사람의 정답 확인은 선언이며 검사하지 않습니다.'
-RECORDS = re.compile(re.escape(SKILLS) + r'/verify-[^/]+/coverage\.json')
+# Models and their harnesses call product code to check it; they are not product callers.
+MODEL_ROOTS = (f'{FORMAL.as_posix()}/', f'{PROJECT_SKILLS.as_posix()}/verify-')
+RECORDS = re.compile(rf'(?:{"|".join(map(re.escape, MODEL_ROOTS))})[^/]+/coverage\.json')
 # Languages whose definitions and calls the caller search can read.
 FAMILIES = {'python': ('.py', '.pyi'),
             'script': ('.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts', '.vue', '.svelte'),
@@ -417,7 +423,7 @@ def find_callers(repo, base, sources, skip, declared):
         for record in records[1:]:
             line, _, following = record.partition(b'\n')
             current, path = path, os.fsdecode(following)
-            if (current in skip or current.startswith(f'{SKILLS}/verify-')
+            if (current in skip or current.startswith(MODEL_ROOTS)
                     or not repo.work.get(current, ('',))[0].startswith('100')):
                 continue
             code = line.decode('utf-8', 'replace').strip()
@@ -504,14 +510,14 @@ def review_entry(repo, entry, base, changes, renames):
     return item
 
 
-def review_skill(repo, name):
+def review_skill(repo, name, folder):
     result = {'skill': name, 'status': 'error', 'sync_commit': None, 'covers': 0,
               'mapped': [], 'unmapped': [], 'caller_candidates': [], 'omitted_references': [],
               'unsupported': [], 'warnings': [], 'errors': []}
     try:
-        source = repo.root / SKILLS / name / 'coverage.json'
+        source = folder / 'coverage.json'
         if not source.is_file():
-            raise ValueError(f'{SKILLS}/{name}/coverage.json이 없습니다')
+            raise ValueError(f'{source.relative_to(repo.root).as_posix()}이 없습니다')
         data = json.loads(source.read_text(encoding='utf-8-sig'))
         if not isinstance(data, dict):
             raise ValueError('coverage.json은 객체여야 합니다')
@@ -543,7 +549,7 @@ def review_skill(repo, name):
             if isinstance(path, str):
                 covered.update((path, renames.get(path, path)))
         if unchanged and result['mapped']:
-            # An entry without labels applies to the whole skill. Do not expand transitively through a shared caller.
+            # An entry without labels applies to the whole target. Do not expand transitively through a shared caller.
             affected = {check for item in result['mapped'] for check in item['checks']}
             all_checks = any(not item['checks'] for item in result['mapped'])
             result['mapped'].extend(item for item in unchanged
@@ -568,16 +574,16 @@ def review(start, skill=None):
     report = {'version': 1, 'status': 'error', 'head': None, 'skills': [], 'errors': []}
     try:
         root = toplevel(start)
-        names = sorted(path.name for path in (root / SKILLS).glob('verify-*') if path.is_dir())
+        folders = design_folders(root)
         if skill is not None:
-            if skill not in names:
-                raise ValueError(f'검증 스킬이 없습니다: {skill}')
-            names = [skill]
+            if skill not in folders:
+                raise ValueError(f'검증 대상이 없습니다: {skill}')
+            folders = {skill: folders[skill]}
         report['status'] = 'clean'
-        if names:
+        if folders:
             repo = Repository(root)
             report['head'] = repo.head
-            report['skills'] = [review_skill(repo, name) for name in names]
+            report['skills'] = [review_skill(repo, name, folder) for name, folder in folders.items()]
             report['status'] = max((item['status'] for item in report['skills']), key=CODES.get)
     except (OSError, ValueError) as error:
         report['status'] = 'error'
@@ -657,7 +663,11 @@ def candidates(report, skill, before, after, changed, current):
         listed = {}
         for kind in ('mapped', 'unmapped'):
             for item in entry[kind]:
-                names = {item[key] for key in ('path', 'new_path', 'old_path') if key in item}
+                # Records are never changes under review, including ones an older report listed.
+                names = {item[key] for key in ('path', 'new_path', 'old_path')
+                         if key in item and not RECORDS.fullmatch(item[key])}
+                if not names:
+                    continue
                 if set(item['layers']) - {'committed'}:
                     raise ValueError(f'report에 커밋하지 않은 변경이 있습니다: {item["path"]}')
                 if item['change'] and not names & changed:
@@ -796,7 +806,7 @@ def evaluate(start, source):
                 item = evaluate_case(root, source.parent, case)
                 key = item['skill'], item['before'], item['after']
                 if key in seen:
-                    raise ValueError('같은 검증 스킬의 동일한 변경은 한 사례로 모으세요')
+                    raise ValueError('같은 검증 대상의 동일한 변경은 한 사례로 모으세요')
                 seen.add(key)
                 result['cases'].append(item)
             except (OSError, ValueError) as error:
@@ -839,7 +849,7 @@ def caller_lines(candidates, omitted):
 def render(report, detail):
     lines = [f'오류: {error}' for error in report['errors']]
     if not report['skills'] and not lines:
-        lines.append(f'대상 없음: {SKILLS}/verify-*가 없습니다')
+        lines.append(f'대상 없음: {FORMAL.as_posix()}/*와 {PROJECT_SKILLS.as_posix()}/verify-*에 검증 자산이 없습니다')
     for skill in report['skills']:
         status = {'clean': '변경 없음', 'review': '검토 후보', 'error': '확인 불가'}[skill['status']]
         if skill['status'] == 'review' and not skill['mapped']:
@@ -861,7 +871,7 @@ def render(report, detail):
             lines.append('  호출 후보 (이름 대조로 자동 발견, 선언한 대응·확인한 호출 아님)')
             lines.extend(f'    {line}' for line in callers)
         if unmapped := skill['unmapped']:
-            hint = '' if detail else f' (목록: --skill {skill["skill"]})'
+            hint = '' if detail else f' (목록: --subsystem {skill["skill"].removeprefix("verify-")})'
             lines.append(f'  매핑 밖 변경 {len(unmapped)}개. 새 호출자·쓰기 경로·스펙인지 확인하세요{hint}')
             if detail:
                 lines.extend('    ' + describe({**item, 'stale': False}) for item in unmapped)
@@ -872,20 +882,26 @@ def render(report, detail):
 def main(argv=None):
     parser = argparse.ArgumentParser(description='sync_commit 이후의 검토 후보를 읽기 전용으로 추립니다.',
                                      epilog='종료 코드: 0 변경 없음, 1 검토 후보, 2 확인 불가')
-    parser.add_argument('--skill', help='verify-로 시작하는 검증 스킬 이름')
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--subsystem', help=f'검증 대상 이름 ({FORMAL.as_posix()}/<이름> 또는 verify-<이름> 스킬)')
+    selection.add_argument('--skill', help='verify-로 시작하는 검증 대상 ID')
     parser.add_argument('--json', action='store_true', help='결정적인 JSON 출력')
     parser.add_argument('--evaluate', metavar='FILE',
                         help='알려진 과거 변경의 검토 결과를 평가 (템플릿 전용, 항상 JSON)')
     args = parser.parse_args(argv)
-    if args.evaluate and args.skill:
-        parser.error('--evaluate는 --skill과 함께 쓸 수 없습니다')
+    if args.evaluate and (args.skill is not None or args.subsystem is not None):
+        parser.error('--evaluate는 --subsystem, --skill과 함께 쓸 수 없습니다')
+    try:
+        target = design_target(args.subsystem, args.skill)
+    except ValueError as error:
+        parser.error(str(error))
     # File names may not be valid in the console code page.
     sys.stdout.reconfigure(encoding='utf-8', errors='backslashreplace')
-    report = evaluate(Path.cwd(), args.evaluate) if args.evaluate else review(Path.cwd(), args.skill)
+    report = evaluate(Path.cwd(), args.evaluate) if args.evaluate else review(Path.cwd(), target)
     if args.json or args.evaluate:
         print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
     else:
-        print(render(report, args.skill is not None))
+        print(render(report, target is not None))
     return CODES[report['status']]
 
 

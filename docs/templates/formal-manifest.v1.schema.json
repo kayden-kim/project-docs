@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "형식 검증 스킬 실행 명세 v1",
+  "title": "설계 검증과 구현 속성 테스트 실행 명세 v1",
   "type": "object",
   "required": ["schema_version", "inputs", "commands"],
   "additionalProperties": false,
   "properties": {
     "schema_version": {"type": "integer", "const": 1},
     "inputs": {
-      "description": "스킬 외부에서 읽는 파일·디렉터리. 저장소 루트 기준이며 구분자는 /다.",
+      "description": "검사에 필요한 파일·디렉터리. 저장소 루트 기준이며 구분자는 /다.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/text",
