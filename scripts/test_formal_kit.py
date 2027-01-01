@@ -309,6 +309,31 @@ import 'formal-kit.just'
         self.write('formal-coverage.json', '{}')
         self.kit('diagnose', self.root, code=2)
 
+    def test_diagnosis_distinguishes_configured_policy_from_absent_or_stale_evidence(self):
+        self.write('justfile', 'verify:\n    echo ran > marker\n')
+        self.rules(rules=['r'])
+        path = self.root / 'formal-coverage.json'
+        data = json.loads(path.read_bytes())
+        data['rules'].append({'id': 'unreviewed', 'description': 'retry', 'coverage': 'none',
+                              'source': 'orders', 'scenarios': [], 'basis': 'contract', 'note': 'no model'})
+        self.write('formal-coverage.json', data)
+        output = self.diagnose('not-installed', 1)
+        for note in ('보호: 규칙 1개', '설계 규칙: 미분류 0개 · 대응 없음 1개', '구현 규칙: 미분류 1개',
+                     'model · required_predicates 누락', 'unit · test_ids 누락', '집계 보고서 없음'):
+            self.assertIn(note, output)
+        report = '.work/reports/formal-coverage/summary.json'
+        self.write(report, {'inventory_hash': 'f' * 64})
+        self.assertIn('일치하는 보고서 없음', self.diagnose('not-installed', 1))
+        self.write(report, '{')
+        self.assertIn('읽을 수 없음', self.diagnose('not-installed', 1))
+        self.write(report, {'revision': 'v1', 'inventory_hash': hashlib.sha256(path.read_bytes()).hexdigest(),
+                            'rules': {'r': {'status': 'failed'}}, 'properties': {'rules': {'r': {'status': 'passed'}}},
+                            'scenario_execution': {'tests': {'not_reported': 3}, 'linked_without_checks': ['t']}})
+        output = self.diagnose('not-installed', 1)
+        self.assertIn('설계 규칙 통과 근거 없음 1개', output)
+        self.assertNotIn('구현 규칙 통과 근거 없음', output)
+        self.assertIn('규칙만 연결 1개 · 일반 시험 미제출 3개', output)
+
     def test_diagnosis_of_a_partial_installation_keeps_installed_features(self):
         self.rules()
         self.install('formal', 'formal-sync')

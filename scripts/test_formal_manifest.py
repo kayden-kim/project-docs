@@ -141,6 +141,16 @@ class Cases(unittest.TestCase):
         self.generate(BASE, *args)
         self.assertEqual(set(formal.read(Path(BASE))['inputs']), {PYTHON, *files})
 
+    def test_folder_suite_registers_only_the_modules_the_runner_will_execute(self):
+        folder = Path('tests/payments')
+        (folder / 'nested').mkdir(parents=True)
+        for name in ('test_credit.py', 'test_debit.py', 'helper.py', 'nested/test_other.py'):
+            (folder / name).write_text('import unittest')
+        self.generate(BASE, '--add', 'payments', sys.executable, PYTHON, '--suite', folder.as_posix(),
+                      '--modules', '2', '--tests', '5')
+        self.assertEqual(set(formal.read(Path(BASE))['inputs']),
+                         {PYTHON, 'tests/payments/test_credit.py', 'tests/payments/test_debit.py'})
+
     def test_no_reuse_keeps_entry_and_arguments_but_cannot_claim_complete_observation(self):
         args = ('--add', 'limit', sys.executable, PYTHON, '--no-reuse')
         self.generate(BASE, *args, expected=2)

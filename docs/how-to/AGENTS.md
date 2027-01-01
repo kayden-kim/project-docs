@@ -162,17 +162,21 @@
 
 규칙 목록이 있으면 `extended.json`의 각 검사 ID가 같은 폴더의 기본 명세와 목록의 구현 검사에 모두 있어야 한다. 확장 명세 생성·대조·관찰과 확장 계획·실행에서 확인한다. 일부 검사만 확장할 수 있고 명령 인수는 달라도 되지만 검사 종류·시험 ID·도달 조건·하한은 그대로 적용한다. 별도 ID로 등록한 확장은 기본 ID로 옮긴다. 같은 시험이 아니라면 먼저 기본 명세와 규칙 목록에 독립된 검사로 등록한다. 확장 결과로 기본 검사를 대신할 수 없다.
 
-도구가 명제별 실행 근거를 제공하면 `check_policy`에 `{"kind":"model","required_predicates":["AtMostOnce"]}`처럼 필수 명제를 지정한다. 실행기는 이름 대신 `FORMAL_COLLECT_PREDICATES=1`을 전달한다. 어댑터가 실제 평가한 이름을 `FORMAL_WORKLOAD`의 `checked_predicates` 배열에 기록한다. 이름은 각각 중복 없이 적고, 필수 목록은 비워 둘 수 없다. 추가 명제는 허용하지만 필수 명제가 빠지면 `not_run`이며 집계기도 통과를 거부한다. 반례로 조기 종료한 경우에는 위반 판정을 유지한다.
+보호 규칙이나 그 경계조건에 연결한 모델·증명에는 `check_policy`에 `{"kind":"model","required_predicates":["AtMostOnce"]}`처럼 필수 명제를 지정한다. 그 밖의 모델·증명은 선택 사항이다. 실행기는 이름 대신 `FORMAL_COLLECT_PREDICATES=1`을 전달한다. 어댑터가 실제 평가한 이름을 `FORMAL_WORKLOAD`의 `checked_predicates` 배열에 기록한다. 이름은 각각 중복 없이 적고, 필수 목록은 비워 둘 수 없다. 추가 명제는 허용한다. 이름을 수집하지 못하거나 필수 명제가 빠지면 건수를 채워도 `not_run`이며 집계기도 통과를 거부한다. 반례로 조기 종료한 경우에는 위반 판정을 유지한다.
 
 TLC 예시는 불변조건을 확인할 때 `-coverage 0`을 사용한다. 정상 종료 후 마지막 계측 보고서에서 이름과 양의 평가 건수가 확인된 불변조건만 센다. 설정 파일에 적힌 이름만으로는 부족하다.
 
 진행 조건은 별도 검사 ID로 실행한다. 예를 들어 `--temporal EveryRequestAcked`와 `{"kind":"model","required_predicates":["EveryRequestAcked"],"required_states":{"crash-before-ack":1}}`을 사용한다. 설정에 지정한 `PROPERTY`가 그 하나뿐이고 TLC가 시간 속성 검사를 수행하고 마친 근거가 있어야 한다. 요청별로 계속 가능한 단계가 언젠가 실행된다는 가정과 허용하는 장애 횟수를 명시한다. 공정성을 제거하거나 복구를 무한 반복하게 바꿨을 때 대기·순환 반례가 나오는지 확인한다.
 
-직접 증명에도 `{"kind":"proof","required_predicates":["RecordedKeyIsIgnored"]}`처럼 명제를 지정할 수 있다. 이때 `checked_predicates`에는 **증명에 성공한 명제만** 기록하고 이름 수가 `proofs`와 같아야 한다. 명제의 부정을 푸는 도구라면 `unsat`은 증명, `sat`은 반례, `unknown`은 판정 불가다. 모순된 전제에서 얻은 통과가 아닌지도 검토한다.
+직접 증명은 `{"kind":"proof","required_predicates":["RecordedKeyIsIgnored"]}`처럼 지정한다. `checked_predicates`에는 **증명에 성공한 명제만** 기록하고 이름 수가 `proofs`와 같아야 한다. 명제의 부정을 푸는 도구라면 `unsat`은 증명, `sat`은 반례, `unknown`은 판정 불가다. 모순된 전제에서 얻은 통과가 아닌지도 검토한다.
 
 하나의 구현 명령에서 특정 시험의 실행이 필수라면 `{"kind":"generated","test_ids":["Refund.test_once","Refund.test_retry"]}`처럼 그 명령의 전체 시험 ID를 적는다. 실행기는 `FORMAL_COLLECT_IDS=1`을 전달한다. 어댑터는 통과 시 `FORMAL_RESULT`의 `test_ids` 배열에 실제 수집한 이름을 기록한다. ID는 중복 없이 수집 건수와 맞고 등록한 집합과 같아야 한다. 이름만 바뀌어도 대조한다. 기대 목록을 결과로 복사하지 않는다.
 
 `protection.rules`로 보호한 규칙이나 그 경계조건에 연결한 `test`·`generated`는 **시험이 하나여도** `test_ids`가 필수다. 다른 규칙도 같은 검사를 쓰면 보호 조건을 따른다. 예: `{"kind":"test","test_ids":["Refund.test_once"]}`. 기존 프로젝트는 업데이트 전에 채택한 시험 이름을 확인해 등록한다. 바뀐 시험 이름을 그대로 복사하면 교체를 놓칠 수 있다. 목록 누락이나 ID 불일치가 있으면 실행기는 통과 대신 `not_run`을 기록하고 집계기는 외부의 통과 결과도 거부한다. 실제 반례는 `failed`로 남긴다.
+
+**한 명령이 여러 시험이나 명제를 실행할 때** 보호 규칙과 각 경계조건의 `checks` 옆에 `bindings`를 둔다. 설계는 해당 행, 구현은 그 행의 `properties` 안에 쓴다. 예를 들어 [예시 목록](../templates/formal-coverage.template.json)의 생성 검사에서 재시도만 담당하는 행은 `"bindings":{"orders/refund-once":["Refund.test_retry"]}`로 연결한다. `test_ids`나 `required_predicates`에 있는 이름만 고른다. 후보가 하나면 자동으로 연결하고, 여럿인데 선택하지 않으면 통과로 인정하지 않는다. 상위 규칙의 선택은 경계조건에 상속하지 않는다.
+
+선택한 시험의 분류별 하한은 `required_test_classes`에 한 번만 정한다. 보고서의 `binding_classes`는 그중 연결된 시험의 하한만 보여 준다. 묶음 전체의 `class_hits`로 개별 시험 도달을 대신하지 않는다. `--guard`는 같은 명령이라도 기존 행의 시험·명제 연결을 삭제하면 범위 축소로 판정한다. 이름은 같지만 단언이 달라질 수 있는 파일은 [재검토](#보호-규칙-재검토) 대상으로 지정한다.
 
 | 어댑터 | 시험 ID |
 | --- | --- |
@@ -261,6 +265,8 @@ TLC 예시는 불변조건을 확인할 때 `-coverage 0`을 사용한다. 정�
 
 Python에서는 같은 디렉터리에 있는 파일을 `python scripts/formal_python.py --suite tests/a.py tests/b.py`처럼 한 명령에 등록한다. 각 모듈에 같은 인수가 필요하면 파일 목록 뒤에 `--`를 넣고 이어서 적는다. 모델에는 사용하지 않는다.
 
+폴더 전체를 함께 관리한다면 `python scripts/formal_python.py --suite tests/orders --modules 2 --tests 5`처럼 하위 폴더 하나와 검토한 파일 수·전체 시험 수를 지정할 수 있다. 바로 아래 이름이 `test_`로 시작하고 `.py`로 끝나는 파일만 이름순으로 실행한다. 개수가 어긋나면 통과할 수 없다. 같은 개수의 교체는 이름으로 확인하므로 `test_ids`를 지우지 않는다. 파일 구성이 바뀌면 명세의 입력도 다시 대조한다.
+
 - `test_ids`와 `required_test_classes`에는 `tests/a.py::Amount.test_limit`처럼 저장소 기준 경로와 시험 이름을 쓴다. 모듈별 `FORMAL_WORKLOAD`의 `test_cases`와 `test_class_hits` 키에는 경로 없이 `Amount.test_limit`만 쓴다. 메서드가 하나면 `cases`로 판정 건수를 정할 수 있지만 필수 분류의 시험별 실측치는 직접 기록한다. 프로세스 종료 시점이 아니라 모듈의 시험이 끝나기 전에 기록한다.
 - 어댑터는 지정한 모듈마다 시험을 수집하고 중복·0건·건너뛰기를 확인한다. 명령에서 파일이 빠지거나 시험 자체가 삭제된 경우까지 잡으려면 규칙 목록의 `test_ids`에 필수 시험을 등록한다. 다른 모듈이 실행 오류여도 확인된 반례는 실패로 남긴다.
 - 생성 시험은 모든 모듈이 같은 항목을 기록해야 한다. `cases`, `test_cases`, `class_hits`, `test_class_hits`, `rejected`와 [측정한 시간](#속성-검사의-거절률과-시간)은 항목별로 더하고 `max_sequence`는 최댓값을 쓴다. 한도는 더하지 않는다.
@@ -278,6 +284,10 @@ Python에서는 같은 디렉터리에 있는 파일을 `python scripts/formal_p
 - 완료 순서와 관계없이 명세 순서로 결과를 모아 입력을 다시 대조한다. 병렬 실행 전후 같은 범위의 직접 실행 결과와 실패 전파를 비교한다. 설계는 `--fresh`로 재사용을 막고, `--plan`으로 선정 이유와 상한부터 확인한다. `metrics.jobs`는 실행 예정 수를 반영한 상한(실행 없음은 0), `metrics.serial`은 단독 실행으로 지정한 ID다. 동시 실행 시 개별 소요 시간의 합을 전체 시간으로 쓰지 않는다.
 
 ### 검증 실행 비용
+
+**먼저 느린 검사를 찾는다.** `formal_bench.py . --report .work/reports/formal/properties.json`의 `base_inputs.cost.hotspots`에서 상위 검사(`top`)와 종류별 합계(`by_kind`)를 확인한다. 비중의 분모는 이번에 직접 실행한 명령 시간의 합이다. 재사용·제외는 건수만 센다. 병렬 실행의 경과 시간이나 예상 절감률이 아니다. `unmatched`는 원본에는 있지만 현재 입력과 일치하지 않는 검사다. 목록 지문이 다르면 검사 종류는 추정하지 않는다.
+
+`top`의 `percent`는 해당 명령, `cumulative_percent`는 그 순위까지의 누적 비중이다. `FORMAL_WORKLOAD`에는 직접 측정한 나노초만 남긴다. 준비(`setup_ns`)와 판정(`judge_ns`)은 `cases`와 함께 세 항목을 모두 기록한다. 빌드(`build_ns`)와 대기(`wait_ns`)는 각각 선택 사항이며 Python 묶음에서는 모든 모듈이 측정한 항목만 합산한다. `phases`는 관측한 검사 수와 합계다. 미측정은 `null`이다. 명령 시간의 나머지를 특정 단계에 배정하거나 서로 겹치는 구간을 더하지 않는다.
 
 같은 커밋의 격리된 작업 트리에서 도구·명세·규칙 목록·병렬도와 전체 검사 범위를 고정한다. 실제 프로젝트의 일부 검사만 옮겼다면 원래 범위와 측정 범위를 함께 적는다. 다음 순서로 실행해 매번 종류별 원본을 덮어쓰기 전에 따로 보관한다. 실행 사이에 다른 검사를 끼우거나 단독 변경을 되돌리면 다음 표본의 기준이 달라진다.
 
@@ -376,6 +386,15 @@ Python에서는 같은 디렉터리에 있는 파일을 `python scripts/formal_p
 
 ### 제품 전체 검증 묶음의 평가
 
+제품 CI에서는 선택 기능 `ci-record`로 **이미 실행하는 명령**을 한 번만 감싼다. 재시도마다 다른 `FORMAL_CI_JOB_ID`와 환경별 `FORMAL_CI_LEG`를 설정한다. 명령 인수에 비밀값을 넣지 않는다. 예를 들어 제품의 기존 전체 빌드가 아래 Cargo 명령이면 다음과 같이 기록한다.
+
+```sh
+python scripts/formal_ci.py run build-rust --kind full-build --language rust --tools cargo,rustc -- cargo build --release --locked
+python scripts/formal_ci.py report .work/reports/ci --languages rust --output .work/reports/ci/summary.json
+```
+
+빈 캐시·준비된 캐시가 확인된 경우에만 `--cache cold`·`--cache warm`을 지정한다. 빌드와 시험을 분리할 수 없으면 `--kind verification`으로 전체만 기록한다. 종료 코드는 원래 명령을 따른다. 실패·중단 때도 `.work/reports/ci/`를 시도별로 보존한다. `report`에 여러 폴더를 전달하면 환경별 제품 빌드(`full_build`), 예제 명령(`fixture_commands`), 어댑터 회귀 시험(`adapter_regressions`)을 구분한다. `missing`은 미측정이다. `complete: false`나 `unreadable`이 있으면 해당 범위를 비교하지 않는다.
+
 제품에 검증을 도입한 효과를 **평가할 때만** 다음 자료를 모은다. 새 완료 조건이나 별도 시험 묶음을 만들지 않는다.
 
 1. 결과를 보기 전에 제품·커밋·실행 환경, 필수 명령과 검사 목록, 제외 범위를 고정한다. 제품의 기존 `just verify`나 CI를 그대로 실행한다. 실행별로 전체 작업의 시작·종료, 종료 코드, 하위 명령과 필수 시험 ID, 실패·미실행도 보관한다. 일부 검사만 옮겨 실행한 사본은 그 검사들의 표본이다.
@@ -385,6 +404,15 @@ Python에서는 같은 디렉터리에 있는 파일을 `python scripts/formal_p
 **여러 언어를 함께 쓰는 제품.** 실행기와 각 언어의 빌드 도구가 사용하는 동시 실행 상한을 따로 확인한다. 독립적인 검사만 병렬로 실행할 수 있을 때 제품의 `formal_evidence`에 `--jobs 2`처럼 고정한다(기본 1, 최대 32). 공유 DB나 출력 경로를 쓰는 검사는 `--serial 검사ID`로 분리한다. 독립성을 모르면 순차 실행한다. `metrics.jobs`는 실제 예정 건수로 제한한 상한이지 동시 실행 실측값이 아니다. 같은 제품·버전에서 빌드 캐시가 비었을 때와 준비됐을 때 각각 순차·병렬로 비교한다. 도구·잠금 파일, 빌드 명령과 캐시 적중 여부, 실제 시험 ID·판정 건수와 종료 코드를 실행 로그에서 대조한다. 빌드만 성공했거나 시험 결과까지 캐시에서 가져온 경우 새 시험 실행으로 세지 않는다.
 
 ### 검증 비용의 장기 추적
+
+`just formal-verify` 성공 직후, 다음 실행이 원본을 바꾸기 전에 아래처럼 보관한다. `--archive`는 완료 기록, 양쪽 실행 원본, 집계, 검사 로그와 제출한 일반 시험·변형 결과 JSON을 대조해 시도별로 한 번만 복사한다. 일반 시험·변형의 개별 로그는 따로 보관한다. 작업 트리 밖이나 Git에서 제외한 장소를 쓴다. 로그에 제품 출력이 포함될 수 있으므로 공유 전에 확인한다.
+
+```sh
+uv run --script scripts/formal_bench.py . --archive .work/reports/history --product shop --environment linux-jdk21-warm
+uv run --script scripts/formal_bench.py --trend .work/reports/history/properties.json
+```
+
+`--commit`과 `--builds`는 선택 사항이다. `--builds`에는 아래 `builds` 배열을 담은 파일을 지정한다. 각 축의 색인은 자동으로 갱신한다. 같은 시도와 조건의 재실행은 중복 저장하지 않는다. 중단 후 `.lock`이 남았으면 실행 중인 작성자가 없는지 확인한 뒤 잠금만 지우고 재시도한다. 첫 완료 기록 하나로도 `observed.days_short_of_four_weeks`를 볼 수 있다. 시작일부터 7일씩 나누어 표본이 없는 주(`missing_week_numbers`)와 28일 이상 연속 관측 여부(`continuous_four_weeks`)를 확인한다. 같은 조건의 구간까지 충족해야 `comparable_four_weeks`가 참이다.
 
 배포·정기 실행마다 제품과 환경, 당시 커밋, 기본 검사 원본(`formal.json` 또는 `properties.json`)을 보존한다. [네 표본 비교](#검증-실행-비용)는 한 시점의 실험이다. 장기 추적은 **같은 제품·검사 방식·실행 환경에서 같은 목적으로 수집한 기록**으로 한다. 전체 실행과 변경 선택 실행을 섞어 속도 개선을 주장하지 않는다.
 
@@ -401,7 +429,7 @@ Python에서는 같은 디렉터리에 있는 파일을 `python scripts/formal_p
 - `series`는 전체 직접 실행(`full`), 일부 실행(`partial`), 직접 실행 없음(`none`)을 구분한다. 목록·설정·작업량 등이 달라지면 `changed_from_previous`에서 이유를 확인한다. 비교 가능한 실행이 두 건 미만이거나 식별 정보·통계가 부족하거나 실패한 구간은 시간 분포가 `null`이다. 입력 내용과 실행 목적이 같은지는 따로 확인한다. 단기간의 중앙값만으로 장기 추세를 단정하지 않는다.
 - `selection`은 전체·변경분 등 실행 방식과 선택한 구현 묶음, `workload`는 검사별 출처·시험 ID와 건수·탐색량·검사한 명제·설정 한도(`depth_limit`, `sequence_limit`, `concurrency`)·시험별 판정량(`test_cases`)을 대조한다. 총 100건이어도 두 시험이 90·10건에서 50·50건으로 바뀌면 구간을 나눈다. 나열 순서, 준비·판정 시간이나 생성기 거절 건수만으로는 나누지 않는다.
 
-**완료 검사까지 추적하려면** 각 항목에 `completion: true`를 넣는다. 다음은 구현 비용을 보는 색인 **한 항목**이다. [보관한 실행](#제품-전체-검증-묶음의-평가)마다 한 항목씩 넣고 설계는 `formal.json`으로 별도 색인을 만든다.
+**기존 보관물을 연결할 때** 완료 검사는 `completion: true`로 구분한다. 다음은 자동 생성되는 구현 색인의 한 항목이다. 설계는 `formal.json` 색인으로 따로 본다.
 
 ```json
 {
@@ -446,6 +474,8 @@ uv run --script scripts/formal_effort.py .work/reports/cost/intervals.json --rul
 ```
 
 `--start`와 `--stop`은 현재 UTC 시각을 저장한다. 한 작업자는 한 구간만 열 수 있다. 중단할 때 닫고, 검증을 기다리면 `--kind wait`로 별도 구간을 기록한다. 재개할 때 같은 변경 ID를 쓴다. 다른 업무 변경에는 새 변경 ID를 준다. `--status`와 마지막 집계 명령은 읽기 전용이다. 종료 시각이 없는 구간은 `unfinished`에만 표시하고 비용에 넣지 않는다. 잊고 닫지 않은 구간을 지금까지 계속 일한 것으로 처리하지 않는다.
+
+검증을 실행하는 동안만 기다린다면 작업 구간을 닫고 `uv run --script scripts/formal_effort.py .work/reports/cost/intervals.json --rule refund-once --run --product shop --change lost-reply --actor ci --activity verify --waiter A -- just verify`를 쓴다. `ci`의 자동 실행과 `A`의 대기를 따로 기록하고 실제 종료 코드를 반환한다. 실패한 실행 시간도 남긴다. 그동안 다른 일을 한다면 `--waiter`를 빼고 사람·에이전트 작업 구간을 직접 기록한다.
 
 기존 시간대 포함 JSON 배열도 읽는다. 로컬 파일은 `.work/` 정리 전에 프로젝트의 측정 자료 보관 위치로 옮긴다. 쓰는 동안에는 파일 옆의 `.lock`을 삭제하지 않는다.
 
@@ -519,6 +549,15 @@ uv run --script scripts/formal_effort.py .work/reports/cost/intervals.json --rul
 | `then` | 수정 전 버전(`old`)에 같은 시험 소스가 있었는가? 이미 결함을 알았거나 나중에 입력을 골랐을 수 있다. |
 | `regression` | 결함을 안 뒤 보강한 검사가 재발을 막는가? |
 
+**발견 전 고정.** 결함을 알기 전에 정상 판정 로그(`HISTORY_RECEIPT` 한 줄 포함)에서 레시피를 만든다. 생성 검사는 정수 시드가 필요하다. 레시피와 실제 검사 소스를 저장소에 함께 반영한 뒤 두 번째 명령의 `<커밋>`에 전체 커밋 ID를 넣어 대조한다.
+
+```sh
+uv run --script scripts/formal_history.py --freeze --repository . --recipe tests/recipes/refund.json --log .work/reports/refund.log --kind generated
+uv run --script scripts/formal_history.py --prove <커밋> --repository . --recipe tests/recipes/refund.json --log .work/reports/refund.log --kind generated
+```
+
+`--prove`는 기록된 검사·입력·시드·소스와 커밋 계보를 확인한다. 그 커밋을 `cutoff`로 사용하되, 당시 결함을 몰랐다는 사실은 별도 발견 기록과 대조한다. 사후 회귀 시험을 소급해 등록하지 않는다.
+
 `pre-discovery`를 쓰는 결함에만 `defects.<ID>.discovery`를 다음처럼 넣는다. `record`는 팀이 결함을 처음 알게 된 시각(`disclosed_at`)을 확인할 사건 기록이다. `cutoff`는 그보다 커밋터 시각이 앞서고 `old`와 다른 조상 커밋이다. `recipes`에는 해당 시점으로 분류한 검사별로 **그 커밋에 이미 있는** JSON 경로를 연결한다.
 
 ```json
@@ -537,6 +576,8 @@ uv run --script scripts/formal_effort.py .work/reports/cost/intervals.json --rul
 사건 당시 CI가 실제로 발견했는지는 당시 로그로만 판단한다. 사고 기록에는 해당 버전·시험 ID와 근거를 연결하고, 나중에 추가한 회귀 시험과 [인위적인 변형](#결함-주입-결과-집계)의 검출률에 섞지 않는다.
 
 **표본을 늘릴 때** 결과를 보기 전에 제품·기간·결함 유형과 포함 기준을 정한다. 한 가지 계산식의 변형만 모으지 말고 저장·경합·복구·입력 경계 등 서로 다른 원인을 포함한다. `uv run --script scripts/formal_history.py first.json next.json --compare unit generated`로 이력을 함께 읽는다. 마지막 두 인수는 이력의 `sides` 이름이다. 같은 이름은 같은 종류·작성 시점이어야 하며 당시 검사와 사후 검사를 한 쌍으로 비교하지 않는다.
+
+`comparison.cost.defects`에서 같은 결함의 수정 전후 명령 시간과 판정 건수 중앙값을 대조한다. `delta_ns`는 오른쪽 검사에서 왼쪽 검사를 뺀 값이다. `blocked`는 시간 비교를 보류한 이유다. `cost.archives`의 검출당 시간은 양쪽 모두 비교 가능한 결함만 포함한다. `omitted`와 검출 비교에서 제외한 `excluded`도 함께 보고한다. 환경이 다른 이력끼리 시간을 더하지 않는다.
 
 - `comparison.total`은 등록한 결함 수, `paired`는 양쪽 모두 검출·미검출을 판정한 수다. `groups`의 양쪽·한쪽만·둘 다 미검출을 보고 `excluded`에서 한쪽 미등록·불안정·확인 불가를 확인한다. `1:D1`은 첫 이력의 D1이다. 같은 로그나 같은 수정 전후의 결함을 다시 넣으면 거부한다.
 - 실행 환경과 회차가 다를 수 있어 시간은 이력별로만 본다. `--compare`는 선택한 두 검사를 모든 결함에서 비교할 수 있어야 `0`이다. `excluded`가 하나라도 있으면 `1`이다. 선택하지 않은 검사의 판정 불가·불안정은 `archives`에 남고, 전체 이력을 단독으로 판정할 때 `1`이 된다. 잘못된 입력은 비교 대상과 관계없이 `2`다.
@@ -603,6 +644,8 @@ Invariant RefundOnce is violated.
 
 ### 시나리오별 검증 대조
 
+`scenario_summary`는 검토 여부다. `scenario_execution`의 `design`·`properties`는 검사에 연결된 행의 판정이고 `linked_without_checks`는 규칙과 연결했지만 어느 쪽에도 검사가 없는 시나리오 목록이다. `scenarios[태그].verification`에서 `mapped_status`가 `passed`여도 `unmapped_rows`가 있으면 미대응 행이 남아 있다. 일반 시험(`tests`)은 결과 자체를 받지 못한 `not_reported`, 결과에 해당 태그가 없는 `unmapped`, 시험은 있지만 실행하지 않은 `not_run`을 구분한다.
+
 1. `just docs-check` 등으로 요구사항과 스펙의 연결을 확인한다. 규칙 목록이 있으면 `just formal-coverage`로 채택된 수용 테스트 표와 대조한다. 미검토 목록에서 누락된 연결과 실제 미검토를 구분한다. 검토를 마쳐야 하는 범위에서는 `--require-reviewed`로 미검토가 없는지 검사한다. `none`·`unclassified`인 규칙도 시나리오에 연결한다.
 2. `--guard`에 전달한 이전 보고서로 모든 채택 시나리오 행의 추가·삭제·내용 변경도 비교한다. 보호 검사 없이 비교하거나 별도 기준이 필요할 때 `--scenario-baseline <이전 보고서>`를 지정한다. 둘 다 지정하면 시나리오와 탐색량 비교에만 별도 기준을 쓰고 보호 판정은 `--guard` 기준을 유지한다. `scenario_changes`에서 전후 규칙·검사 ID를 찾아 모델 가정과 구현 테스트를 대조한다. [보호 규칙의 변경](#보호-규칙-재검토)은 별도로 근거를 남긴다. 표 밖의 정책·계약 변경도 따로 확인한다. 이 목록으로 [실행 입력](#형식-검증-선택-실행)을 줄이거나 재사용 여부를 정하지 않는다.
 3. 일반 테스트는 프로젝트 보고 도구가 수집한 이번 결과를 `--scenario-results <경로>`로 지정한다. 최상위 `revision`은 규칙 목록과 같아야 한다. `tests`의 시험 ID별로 모든 `scenarios` 태그와 `status`(`passed`·`failed`·`not_run`), `evidence`를 적는다. 미실행 시험도 남기고 `not_run`에는 로그나 지문 대신 사유를 적는다.
@@ -624,6 +667,8 @@ Invariant RefundOnce is violated.
 6. 같은 ID에서 규칙이나 연결된 시나리오 내용이 바뀌면 [보호 규칙 재검토](#보호-규칙-재검토)를 거친다. 재검토는 보호 해제나 검증 범위 축소를 허용하지 않는다.
 
 ### 보호 규칙 재검토
+
+**시나리오만 보호한 경우**에도 조건·기대 결과가 바뀌면 `--guard`가 `scenario_review_changes`에 변경 지문과 일반 시험 ID를 표시한다. 해당 시험의 입력과 단언을 대조한 뒤 규칙 목록 최상위에 `"scenario_reviews":{"orders.md:SCN-1":{"change_hash":"보고서의 64자리 값","tests":{"Refund.test_retry":"응답 유실 뒤 재시도해도 환불 내역이 한 건인지 확인한다."}}}`처럼 기록한다. 시험 ID가 빠지거나 지문이 다르면 완료할 수 없다. 같은 변경을 아래 보호 규칙 재검토에서 다루면 중복 기재하지 않는다.
 
 `--guard`의 `review_candidates`는 **검토 권고**다. 같은 검사 ID에서 기본 실행기가 묶음별로 기록한 `run.sources_hash`(명세·공통 스키마·등록한 파일·모델 폴더의 실행 입력 지문)가 달라지면 모델·명제 또는 생성기·기대값을 확인한다. 환경이나 미분류 입력만 바뀌면 이 지문은 유지된다. 한쪽에 파일 지문이 없는 이전·외부 기록은 더 넓은 `input_hash`로 비교한다. 어떤 파일이 바뀌었는지는 [변경 영향 조회](#규칙-변경-영향-조회)의 `--since`로 확인한다. 후보만으로 `rule_reviews`를 요구하지 않는다.
 

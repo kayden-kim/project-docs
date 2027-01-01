@@ -307,8 +307,14 @@ class SeriesTest(unittest.TestCase):
         self.assertFalse(period(paths[:2])['continuous_multiweek'])
         gap = period(paths[:3:2])
         self.assertFalse(gap['continuous_multiweek'])
-        self.assertEqual(gap['missing_weeks'], 1)
+        self.assertEqual((gap['missing_weeks'], gap['missing_week_numbers']), (1, [2]))
+        self.assertEqual(gap['days_short_of_four_weeks'], 14)
         self.assertEqual([row['week'] for row in gap['observations']], [1, 3])
+        # Sampling gaps stay visible even when no window allows a time comparison.
+        observed = formal_bench.trend(paths[:3:2])['observed']
+        self.assertEqual((observed['span_days'], observed['missing_week_numbers'], observed['untimed_runs'],
+                          observed['days_short_of_four_weeks'], observed['comparable_four_weeks']),
+                         (14, [2], 0, 14, False))
         complete = period(paths)
         self.assertTrue(complete['continuous_multiweek'])
         self.assertEqual(complete['span_days'], 28)
@@ -319,7 +325,8 @@ class SeriesTest(unittest.TestCase):
         self.assertIsNone(last['coverage_ms'])
         self.assertEqual(last['median_ms']['collect_ms'], formal.read(paths[-1])['metrics']['collect_ms'])
 
-    def test_completed_trend_binds_both_axes_build_logs_and_aggregate_to_one_attempt(self):
+    def adopt(self):
+        """An adopted inventory over both axes, and one declared build profile per implementation check."""
         checks = ['impl-orders', 'impl-refunds']
         models = ['design-orders', 'design-refunds']
         Path('formal-coverage.json').write_text(json.dumps({
@@ -330,12 +337,19 @@ class SeriesTest(unittest.TestCase):
             'check_policy': {key: {'kind': 'model' if key in models else 'test'} for key in models + checks}}))
         profiles = [dict(language='Python', toolchain=sys.version, command=f'python check.py {name}',
                          cache='warm', jobs=1, checks=[f'impl-{name}']) for name in ('orders', 'refunds')]
+        return checks, profiles
+
+    def verify(self, limit):
+        Path('limit.txt').write_text(str(limit))
+        result = subprocess.run([sys.executable, SOURCE / 'formal_verify.py', '--jobs', '2'],
+                                capture_output=True, encoding='utf-8', errors='replace')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_completed_trend_binds_both_axes_build_logs_and_aggregate_to_one_attempt(self):
+        checks, profiles = self.adopt()
         entries = []
         for number in (1, 2):
-            Path('limit.txt').write_text(str(4 + number))
-            result = subprocess.run([sys.executable, SOURCE / 'formal_verify.py', '--jobs', '2'],
-                                    capture_output=True, encoding='utf-8', errors='replace')
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.verify(4 + number)
             saved = Path('.work') / str(number)
             shutil.copytree('.work/reports', saved)
             entries.append(dict(report=f'{number}/formal/properties.json', product='shop', environment='host-a',
@@ -353,6 +367,8 @@ class SeriesTest(unittest.TestCase):
         self.assertEqual(measured['runs'][0]['completion']['counts'],
                          {scope: {'executed': 2, 'reused': 0} for scope in ('formal', 'properties')})
         self.assertEqual(set(measured['runs'][1]['builds']), set(checks))
+        self.assertEqual(list(measured['runs'][1]['hotspots']['by_kind']), ['test'])
+        self.assertEqual({row['kind'] for row in measured['runs'][1]['hotspots']['top']}, {'test'})
         self.assertEqual(measured['runs'][1]['builds']['impl-orders'], {
             'declared': {k: v for k, v in profiles[0].items() if k != 'checks'}, 'observed': None})
         with self.assertRaisesRegex(ValueError, 'observed'):
@@ -384,6 +400,127 @@ class SeriesTest(unittest.TestCase):
         receipt.write_text(json.dumps(record))
         with self.assertRaisesRegex(ValueError, '누락'):
             compare()
+
+    def test_archive_keeps_every_completion_once_and_never_rewrites_a_retained_run(self):
+        _, profiles = self.adopt()
+        builds = Path('.work/builds.json')
+        builds.write_text(json.dumps(profiles))
+        folder = Path('.work/archive')
+
+        def keep(**override):
+            options = {'product': 'shop', 'environment': 'host-a', 'builds': builds, **override}
+            return formal_bench.archive(Path('.'), folder, **options)
+
+        def contents():
+            return {path.relative_to(folder).as_posix(): path.read_bytes()
+                    for path in folder.rglob('*') if path.is_file()}
+
+        def rejects(message, **override):
+            before = contents() if folder.exists() else {}
+            with self.subTest(message=message), self.assertRaisesRegex((ValueError, OSError), message):
+                keep(**override)
+            self.assertEqual(contents() if folder.exists() else {}, before)
+
+        rejects('완료 기록이 없습니다')
+        self.verify(5)
+        first = keep()
+        self.assertEqual({axis: (row['entries'], row['added']) for axis, row in first['indexes'].items()},
+                         {'formal': (1, True), 'properties': (1, True)})
+        single = formal_bench.trend([folder / 'properties.json'])
+        self.assertEqual(single['observed']['days_short_of_four_weeks'], 28)
+        self.assertFalse(single['observed']['comparable_four_weeks'])
+        self.assertIsNone(single['series']['full']['windows'][0]['elapsed_ms'])
+        rejects('제품·환경', environment='other')
+        retained = contents()
+        again = keep()
+        self.assertEqual([row['added'] for row in again['indexes'].values()], [False, False])
+        self.assertEqual(contents(), retained)
+
+        self.verify(6)
+        rejects('서로 다른 제품', product='blog')
+        receipt = formal.OUTPUT / 'formal.json'
+        original = receipt.read_bytes()
+        receipt.write_bytes(original + b' ')
+        rejects('지문 불일치')
+        receipt.write_bytes(original)
+        log = Path(formal.read(formal.OUTPUT / 'properties.json')['properties']['impl-orders']['evidence'])
+        saved = log.read_bytes()
+        log.write_bytes(saved + b' ')
+        rejects('실행 로그')
+        log.write_bytes(saved)
+        (folder / '.lock').write_text('')
+        rejects('다른 보관')
+        (folder / '.lock').unlink()
+
+        second = keep()
+        self.assertEqual([row['entries'] for row in second['indexes'].values()], [2, 2])
+        grown = contents()
+        self.assertTrue(all(grown[name] == data for name, data in retained.items()
+                            if name not in ('formal.json', 'properties.json')))
+        report = formal_bench.trend([folder / 'properties.json'])
+        self.assertEqual([row['completion']['attempt'] for row in report['runs']],
+                         [first['attempt'], second['attempt']])
+        self.assertEqual(set(report['runs'][1]['builds']), {'impl-orders', 'impl-refunds'})
+        self.assertEqual(len(formal_bench.trend([folder / 'formal.json'])['runs']), 2)
+
+        summary = folder / second['attempt'] / 'formal-coverage/summary.json'
+        summary.write_bytes(summary.read_bytes() + b' ')
+        rejects('덮어쓰지 않습니다')
+
+        def cli(*args):
+            return subprocess.run([sys.executable, SOURCE / 'formal_bench.py', *args],
+                                  capture_output=True, encoding='utf-8')
+
+        done = cli('.', '--archive', '.work/other', '--product', 'shop', '--environment', 'host-a')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)['attempt'], second['attempt'])
+        for args in (('.', '--archive', 'a', '--product', 'shop'), ('--archive', 'a', '--product', 'p',
+                     '--environment', 'e'), ('.', '--product', 'shop'),
+                     ('.', '--archive', 'a', '--product', 'p', '--environment', 'e', '--top', '1')):
+            with self.subTest(args=args):
+                self.assertEqual(cli(*args).returncode, 2)
+
+    def test_hotspots_share_only_executed_command_time_and_report_only_measured_phases(self):
+        first, second = [self.run_and_save(name, '--scope', 'properties') for name in ('first', 'second')]
+        batch = formal.read(second)
+        orders, refunds = (batch['properties'][key]['run'] for key in ('impl-orders', 'impl-refunds'))
+        orders.update(duration_ms=300, workload={'cases': 1, 'setup_ns': 4_000_000, 'judge_ns': 1_000_000,
+                                                 'build_ns': 5_000_000})
+        refunds.update(duration_ms=100, workload={'states': 1, 'wait_ns': 2_000_000})
+        second.write_text(json.dumps(batch))
+        ranked = formal_bench.trend([first, second])['runs'][1]['hotspots']
+        self.assertEqual((ranked['command_ms'], ranked['checks']),
+                         (400, {'executed': 2, 'reused': 0, 'excluded': 0}))
+        self.assertEqual([(row['check'], row['percent'], row['phases_ms']) for row in ranked['top']],
+                         [('impl-orders', 75, {'setup': 4, 'judge': 1, 'build': 5}),
+                          ('impl-refunds', 25, {'wait': 2})])
+        self.assertEqual([row['cumulative_percent'] for row in ranked['top']], [75, 100])
+        self.assertEqual(ranked['phases']['build'], {'checks': 1, 'ms': 5})
+        self.assertIsNone(ranked['by_kind'])
+        # A measured command without phases gets none from its elapsed time.
+        unphased = formal_bench.trend([first, second])['runs'][0]['hotspots']
+        self.assertEqual(set(unphased['phases'].values()), {None})
+
+        reused = [self.run_and_save('full', '--fresh'), self.run_and_save('idle')]
+        idle = formal_bench.measure(Path.cwd(), [], report=reused[1])['base_inputs']['cost']['hotspots']
+        self.assertEqual((idle['command_ms'], idle['top'], idle['checks']),
+                         (None, [], {'executed': 0, 'reused': 2, 'excluded': 0}))
+
+    def test_hotspot_kinds_come_only_from_the_inventory_the_batch_ran_with(self):
+        self.adopt()
+        report = self.run_and_save('full', '--fresh')
+
+        def ranked():
+            return formal_bench.measure(Path.cwd(), [], top=1, report=report)['base_inputs']['cost']['hotspots']
+
+        current = ranked()
+        self.assertEqual([row['kind'] for row in current['top']], ['model'])
+        self.assertEqual({kind: row['checks'] for kind, row in current['by_kind'].items()}, {'model': 2})
+        inventory = Path('formal-coverage.json')
+        inventory.write_text(inventory.read_text() + '\n')
+        changed = ranked()
+        self.assertIsNone(changed['by_kind'])
+        self.assertIsNone(changed['top'][0]['kind'])
 
     def test_trend_uses_tool_events_not_claims_about_cache_settings(self):
         observations = dict(cargo_fresh=3, cargo_rebuilt=1)

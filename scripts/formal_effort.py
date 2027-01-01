@@ -12,6 +12,7 @@ An entry without "end" is unfinished: it is listed, never counted.
 Record while working, with the current UTC clock:
   FILE --rule credit --start --change retry --actor A --kind human --activity review [--product store]
   FILE --rule credit --stop --actor A [--change retry]
+  FILE --rule credit --run --change retry --actor ci --activity verify [--waiter A] [--product store] -- CMD...
   FILE --rule credit --status          unfinished entries of the rule
   FILE --rule credit                   time per change; reads only
   FILE --rule credit --compare PLAN    paired changes before and after adoption; reads only
@@ -25,16 +26,24 @@ The intervals of both changes must name the plan's product, otherwise the pair i
 One evidence value cannot support both a before and an after side, in any pair.
 An actor has at most one unfinished entry. To record a pause, stop, then start kind wait
 with the same actor identifier. No inference from Git history.
+
+--run times one command without a shell: an `automation` interval for --actor and, only when named, a `wait`
+interval for --waiter, who must have no unfinished entry. It never records human or agent work. The command
+keeps stdin, stdout and stderr; the recorded entries go to stderr. A failed command's time counts and its
+exit code is returned. Nothing is recorded for a command that could not start (2). A recorder that is killed
+leaves unfinished entries.
 """
 
 import argparse
 from collections import defaultdict
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from itertools import chain
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -280,6 +289,44 @@ def update(path, edit, *, create=False):
     return row
 
 
+def run(path, command, *, rule, change, actor, activity, waiter=None, product=None):
+    """Time one command as automation, and the named waiter as waiting. Returns its exit code and the entries."""
+    program = shutil.which(command[0])
+    if program is None:
+        raise ValueError(f'실행 파일을 찾을 수 없습니다: {command[0]}')
+    workers = [(actor, 'automation')] + ([] if waiter is None else [(waiter, 'wait')])
+    opened = update(path, lambda records, now: [
+        start(records, rule, change, who, kind, activity, now, product=product) for who, kind in workers],
+        create=True)
+
+    def own(records):
+        # Another command may have stopped these and started new ones; only close what this run opened.
+        for row in opened:
+            if row not in records:
+                raise ValueError(f'{row["actor"]}: 실행 중에 이 구간의 기록이 바뀌어 종료를 저장하지 않았습니다')
+
+    def finish(records, now):
+        own(records)
+        # A monotonic duration: a clock adjustment during the command cannot stretch or reverse the interval.
+        return [stop(records, rule, row['actor'], change, instant(row['start']) + elapsed) for row in opened]
+
+    def discard(records, now):
+        own(records)
+        for row in opened:
+            records.remove(row)
+
+    launched, began = True, time.perf_counter()
+    try:
+        code = subprocess.call([program, *command[1:]])
+    except OSError:
+        launched = False
+        raise
+    finally:
+        elapsed = timedelta(seconds=max(time.perf_counter() - began, 1e-6))
+        closed = update(path, finish if launched else discard)
+    return code, closed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('file', type=Path)
@@ -287,23 +334,37 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     for name in ('start', 'stop', 'status'):
         mode.add_argument(f'--{name}', action='store_true')
+    mode.add_argument('--run', action='store_true', help='-- 뒤 명령의 자동 실행·대기 시간 기록')
     mode.add_argument('--compare', type=Path, metavar='PLAN', help='도입 전후의 같은 규칙 변경 비용 비교')
     for name in ('change', 'actor', 'activity'):
         parser.add_argument(f'--{name}')
-    parser.add_argument('--product', help='--start 구간의 제품 식별자')
+    parser.add_argument('--waiter', help='--run 동안 결과를 기다린 작업자')
+    parser.add_argument('--product', help='--start, --run 구간의 제품 식별자')
     parser.add_argument('--kind', choices=KINDS)
-    args = parser.parse_args()
+    argv, command = sys.argv[1:], []
+    if '--' in argv:
+        split = argv.index('--')
+        argv, command = argv[:split], argv[split + 1:]
+    args = parser.parse_args(argv)
 
-    action = next((name for name in ('start', 'stop', 'status', 'compare') if getattr(args, name)), 'summary')
+    action = next((name for name in ('start', 'stop', 'status', 'run', 'compare') if getattr(args, name)), 'summary')
+    if (action == 'run') != bool(command):
+        parser.error('--run에는 -- 뒤의 명령이 필요하고, 그 명령은 --run에만 씁니다')
     required, optional = {'start': (('change', 'actor', 'kind', 'activity'), ('product',)),
+                          'run': (('change', 'actor', 'activity'), ('product', 'waiter')),
                           'stop': (('actor',), ('change',))}.get(action, ((), ()))
-    for name in ('change', 'actor', 'kind', 'activity', 'product'):
+    for name in ('change', 'actor', 'kind', 'activity', 'product', 'waiter'):
         given = getattr(args, name) is not None
         if name in required and not given:
             parser.error(f'--{action}에는 --{name}이 필요합니다')
         if given and name not in required + optional:
             parser.error(f'--{name}은 {"요약" if action == "summary" else f"--{action}"}에 쓸 수 없습니다')
     try:
+        if action == 'run':
+            code, rows = run(args.file, command, rule=args.rule, change=args.change, actor=args.actor,
+                             activity=args.activity, waiter=args.waiter, product=args.product)
+            print(json.dumps({'recorded': rows}, ensure_ascii=False), file=sys.stderr)
+            return code if code >= 0 else 128 - code
         if action == 'start':
             report = {'started': update(args.file, lambda records, now: start(
                 records, args.rule, args.change, args.actor, args.kind, args.activity, now,

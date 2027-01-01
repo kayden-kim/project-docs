@@ -142,6 +142,7 @@ class ImpactTest(unittest.TestCase):
         result = self.impact('--rule', 'refund')
         self.assertEqual(set(result['rules']), {'refund', 'refund/lost-reply'})
         self.assertEqual(result['rules']['refund/lost-reply']['scenarios'], [ONE, TWO])
+        self.assertEqual(result['rules']['refund/lost-reply']['bindings'], {'orders/model': ['RefundOnce']})
         self.assertEqual(set(result['checks']), {'orders/model', 'orders/prop'})
         self.assertEqual(result['checks']['orders/prop']['test_ids'], ['Refund.test_once'])
         self.assertEqual(result['specs'], ['docs/specs/orders.md'])
@@ -319,6 +320,17 @@ class ImpactTest(unittest.TestCase):
         self.assertEqual(set(result['rules']), {'refund', 'refund/lost-reply'})
         self.assertEqual(set(result['checks']), {'orders/model', 'orders/prop'})
         self.assertEqual(result['maintenance']['review']['catalog'], ['formal-coverage.json'])
+
+    def test_scenario_review_changes_select_linked_rules_and_their_checks(self):
+        old = deepcopy(CATALOG)
+        old['protection']['scenarios'] = [THREE]
+        self.put('previous.json', old)
+        self.put('formal-coverage.json', dict(old, scenario_reviews={THREE: {
+            'change_hash': '1' * 64, 'tests': {'approve': '결제 시각 대조'}}}))
+        result = self.impact('--baseline', 'previous.json')
+        self.assertEqual(result['changes'], [{'kind': 'scenario_review', 'id': THREE, 'change': 'added'}])
+        self.assertEqual(set(result['rules']), {'charge'})
+        self.assertEqual(set(result['checks']), {'pay/model'})
 
     def test_independent_and_skill_owned_models_share_stable_group_ids(self):
         shutil.move(ORDERS, INDEPENDENT)

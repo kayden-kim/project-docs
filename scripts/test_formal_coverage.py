@@ -108,6 +108,66 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(impl['boundaries']['refund/timeout']['status'], 'not_applicable')
         self.assertEqual(result['boundaries']['refund/timeout']['status'], 'passed')
 
+    def test_mixed_kinds_count_rules_once_without_transferring_a_verdict(self):
+        data = inventory(dict(RULE, properties={'coverage': 'direct', 'checks': ['unit', 'more', 'gen']}),
+                         dict(RULE, id='gap', checks=[], coverage='none', note='검사 없음', scenarios=[RETRY]))
+        data['check_policy']['gen'] = {'kind': 'generated'}
+        data['check_policy']['race'] = {'kind': 'proof'}
+        proof = evidence('passed')
+        proof['run']['workload'] = {'proofs': 3}
+        run = dict(results(race=proof), properties={'unit': evidence('passed', 'properties'),
+                                                     'more': evidence('passed', 'properties'),
+                                                     'gen': evidence('failed', 'properties')})
+        result = report(data, run, adopted={**ADOPTED, RETRY: {}})
+        self.assertEqual(result['summary']['rules']['combinations'], {'model+proof': {'direct': 1}})
+        impl = result['properties']['summary']['rules']
+        self.assertEqual(impl['combinations'], {'generated+test': {'direct': 1}})
+        self.assertEqual(impl['by_kind'], {'test': {'linked': 1, 'passed': 1},
+                                           'generated': {'linked': 1, 'failed': 1}})
+        actual = result['scenario_execution']
+        self.assertEqual(actual['tests'], {'not_reported': 2})
+        self.assertEqual(actual['design'], {'not_run': 1, 'unmapped': 1})
+        self.assertEqual(actual['properties'], {'failed': 1, 'unmapped': 1})
+        self.assertEqual(actual['linked_without_checks'], [RETRY])
+        self.assertEqual(result['scenarios'][RETRY]['verification']['properties']['unmapped_rows'], 1)
+
+    def test_protected_proofs_need_the_named_claim_and_its_per_rule_binding(self):
+        data = inventory(dict(RULE, checks=['proof']))
+        data['protection'] = {'rules': ['refund'], 'scenarios': []}
+        data['check_policy']['proof'] = policy = {'kind': 'proof'}
+        item = evidence('passed')
+        item['run']['workload'] = {'proofs': 2, 'checked_predicates': ['Once', 'Amount']}
+        with self.assertRaisesRegex(ValueError, 'required_predicates'):
+            report(data, results(proof=item), adopted=ADOPTED)
+        policy['required_predicates'] = ['Once', 'Amount']
+        with self.assertRaisesRegex(ValueError, 'bindings.*refund'):
+            report(data, results(proof=item), adopted=ADOPTED)
+        row = data['rules'][0]
+        row['bindings'] = {'proof': ['Other']}
+        with self.assertRaisesRegex(ValueError, 'Other'):
+            report(data, results(proof=item), adopted=ADOPTED)
+        row['bindings'] = {'proof': ['Once']}
+        self.assertEqual(report(data, results(proof=item), adopted=ADOPTED)['rules']['refund']['status'], 'passed')
+        item['run']['workload']['checked_predicates'] = ['Other', 'Amount']
+        with self.assertRaisesRegex(ValueError, 'Once'):
+            report(data, results(proof=item), adopted=ADOPTED)
+        item['status'] = 'failed'
+        self.assertEqual(report(data, results(proof=item), adopted=ADOPTED)['rules']['refund']['status'], 'failed')
+
+    def test_rule_specific_classes_follow_the_selected_test_only(self):
+        row = {'coverage': 'direct', 'checks': ['native'], 'bindings': {'native': ['retry']}}
+        data = inventory(dict(RULE, properties=row))
+        data['protection'] = {'rules': ['refund'], 'scenarios': []}
+        data['check_policy']['native'] = {'kind': 'generated', 'test_ids': ['retry', 'cancel'],
+            'required_test_classes': {'retry': {'lost': 1}, 'cancel': {'duplicate': 2}}}
+        result = report(data, adopted=ADOPTED)
+        self.assertEqual(result['properties']['rules']['refund']['binding_classes'],
+                         {'native': {'retry': {'lost': 1}}})
+        for binding in ({'other': ['retry']}, {'native': ['cancel', 'cancel']}, {'native': []}):
+            row['bindings'] = binding
+            with self.subTest(binding=binding), self.assertRaises(ValueError):
+                report(data, adopted=ADOPTED)
+
     def test_property_changes_do_not_change_model_mapping(self):
         data = inventory(dict(RULE, properties={'coverage': 'direct', 'checks': ['native']}))
         diff = report(data, baseline=inventory(RULE), adopted=ADOPTED)
@@ -421,6 +481,9 @@ class CoverageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '누락.*b'):
             status()
         item.update(collected=2, executed=2, test_ids=['b', 'a'])
+        with self.assertRaisesRegex(ValueError, 'bindings.*refund/timeout'):
+            status()
+        data['rules'][0]['boundaries'][0]['properties'] = dict(link, bindings={'native': ['b']})
         self.assertEqual(status(), 'passed')
 
     def test_single_protected_generator_cannot_substitute_another_test_at_the_same_volume(self):
@@ -457,6 +520,8 @@ class CoverageTest(unittest.TestCase):
             with self.subTest(paths=paths), self.assertRaisesRegex(ValueError, 'review_inputs'):
                 aggregate()
         policy['review_inputs'] = ['model.tla']
+        policy['required_predicates'] = ['Once']
+        item['run']['workload']['checked_predicates'] = ['Once']
         with self.assertRaisesRegex(ValueError, 'review_hash'):
             aggregate()
         item['run']['review_hash'] = 'bad'
@@ -566,7 +631,8 @@ class CoverageTest(unittest.TestCase):
         data = inventory(dict(RULE, checks=['retry'], properties={'coverage': 'direct', 'checks': ['native']}))
         data['check_policy']['native'] = {'kind': 'generated', 'test_ids': ['Refund.test_retry']}
         data['protection'] = {'rules': ['refund'], 'scenarios': []}
-        for check, field, stats in (('retry', 'depth', {'states': 30, 'depth_limit': 10}),
+        data['check_policy']['retry']['required_predicates'] = ['Once']
+        for check, field, stats in (('retry', 'depth', {'states': 30, 'depth_limit': 10, 'checked_predicates': ['Once']}),
                                     ('native', 'max_sequence', {'cases': 30, 'sequence_limit': 10})):
             other = 'native' if check == 'retry' else 'retry'
             with self.assertRaisesRegex(ValueError, field):

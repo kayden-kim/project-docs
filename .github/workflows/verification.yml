@@ -35,6 +35,9 @@ jobs:
       UV_PYTHON_DOWNLOADS: never
       RUSTUP_TOOLCHAIN: '1.101.0'
       FORMAL_CI_JOB_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.id }}
+      FORMAL_CI_LEG: ${{ matrix.id }}
+      # Versions that every cost record names.
+      FORMAL_CI_TOOLS: uv,just,cargo,rustc,node,npm,go,java
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -122,7 +125,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           [Console]::OutputEncoding = [Text.UTF8Encoding]::new()
-          just verify-release 2>&1 | Tee-Object "$env:RUNNER_TEMP/verification/logs/verify-release.log"
+          # Every cache and build folder above starts empty, so this run is cold.
+          python -B scripts/formal_ci.py run release --kind release --cache cold --tools $env:FORMAL_CI_TOOLS -- just verify-release 2>&1 |
+            Tee-Object "$env:RUNNER_TEMP/verification/logs/verify-release.log"
       - name: Extended properties
         # A release failure does not hide the verdict of the extended inputs.
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
@@ -130,7 +135,12 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           [Console]::OutputEncoding = [Text.UTF8Encoding]::new()
-          just properties-extended 2>&1 | Tee-Object "$env:RUNNER_TEMP/verification/logs/properties-extended.log"
+          python -B scripts/formal_ci.py run properties-extended --kind verification --cache warm --tools $env:FORMAL_CI_TOOLS -- just properties-extended 2>&1 |
+            Tee-Object "$env:RUNNER_TEMP/verification/logs/properties-extended.log"
+      - name: Summarize verification cost
+        # Reads the records only. The template has no product, so every full build stays missing.
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: python -B scripts/formal_ci.py report .work/reports/ci --languages 'python,rust,javascript,typescript,go,java,kotlin,tla' --output .work/reports/ci/summary.json
       - name: Upload diagnostics
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

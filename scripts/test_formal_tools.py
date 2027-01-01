@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from time import perf_counter_ns
 import unittest
 
 
@@ -50,6 +51,23 @@ def java():
     return tool('java')
 
 
+def language(argv):
+    """The language of the check that a deployment registers, read from its runner command."""
+    command = ' '.join(argv)
+    if 'formal_native.py' in command:
+        mode = argv[2]
+        if mode == 'node':
+            return 'typescript' if any(arg.endswith('.ts') for arg in argv) else 'javascript'
+        if mode == 'junit':
+            return 'kotlin' if '/kotlin/' in command else 'java'
+        return mode
+    return 'tla' if 'tlc_check.py' in command else 'python'
+
+
+def elapsed_ms(started):
+    return round((perf_counter_ns() - started) / 1e6, 3)
+
+
 class DeploymentCase(unittest.TestCase):
     """One product repository holding only the files that its language needs."""
 
@@ -61,14 +79,30 @@ class DeploymentCase(unittest.TestCase):
         self.root.mkdir()
         self.env = dict(os.environ, PYTHONUTF8='1', PYTHONDONTWRITEBYTECODE='1')
         self.env.pop('FORMAL_CI_JOB_ID', None)
+        self.steps, self.registered = [], None
+        self.addCleanup(self.record_steps)
         self.command([tool('git'), 'init', '-q'])
         for name in RUNNER:
             self.copy(SCRIPTS / f'{name}.py', f'scripts/{name}.py')
         self.copy(SCRIPTS.parent / SCHEMA, SCHEMA)
 
+    def record_steps(self):
+        """Under formal_ci.py, file what this example project cost. It is not a product build."""
+        if (target := os.environ.get('FORMAL_CI_FIXTURES')) and self.steps:
+            row = {'test': self.id(), 'language': self.registered and language(self.registered),
+                   'steps': self.steps}
+            with open(target, 'a', encoding='utf-8') as stream:
+                stream.write(json.dumps(row, ensure_ascii=False) + '\n')
+
     def command(self, argv):
+        started = perf_counter_ns()
         proc = subprocess.run(argv, cwd=self.root, env=self.env, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=600)
+        if (name := Path(argv[0]).stem) != 'git':
+            # Only names of absolute paths: they hold user and temporary folders.
+            self.steps.append({'step': 'fixture', 'duration_ms': elapsed_ms(started), 'exit_code': proc.returncode,
+                               'command': [name, *(Path(arg).name if os.path.isabs(arg) else arg
+                                                   for arg in argv[1:])]})
         self.assertEqual(proc.returncode, 0, proc.stdout.decode('utf-8', 'replace'))
 
     def write(self, name, content):
@@ -88,7 +122,7 @@ class DeploymentCase(unittest.TestCase):
 
     def register(self, scope, argv, inputs, policy, *, env=(), tools=(), minimums=None):
         """One rule with one required check, as the runner reads it from formal-coverage.json."""
-        self.scope, self.check = scope, 'example/AcceptOnce'
+        self.scope, self.check, self.registered = scope, 'example/AcceptOnce', argv
         row = {'id': 'accept-once', 'source': 'example', 'scenarios': ['example.md:SCN-1'],
                'description': '같은 요청은 한 번만 처리한다.'}
         if scope == 'formal':
@@ -107,14 +141,21 @@ class DeploymentCase(unittest.TestCase):
 
     def verify(self, status):
         """Run the deployed runner and return the check's record and log."""
+        started = perf_counter_ns()
         proc = subprocess.run(
             [sys.executable, 'scripts/formal.py', '--scope', self.scope], cwd=self.root, env=self.env,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+        duration = elapsed_ms(started)
         output = proc.stdout.decode('utf-8', 'replace')
         receipt = self.root / f'.work/reports/formal/{self.scope}.json'
         self.assertTrue(receipt.is_file(), output)
         axis = 'results' if self.scope == 'formal' else 'properties'
         item = json.loads(receipt.read_text(encoding='utf-8'))[axis][self.check]
+        run = item.get('run', {})
+        # The whole runner call, and the native command inside it. A reused result keeps its old time.
+        self.steps.append({'step': 'adapter-regression', 'duration_ms': duration,
+                           'command_ms': run.get('duration_ms'), 'origin': run.get('origin'),
+                           'status': item['status']})
         log = (self.root / item['evidence']).read_text(encoding='utf-8', errors='replace')
         self.assertEqual((item['status'], proc.returncode), (status, CODES[status]), f'{item}\n{output}\n{log}')
         return item, log

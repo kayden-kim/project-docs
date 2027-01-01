@@ -67,6 +67,7 @@ verify: docs-check properties _verify-native
     @uv run --script scripts/test_formal_sync.py
     @uv run --script scripts/test_formal_bench.py
     @uv run --script scripts/test_formal_effort.py
+    @uv run --script scripts/test_formal_ci.py
     @uv run --script scripts/test_formal_history.py
     @uv run --script scripts/test_formal_manifest.py
     @uv run --script scripts/test_formal_copy.py

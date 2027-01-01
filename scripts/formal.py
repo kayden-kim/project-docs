@@ -261,6 +261,30 @@ def inputs(folder, data, files):
     return selected
 
 
+def folder_suite_modules(argv, files):
+    """Work-tree modules behind `formal_python.py [--no-reuse] --suite FOLDER --modules N …`.
+
+    The adapter selects them when it runs. All must be inputs, so adding one cannot keep an earlier pass.
+    """
+    if argv[1:2] != ['scripts/formal_python.py']:
+        return set()
+    args = argv[3:] if argv[2:3] == ['--no-reuse'] else argv[2:]
+    if args[:1] != ['--suite'] or args[2:3] != ['--modules']:
+        return set()
+    folder = Path(args[1])
+    prefix = folder.as_posix() + '/'
+    found = set()
+    if not folder.is_absolute() and '..' not in folder.parts:
+        for name in files.under(prefix):
+            child = name[len(prefix):]
+            if '/' not in child and child.startswith('test_') and child.endswith('.py'):
+                found.add(name)
+    # A linked or differently spelled folder would hide later additions from this check.
+    if not found:
+        raise ValueError(f'--suite 폴더는 test_*.py가 있는 저장소 상대 경로여야 합니다: {args[1]}')
+    return found
+
+
 def property_folders():
     folders = {path.parent for name in ('manifest.json', 'extended.json') for path in PROPERTIES.glob(f'*/{name}')}
     if any((PROPERTIES / name).exists() for name in ('manifest.json', 'extended.json')):
@@ -454,6 +478,8 @@ def snapshot(scope='formal', target=None, *, require_inventory=False, workspace=
                 policy = contracts.get(check, {}).get('policy', {})
                 if 'review_inputs' in policy and (missing := set(policy['review_inputs']) - selected):
                     raise ValueError(f'{check}.review_inputs: 검사에 등록하지 않은 입력: {sorted(missing)}')
+                if missing := folder_suite_modules(argv, files) - selected:
+                    raise ValueError(f'{check}: --suite 폴더의 검사 파일을 inputs에 등록하세요: {sorted(missing)}')
                 if native_command(argv, policy) and (argv[1] not in selected or argv[4] not in data.get('tools', [])):
                     raise ValueError(f'{check}: native_inputs를 쓰려면 {argv[1]}을 inputs에, {argv[4]}을 tools에 등록하세요')
             versions = {}
@@ -852,8 +878,15 @@ def execution_policy(*, require_inventory=False):
             raise ValueError(f'필수 검증 규칙 목록 누락: {INVENTORY}') from None
         return (None, None), {}, {}
     groups, required, contracts = catalog(data)
+    # A sole named witness is mandatory even without protection. Its automatic row binding
+    # changes the guard's report, not the command, evidence requirements or reuse key.
+    for contract in contracts.values():
+        if 'bindings' in contract:
+            policy = contract['policy']
+            if len(policy.get('required_predicates', policy.get('test_ids', ()))) == 1:
+                del contract['bindings'], contract['protected']
     # A boundary inherits the parent rule's meaning. Sibling checks and the other axis do not.
-    semantics = {key: {k: v for k, v in row.items() if k not in ('checks', 'coverage', 'note')}
+    semantics = {key: {k: v for k, v in row.items() if k not in ('checks', 'bindings', 'coverage', 'note')}
                  for rows in groups['formal'].values() for key, row in rows.items()}
     for tables in groups.values():
         for rows in tables.values():

@@ -380,7 +380,7 @@ output.write_text(json.dumps(dict(results, revision='r1')))
             'revision': 'r1', 'rules': [{'id': 'once', 'source': 'orders', 'description': 'refund',
                 'scenarios': ['orders.md:SCN-1'], 'coverage': 'direct', 'checks': ['refund'],
                 'properties': {'coverage': 'not_applicable', 'note': 'model only'}}],
-            'check_policy': {'refund': {'kind': 'model'}},
+            'check_policy': {'refund': {'kind': 'model', 'required_predicates': ['RefundOnce']}},
             'protection': {'rules': ['once'], 'scenarios': []},
             'mutations': {'repeat': {'target': 'once', 'axis': 'design', 'check': 'refund',
                                      'description': 'allow repeated refund', 'expected': 'RefundOnce'}}})
@@ -398,7 +398,7 @@ output.write_text(json.dumps(dict(results, revision='r1')))
         receipt = self.write('.work/run.json', {'ci': ci, 'revision': 'r1', 'inventory_hash': pin, 'results': {'refund': {
             'status': 'passed', 'collected': 1, 'executed': 1, 'skipped': 0, 'evidence': '.work/refund.log',
             'run': dict(identity, scope='formal', at='2026-01-02T00:00:00Z', origin='executed',
-                        observed=True, revision='r1', workload={'states': 2})}}})
+                        observed=True, revision='r1', workload={'states': 2, 'checked_predicates': ['RefundOnce']})}}})
         self.write('.work/expected.json', {'ci': ci, 'revision': 'r1', 'checks': {'refund': identity}, 'inventory_hash': pin,
                                           'result_hashes': [hashlib.sha256(receipt.read_bytes()).hexdigest()]})
         args = ('formal-coverage', '--results', '.work/run.json', '--expected-runs', '.work/expected.json',

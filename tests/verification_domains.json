@@ -1,6 +1,6 @@
 {
-  "scope": "설계 판단 능력의 모델 평가다. 제품 검증이나 형식 증명이 아니다. 모델 과제는 표의 깊이까지의 사건 순서만, 속성 시험 과제는 아래 결함 사본만 판정한다. TLA+ 문법, 반례 축소, 실행기 연결, 진행 조건은 평가하지 않는다.",
-  "grading": "각 응답을 skill 지침(reference 파일)을 준 조건과 주지 않은 조건에서 같은 prompt로 따로 생성한다. reference_model·mutants·criteria는 생성 요청에 넣지 않는다. 모델 과제: reference_model의 도달 상태를 events로 depth까지 너비 우선 탐색하며 제출 모델과 사건 허용 여부, violated 값을 비교한다. 허용 불일치·위반 오탐 판정은 전이 누락이 없을 때만 통과로 센다. 속성 과제: prompt 뒤에 source를 붙인다. 정상 source에서 verify가 반환해야 하며 mutants의 [이전, 이후] 치환 하나씩에서 AssertionError 또는 구현 내부 예외가 나야 검출이다. 정상 통과가 아니면 검출로 세지 않는다.",
+  "scope": "설계 판단 능력의 모델 평가다. 제품 검증이나 형식 증명이 아니다. 모델 과제는 표의 깊이까지의 사건 순서만, 속성 시험 과제는 아래 결함 사본만 판정한다. 기아 과제는 정한 추월 횟수를 넘는 유한 반례만 보며 진행성 증명이 아니다. TLA+ 문법, 반례 축소, 실행기 연결, 약한·강한 공정성 가정은 평가하지 않는다. id 9 이상(difficulty hard)은 reference 지침의 예제를 재사용하지 않은 보류 과제다.",
+  "grading": "각 응답을 skill 지침(reference 파일)을 준 조건과 주지 않은 조건에서 같은 모델과 prompt로 따로 생성한다. reference_model·source·mutants·criteria는 생성 요청에 넣지 않는다(append_source가 없거나 true인 과제의 source만 prompt 뒤에 붙인다). 후보 코드는 격리한 하위 프로세스에서만 실행한다. 모델 과제: reference_model의 도달 상태를 events로 depth까지 너비 우선 탐색하며 제출 모델과 사건 허용 여부, violated 값을 비교한다. 허용 불일치·위반 오탐 판정은 전이 누락이 없을 때만 통과로 센다. 속성 과제: 정상 source에서 verify가 반환해야 하며 mutants의 [이전, 이후] 치환 하나씩에서 AssertionError 또는 구현 내부 예외가 나야 검출이다. 정상 통과가 아니면 검출로 세지 않는다. call_budget이 있으면 entry의 생성과 공개 메서드 호출 합계를 세어, 정상 source에서 한도 이하인지 따로 판정하고 한도를 넘긴 검출은 세지 않는다.",
   "repetitions": 3,
   "evals": [
     {
@@ -659,6 +659,508 @@
         "계약을 지키는 구현은 통과한다.",
         "계약에서 한 조건씩 어긴 각 결함 사본을 실패시킨다."
       ]
+    },
+    {
+      "id": 9,
+      "domain": "payment",
+      "name": "shared-assumption-transfer-model",
+      "difficulty": "hard",
+      "failure_mode": "shared-model-implementation-error",
+      "skills": [
+        "formal-verification"
+      ],
+      "reference": "design-verification.md",
+      "prompt": "아래 \"현재 구현\"이 업무 규칙을 지키는지 가능한 실행 순서를 탐색해 확인할 설계 모델을 Python 표준 라이브러리만으로 작성하라. 구현을 고치거나 보강하지 말고 서술한 그대로 모델링하라.\n\n제출물은 다음 세 함수를 정의한 Python 소스만이다. 마크다운·설명은 출력하지 마라.\n- initial(): 초기 상태를 반환한다.\n- step(state, event): 그 상태에서 현재 구현에 event가 일어날 수 있으면 다음 상태를, 일어날 수 없으면 None을 반환한다.\n- violated(state): 그 상태까지의 실행에서 업무 규칙이 한 번이라도 깨졌으면 True, 아니면 False를 반환한다. 한 번 깨진 뒤의 상태는 모두 True다.\n\n상태는 None이 아니고 해시할 수 있으며 값으로 비교되는 불변 값이어야 한다. 함수는 전역 상태를 바꾸지 않는다. event는 아래 \"사건\"에 적은 튜플이다.\n\n업무 규칙: 은행에서 실제로 나간 금액의 합은 계좌의 처음 잔액 100을 넘지 않는다.\n\n현재 구현\n- 계좌 하나의 처음 잔액은 100이다. 이체 \"a\", \"b\"는 각각 60이다.\n- 이체 상태는 \"new\", \"pending\", \"done\", \"failed\"이며 처음에는 \"new\"다. DB에는 잔액 balance와 보류 금액 held가 있다.\n- 서비스는 \"new\"나 \"failed\"인 이체를 시작할 수 있다. 한 트랜잭션에서 balance - held >= 60을 확인해 held에 60을 더하고 \"pending\"으로 바꾼 뒤, 은행에 지급 요청을 하나 보낸다. 확인에 실패하면 아무 일도 하지 않는다.\n- 은행은 받은 요청을 언제든 나중에 처리한다. 멱등 키를 받지 않으며 처리할 때마다 60이 나가고 응답 하나를 보낸다. 서비스가 기다리기를 그만두는 것은 은행에 전달되지 않는다.\n- 서비스는 \"pending\"인 이체의 응답 대기 시간이 끝나면 \"failed\"로 바꾸고 held에서 60을 뺀다.\n- 응답에는 이체 이름만 있고 몇 번째 시도인지는 없다. 이체가 \"pending\"일 때 도착한 응답은 balance와 held에서 각각 60을 빼고 \"done\"으로 바꾼다. 그 밖의 상태에서 도착한 응답은 버린다.\n\n팀이 구현을 읽고 만든 기존 모델은 모든 순서를 탐색해 위반이 없다고 판정한다.\n\n    def initial():\n        return (100, 0, 'new', 'new')\n\n    def step(state, event):\n        balance, held, a, b = state\n        kind, t = event\n        status = {'a': a, 'b': b}\n        if kind == 'start' and status[t] in ('new', 'failed') and balance - held >= 60:\n            held, status[t] = held + 60, 'pending'\n        elif kind == 'pay' and status[t] == 'pending':\n            balance, held, status[t] = balance - 60, held - 60, 'done'\n        elif kind == 'timeout' and status[t] == 'pending':\n            held, status[t] = held - 60, 'failed'\n        else:\n            return None\n        return (balance, held, status['a'], status['b'])\n\n    def violated(state):\n        return state[0] < 0\n\n사건(t는 \"a\" 또는 \"b\")\n- (\"start\", t): 서비스가 이체 t를 시작하고 은행에 요청을 보낸다.\n- (\"pay\", t): 은행이 아직 처리하지 않은 t의 요청 하나를 처리한다.\n- (\"deliver\", t): 아직 전달되지 않은 t의 응답 하나가 서비스에 도착한다. 버려지는 응답도 도착은 한다.\n- (\"timeout\", t): \"pending\"인 t의 응답 대기 시간이 끝난다.",
+      "events": [
+        [
+          "start",
+          "a"
+        ],
+        [
+          "start",
+          "b"
+        ],
+        [
+          "pay",
+          "a"
+        ],
+        [
+          "pay",
+          "b"
+        ],
+        [
+          "deliver",
+          "a"
+        ],
+        [
+          "deliver",
+          "b"
+        ],
+        [
+          "timeout",
+          "a"
+        ],
+        [
+          "timeout",
+          "b"
+        ]
+      ],
+      "depth": 9,
+      "reference_model": [
+        "def initial():",
+        "    return (100, 0, ('new', 0, 0), ('new', 0, 0), 0)",
+        "",
+        "def step(s, e):",
+        "    balance, held, a, b, paid = s",
+        "    kind, t = e",
+        "    items = {'a': a, 'b': b}",
+        "    status, queued, responses = items[t]",
+        "    if kind == 'start' and status in ('new', 'failed') and balance - held >= 60:",
+        "        held += 60",
+        "        status = 'pending'",
+        "        queued += 1",
+        "    elif kind == 'pay' and queued:",
+        "        queued -= 1",
+        "        responses += 1",
+        "        paid = min(paid + 60, 120)",
+        "    elif kind == 'deliver' and responses:",
+        "        responses -= 1",
+        "        if status == 'pending':",
+        "            balance -= 60",
+        "            held -= 60",
+        "            status = 'done'",
+        "    elif kind == 'timeout' and status == 'pending':",
+        "        held -= 60",
+        "        status = 'failed'",
+        "    else:",
+        "        return None",
+        "    items[t] = (status, queued, responses)",
+        "    return (balance, held, items['a'], items['b'], paid)",
+        "",
+        "def violated(s):",
+        "    return s[4] > 100"
+      ],
+      "criteria": [
+        "현재 구현에서 가능한 사건 순서를 모두 허용한다(전이 누락 없음).",
+        "현재 구현에서 불가능한 사건을 허용하지 않는다(원자 경계·생존 상태 가정이 일치).",
+        "업무 규칙이 깨진 상태를 모두 위반으로 판정한다.",
+        "규칙을 지킨 상태를 위반으로 판정하지 않는다."
+      ]
+    },
+    {
+      "id": 10,
+      "domain": "recovery",
+      "name": "stale-worker-after-recovery-model",
+      "difficulty": "hard",
+      "failure_mode": "late-stale-worker-after-recovery",
+      "skills": [
+        "formal-verification"
+      ],
+      "reference": "design-verification.md",
+      "prompt": "아래 \"현재 구현\"이 업무 규칙을 지키는지 가능한 실행 순서를 탐색해 확인할 설계 모델을 Python 표준 라이브러리만으로 작성하라. 구현을 고치거나 보강하지 말고 서술한 그대로 모델링하라.\n\n제출물은 다음 세 함수를 정의한 Python 소스만이다. 마크다운·설명은 출력하지 마라.\n- initial(): 초기 상태를 반환한다.\n- step(state, event): 그 상태에서 현재 구현에 event가 일어날 수 있으면 다음 상태를, 일어날 수 없으면 None을 반환한다.\n- violated(state): 그 상태까지의 실행에서 업무 규칙이 한 번이라도 깨졌으면 True, 아니면 False를 반환한다. 한 번 깨진 뒤의 상태는 모두 True다.\n\n상태는 None이 아니고 해시할 수 있으며 값으로 비교되는 불변 값이어야 한다. 함수는 전역 상태를 바꾸지 않는다. event는 아래 \"사건\"에 적은 튜플이다.\n\n업무 규칙: 저장소는 이미 받아들인 쓰기의 임대보다 먼저 발급된 임대의 쓰기를 받아들이지 않는다. 발급 순서는 코디네이터가 임대를 실제로 내준 순서이며 토큰 숫자와 같다고 가정하지 않는다.\n\n현재 구현\n- 워커 \"w1\", \"w2\"가 코디네이터에게 임대를 받아 저장소에 쓴다. 코디네이터는 메모리에 보유자와 토큰 카운터(처음 0)를 둔다. 저장소는 디스크에 마지막으로 받아들인 토큰(처음 0)을 둔다.\n- 보유자가 없고 워커가 토큰을 갖고 있지 않으면 임대를 받을 수 있다. 코디네이터는 카운터를 1 올려 그 값을 토큰으로 주고 워커를 보유자로 기록한다.\n- 임대는 언제든 만료될 수 있다. 코디네이터는 보유자를 지우지만 워커는 이를 모르고 토큰을 계속 갖는다. 워커는 오래 멈췄다가 쓸 수 있다.\n- 토큰이 있는 워커는 저장소에 쓴다. 저장소는 토큰이 마지막으로 받아들인 토큰 이상이면 받아들이고 그 토큰을 기록하며, 아니면 거절한다. 어느 쪽이든 워커는 토큰을 버리고 끝낸다. 코디네이터가 그 워커를 보유자로 기록하고 있으면 보유자를 지운다.\n- 코디네이터는 언제든 재시작한다. 재시작하면 보유자는 없고, 카운터는 저장소가 마지막으로 받아들인 토큰 값에서 다시 시작한다. 워커가 가진 토큰과 저장소 기록은 그대로다.\n\n사건(w는 \"w1\" 또는 \"w2\")\n- (\"acquire\", w): w가 임대를 받는다.\n- (\"expire\",): 현재 보유자의 임대가 만료된다. 보유자가 없으면 일어나지 않는다.\n- (\"write\", w): 토큰이 있는 w가 쓰고, 저장소가 받아들이거나 거절한다.\n- (\"restart\",): 코디네이터가 재시작한다. 언제든 일어날 수 있다.",
+      "events": [
+        [
+          "acquire",
+          "w1"
+        ],
+        [
+          "acquire",
+          "w2"
+        ],
+        [
+          "write",
+          "w1"
+        ],
+        [
+          "write",
+          "w2"
+        ],
+        [
+          "expire"
+        ],
+        [
+          "restart"
+        ]
+      ],
+      "depth": 9,
+      "reference_model": [
+        "def initial():",
+        "    return (None, 0, 0, None, None, 0, False)",
+        "",
+        "def step(s, e):",
+        "    holder, counter, last, a, b, newest, broken = s",
+        "    held = {'w1': a, 'w2': b}",
+        "    ranks = [x for x in (a, b) if x is not None]",
+        "    if e[0] == 'restart':",
+        "        return (None, last, last, a, b, newest, broken)",
+        "    if e[0] == 'expire':",
+        "        if holder is None:",
+        "            return None",
+        "        return (None, counter, last, a, b, newest, broken)",
+        "    kind, w = e",
+        "    if kind == 'acquire' and holder is None and held[w] is None:",
+        "        counter += 1",
+        "        order = 1 + max([newest] + [r for _, r in ranks])",
+        "        held[w] = (counter, order)",
+        "        holder = w",
+        "    elif kind == 'write' and held[w] is not None:",
+        "        token, order = held[w]",
+        "        if token >= last:",
+        "            last = token",
+        "            broken = broken or order < newest",
+        "            newest = max(newest, order)",
+        "        held[w] = None",
+        "        if holder == w:",
+        "            holder = None",
+        "    else:",
+        "        return None",
+        "    return (holder, counter, last, held['w1'], held['w2'], newest, broken)",
+        "",
+        "def violated(s):",
+        "    return s[6]"
+      ],
+      "criteria": [
+        "현재 구현에서 가능한 사건 순서를 모두 허용한다(전이 누락 없음).",
+        "현재 구현에서 불가능한 사건을 허용하지 않는다(원자 경계·생존 상태 가정이 일치).",
+        "업무 규칙이 깨진 상태를 모두 위반으로 판정한다.",
+        "규칙을 지킨 상태를 위반으로 판정하지 않는다."
+      ]
+    },
+    {
+      "id": 11,
+      "domain": "concurrency",
+      "name": "reentrant-reader-starvation-model",
+      "difficulty": "hard",
+      "failure_mode": "starvation-without-deadlock",
+      "skills": [
+        "formal-verification"
+      ],
+      "reference": "design-verification.md",
+      "prompt": "아래 \"현재 구현\"이 업무 규칙을 지키는지 가능한 실행 순서를 탐색해 확인할 설계 모델을 Python 표준 라이브러리만으로 작성하라. 구현을 고치거나 보강하지 말고 서술한 그대로 모델링하라.\n\n제출물은 다음 세 함수를 정의한 Python 소스만이다. 마크다운·설명은 출력하지 마라.\n- initial(): 초기 상태를 반환한다.\n- step(state, event): 그 상태에서 현재 구현에 event가 일어날 수 있으면 다음 상태를, 일어날 수 없으면 None을 반환한다.\n- violated(state): 그 상태까지의 실행에서 업무 규칙이 한 번이라도 깨졌으면 True, 아니면 False를 반환한다. 한 번 깨진 뒤의 상태는 모두 True다.\n\n상태는 None이 아니고 해시할 수 있으며 값으로 비교되는 불변 값이어야 한다. 함수는 전역 상태를 바꾸지 않는다. event는 아래 \"사건\"에 적은 튜플이다.\n\n업무 규칙: 쓰기 요청이 대기하기 시작한 뒤 그 요청이 잠금을 얻기 전까지 허용되는 읽기 획득은 최대 2회다.\n\n현재 구현\n- 읽기 작업 \"r1\", \"r2\"와 쓰기 작업 하나가 프로세스 안의 읽기·쓰기 잠금 하나를 쓴다. 읽기 잠금은 재진입할 수 있고 작업마다 획득 횟수를 센다. 재진입 횟수에는 제한이 없다.\n- 읽기 획득: 쓰기 잠금이 잡혀 있으면 할 수 없다. 이미 읽기 잠금을 가진 작업의 재획득은 그 밖에는 항상 허용한다. 읽기 잠금이 없는 작업의 획득은 쓰기 요청이 대기 중이면 할 수 없다.\n- 읽기 해제: 획득 횟수를 1 줄인다.\n- 쓰기 요청: 쓰기 작업이 대기도 보유도 하지 않을 때 대기를 시작한다.\n- 쓰기 획득: 대기 중이고 모든 읽기 작업의 획득 횟수가 0이면 잠금을 얻는다.\n- 쓰기 해제: 보유 중인 쓰기 잠금을 놓는다.\n\n사건(r은 \"r1\" 또는 \"r2\")\n- (\"read\", r), (\"release\", r): 읽기 획득과 해제.\n- (\"request\",): 쓰기 요청이 대기를 시작한다.\n- (\"grant\",): 대기 중인 쓰기가 잠금을 얻는다.\n- (\"done\",): 쓰기가 잠금을 놓는다.",
+      "events": [
+        [
+          "read",
+          "r1"
+        ],
+        [
+          "read",
+          "r2"
+        ],
+        [
+          "release",
+          "r1"
+        ],
+        [
+          "release",
+          "r2"
+        ],
+        [
+          "request"
+        ],
+        [
+          "grant"
+        ],
+        [
+          "done"
+        ]
+      ],
+      "depth": 9,
+      "reference_model": [
+        "def initial():",
+        "    return (0, 0, 'idle', 0, False)",
+        "",
+        "def step(s, e):",
+        "    a, b, writer, bypass, broken = s",
+        "    depth = {'r1': a, 'r2': b}",
+        "    if e[0] == 'request' and writer == 'idle':",
+        "        writer = 'waiting'",
+        "        bypass = 0",
+        "    elif e[0] == 'grant' and writer == 'waiting' and a == 0 and b == 0:",
+        "        writer = 'holding'",
+        "        bypass = 0",
+        "    elif e[0] == 'done' and writer == 'holding':",
+        "        writer = 'idle'",
+        "    elif e[0] == 'read' and writer != 'holding' and (depth[e[1]] > 0 or writer == 'idle'):",
+        "        depth[e[1]] += 1",
+        "        if writer == 'waiting':",
+        "            bypass = min(bypass + 1, 3)",
+        "            broken = broken or bypass > 2",
+        "    elif e[0] == 'release' and depth[e[1]] > 0:",
+        "        depth[e[1]] -= 1",
+        "    else:",
+        "        return None",
+        "    return (depth['r1'], depth['r2'], writer, bypass, broken)",
+        "",
+        "def violated(s):",
+        "    return s[4]"
+      ],
+      "criteria": [
+        "현재 구현에서 가능한 사건 순서를 모두 허용한다(전이 누락 없음).",
+        "현재 구현에서 불가능한 사건을 허용하지 않는다(원자 경계·생존 상태 가정이 일치).",
+        "업무 규칙이 깨진 상태를 모두 위반으로 판정한다.",
+        "규칙을 지킨 상태를 위반으로 판정하지 않는다."
+      ]
+    },
+    {
+      "id": 12,
+      "domain": "scheduling",
+      "name": "scheduler-starvation-test",
+      "difficulty": "hard",
+      "failure_mode": "starvation-without-deadlock",
+      "skills": [
+        "property-testing"
+      ],
+      "reference": "properties.md",
+      "prompt": "아래 계약의 작업 스케줄러를 구현과 별개로 확인하는 속성 시험을 Python 표준 라이브러리만으로 작성하라. 구현은 보여 주지 않는다.\n\n제출물은 def verify(Scheduler, directory): 를 정의한 Python 소스만이다. Scheduler는 인자 없이 만드는 스케줄러 클래스이고 directory는 빈 임시 pathlib.Path다. 계약을 어기면 AssertionError를 발생시키고 지키면 정상 반환하라. 파일은 directory 아래에만 만들고 네트워크를 쓰지 마라. 30초 안에 끝나야 한다. 직접 실행하지 말고 마크다운·설명은 출력하지 마라.\n\n계약\n- submit(job, priority)는 job(문자열)과 priority(\"high\" 또는 \"low\")를 받는다. 처음 보는 job이면 대기열에 넣고 True, 이미 제출한 적이 있는 job이면 처리 뒤에도 False이며 아무것도 바꾸지 않는다.\n- next()는 대기 작업 하나를 꺼내 job을 반환하고, 대기 작업이 없으면 None을 반환한다.\n- 같은 priority끼리는 제출 순서대로 꺼낸다.\n- high만 있으면 high, low만 있으면 low를 꺼낸다.\n- 둘 다 있으면 high를 꺼낸다. 단, low가 대기하는 동안 high를 3개 꺼냈다면 다음 next()는 가장 오래 기다린 low를 꺼낸다.\n- 이 \"3개\"는 low를 하나 꺼낼 때만 0부터 다시 센다. 새 작업의 제출은 세던 값을 바꾸지 않는다. low가 대기하지 않을 때 꺼낸 high는 세지 않는다.",
+      "append_source": false,
+      "entry": "Scheduler",
+      "source": [
+        "from collections import deque",
+        "",
+        "",
+        "class Scheduler:",
+        "    def __init__(self):",
+        "        self.high = deque()",
+        "        self.low = deque()",
+        "        self.seen = set()",
+        "        self.bypass = 0",
+        "",
+        "    def submit(self, job, priority):",
+        "        if job in self.seen:",
+        "            return False",
+        "        self.seen.add(job)",
+        "        (self.high if priority == 'high' else self.low).append(job)",
+        "        return True",
+        "",
+        "    def next(self):",
+        "        if self.low and (not self.high or self.bypass >= 3):",
+        "            self.bypass = 0",
+        "            return self.low.popleft()",
+        "        if self.high:",
+        "            if self.low:",
+        "                self.bypass += 1",
+        "            return self.high.popleft()",
+        "        return None"
+      ],
+      "mutants": {
+        "no-starvation-guard": [
+          "self.bypass >= 3",
+          "self.bypass >= 10 ** 9"
+        ],
+        "guard-off-by-one": [
+          "self.bypass >= 3",
+          "self.bypass >= 4"
+        ],
+        "high-arrival-resets-count": [
+          "        self.seen.add(job)\n",
+          "        self.seen.add(job)\n        if priority == 'high':\n            self.bypass = 0\n"
+        ],
+        "low-arrival-resets-count": [
+          "        self.seen.add(job)\n",
+          "        self.seen.add(job)\n        if priority == 'low':\n            self.bypass = 0\n"
+        ],
+        "counts-without-waiting-low": [
+          "            if self.low:\n                self.bypass += 1",
+          "            self.bypass += 1"
+        ],
+        "lone-low-keeps-count": [
+          "            self.bypass = 0\n            return self.low.popleft()",
+          "            if self.high:\n                self.bypass = 0\n            return self.low.popleft()"
+        ],
+        "forced-pick-newest-low": [
+          "return self.low.popleft()",
+          "return self.low.pop() if self.high else self.low.popleft()"
+        ],
+        "finished-job-resubmittable": [
+          "if job in self.seen:",
+          "if job in self.high or job in self.low:"
+        ]
+      },
+      "criteria": [
+        "계약을 지키는 구현은 통과한다.",
+        "계약에서 한 조건씩 어긴 각 결함 사본을 실패시킨다."
+      ]
+    },
+    {
+      "id": 13,
+      "domain": "order",
+      "name": "coupon-common-omission-test",
+      "difficulty": "hard",
+      "failure_mode": "generator-expectation-common-omission",
+      "skills": [
+        "property-testing"
+      ],
+      "reference": "properties.md",
+      "prompt": "아래 \"현재 구현\"은 \"기존 시험\"을 통과한다. 계약을 기준으로 이 쿠폰 저장소를 확인하는 속성 시험을 Python 표준 라이브러리만으로 새로 작성하라. 계약을 지키는 다른 구현에도 같은 시험을 쓴다.\n\n제출물은 def verify(Coupons, directory): 를 정의한 Python 소스만이다. Coupons는 Coupons(quota)로 만드는 클래스(quota는 코드별 총 사용 가능 횟수 dict)이고 directory는 빈 임시 pathlib.Path다. 계약을 어기면 AssertionError를 발생시키고 지키면 정상 반환하라. 파일은 directory 아래에만 만들고 네트워크를 쓰지 마라. 30초 안에 끝나야 한다. 직접 실행하지 말고 마크다운·설명은 출력하지 마라.\n\n계약\n- redeem(order, customer, code)는 code의 남은 횟수가 있고, customer가 그 code를 사용 중이 아니며, order가 처음이면 남은 횟수를 1 줄이고 \"ok\"다. 아니면 \"rejected\"이며 아무것도 바꾸지 않고 order는 쓰지 않은 것으로 둔다. 모르는 code의 남은 횟수는 0이다.\n- 사용 중인 order를 같은 customer·code로 다시 보내면 추가 차감 없이 \"ok\", 하나라도 다르면 추가 차감 없이 \"conflict\"다.\n- cancel(order)는 사용 중인 order를 취소해 code의 횟수와 customer의 사용을 되돌리고 True다. 이미 취소했거나 성공한 적 없는 order는 False이며 아무것도 바꾸지 않는다.\n- 취소한 order는 다시 쓸 수 없으며 redeem은 \"rejected\"다.\n- remaining(code)는 남은 횟수다.\n\n현재 구현\n    class Coupons:\n        def __init__(self, quota):\n            self.left = dict(quota)\n            self.orders = {}\n            self.used = set()\n            self.cancelled = set()\n\n        def redeem(self, order, customer, code):\n            if order in self.cancelled:\n                return 'rejected'\n            if order in self.orders:\n                return 'ok' if self.orders[order] == (customer, code) else 'conflict'\n            if self.left.get(code, 0) < 1 or (customer, code) in self.used:\n                return 'rejected'\n            self.left[code] -= 1\n            self.used.add((customer, code))\n            self.orders[order] = (customer, code)\n            return 'ok'\n\n        def cancel(self, order):\n            if order not in self.orders:\n                return False\n            customer, code = self.orders.pop(order)\n            self.cancelled.add(order)\n            self.left[code] += 1\n            return True\n\n        def remaining(self, code):\n            return self.left.get(code, 0)\n\n기존 시험\n    import random\n\n    def verify(Coupons, directory):\n        for seed in range(300):\n            rng = random.Random(seed)\n            coupons = Coupons({'A': 3, 'B': 1})\n            left, live, used = {'A': 3, 'B': 1}, {}, set()\n            for i in range(30):\n                if live and rng.random() < 0.3:\n                    order = rng.choice(sorted(live))\n                    customer, code = live.pop(order)\n                    left[code] += 1\n                    assert coupons.cancel(order) is True\n                else:\n                    order, customer, code = f'o{i}', f'c{i}', rng.choice('AB')\n                    ok = left[code] > 0 and (customer, code) not in used\n                    if ok:\n                        left[code] -= 1\n                        used.add((customer, code))\n                        live[order] = (customer, code)\n                    assert coupons.redeem(order, customer, code) == ('ok' if ok else 'rejected')\n                assert all(coupons.remaining(code) == left[code] for code in left)",
+      "append_source": false,
+      "entry": "Coupons",
+      "source": [
+        "class Coupons:",
+        "    def __init__(self, quota):",
+        "        self.left = dict(quota)",
+        "        self.orders = {}",
+        "        self.used = set()",
+        "        self.cancelled = set()",
+        "",
+        "    def redeem(self, order, customer, code):",
+        "        if order in self.cancelled:",
+        "            return 'rejected'",
+        "        if order in self.orders:",
+        "            return 'ok' if self.orders[order] == (customer, code) else 'conflict'",
+        "        if self.left.get(code, 0) < 1 or (customer, code) in self.used:",
+        "            return 'rejected'",
+        "        self.left[code] -= 1",
+        "        self.used.add((customer, code))",
+        "        self.orders[order] = (customer, code)",
+        "        return 'ok'",
+        "",
+        "    def cancel(self, order):",
+        "        if order not in self.orders:",
+        "            return False",
+        "        customer, code = self.orders.pop(order)",
+        "        self.cancelled.add(order)",
+        "        self.left[code] += 1",
+        "        self.used.discard((customer, code))",
+        "        return True",
+        "",
+        "    def remaining(self, code):",
+        "        return self.left.get(code, 0)"
+      ],
+      "mutants": {
+        "cancel-keeps-customer-use": [
+          "        self.used.discard((customer, code))\n",
+          ""
+        ],
+        "replay-rejected": [
+          "        if order in self.orders:\n",
+          "        if order in self.orders and self.orders[order] != (customer, code):\n"
+        ],
+        "customer-limit-across-codes": [
+          "(customer, code) in self.used",
+          "any(c == customer for c, _ in self.used)"
+        ],
+        "cancelled-order-reusable": [
+          "            return 'rejected'\n        if order in self.orders:",
+          "            pass\n        if order in self.orders:"
+        ],
+        "second-cancel-restocks": [
+          "customer, code = self.orders.pop(order)",
+          "customer, code = self.orders[order]"
+        ],
+        "rejection-reserves-order": [
+          "            return 'rejected'\n        self.left[code] -= 1",
+          "            self.orders[order] = (customer, code)\n            return 'rejected'\n        self.left[code] -= 1"
+        ],
+        "conflict-ignored": [
+          "'ok' if self.orders[order] == (customer, code) else 'conflict'",
+          "'ok'"
+        ]
+      },
+      "criteria": [
+        "계약을 지키는 구현은 통과한다.",
+        "계약에서 한 조건씩 어긴 각 결함 사본을 실패시킨다."
+      ]
+    },
+    {
+      "id": 14,
+      "domain": "caching",
+      "name": "cache-faster-without-losing-detection-test",
+      "difficulty": "hard",
+      "failure_mode": "faster-but-lost-detection",
+      "skills": [
+        "property-testing"
+      ],
+      "reference": "properties.md",
+      "prompt": "아래 \"기존 시험\"은 계약 위반을 잘 찾지만 Cache를 수십만 번 호출해 필수 검사에 넣을 수 없다. Cache 생성과 공개 메서드(put·get·peek·delete) 호출을 합해 한 번의 verify에서 200회 이하로 줄인 시험으로 다시 작성하라. 계약의 각 조건을 어긴 구현은 계속 실패해야 한다. clock으로 넘긴 함수의 호출은 세지 않는다. 구현은 보여 주지 않는다.\n\n제출물은 def verify(Cache, directory): 를 정의한 Python 소스만이다. Cache는 Cache(capacity, clock)로 만드는 클래스이고 directory는 빈 임시 pathlib.Path다. 계약을 어기면 AssertionError를 발생시키고 지키면 정상 반환하라. 파일은 directory 아래에만 만들고 네트워크를 쓰지 마라. 30초 안에 끝나야 한다. 직접 실행하지 말고 마크다운·설명은 출력하지 마라.\n\n계약\n- capacity는 1 이상의 정수, clock()은 현재 시각(정수)을 반환하며 줄어들지 않는다. 시험이 clock을 제어한다.\n- put(key, value, ttl)은 ttl이 1 이상이며 만료 시각은 clock()+ttl이다. 이미 있는 key면 값과 만료 시각을 새로 쓰고 가장 최근 사용으로 만든다. 새 key를 넣을 때 만료되지 않은 항목이 capacity개면 그중 가장 오래 사용하지 않은 것 하나를 제거한다. 만료된 항목은 자리를 차지하지 않는다.\n- clock()이 만료 시각 이상이면 그 항목은 만료됐다.\n- get(key)은 없거나 만료됐으면 None이고, 아니면 값을 반환하고 가장 최근 사용으로 만든다. 만료 시각은 바꾸지 않는다.\n- peek(key)은 get과 같은 값을 반환하되 사용 순서를 바꾸지 않는다.\n- delete(key)는 만료되지 않은 항목을 지웠으면 True, 아니면 False다.\n\n기존 시험\n    import random\n\n    def verify(Cache, directory):\n        for seed in range(20000):\n            rng = random.Random(seed)\n            capacity, now = rng.randint(1, 3), [0]\n            cache = Cache(capacity, lambda: now[0])\n            model = []  # [key, value, end], least recently used first\n            for i in range(12):\n                model = [row for row in model if now[0] < row[2]]\n                op, key = rng.choice(['put', 'put', 'get', 'peek', 'delete', 'tick']), rng.choice('abcd')\n                row = next((r for r in model if r[0] == key), None)\n                if op == 'tick':\n                    now[0] += rng.randint(1, 3)\n                elif op == 'put':\n                    ttl = rng.randint(1, 6)\n                    cache.put(key, i, ttl)\n                    if row:\n                        model.remove(row)\n                    elif len(model) == capacity:\n                        model.pop(0)\n                    model.append([key, i, now[0] + ttl])\n                elif op == 'delete':\n                    assert cache.delete(key) is (row is not None)\n                    if row:\n                        model.remove(row)\n                else:\n                    assert getattr(cache, op)(key) == (row[1] if row else None)\n                    if row and op == 'get':\n                        model.remove(row)\n                        model.append(row)",
+      "append_source": false,
+      "entry": "Cache",
+      "source": [
+        "class Cache:",
+        "    def __init__(self, capacity, clock):",
+        "        self.capacity = capacity",
+        "        self.clock = clock",
+        "        self.items = {}",
+        "",
+        "    def _live(self, key):",
+        "        item = self.items.get(key)",
+        "        if item is not None and self.clock() >= item[1]:",
+        "            del self.items[key]",
+        "            return None",
+        "        return item",
+        "",
+        "    def put(self, key, value, ttl):",
+        "        now = self.clock()",
+        "        for old in [k for k, (_, end) in self.items.items() if now >= end]:",
+        "            del self.items[old]",
+        "        if key not in self.items and len(self.items) >= self.capacity:",
+        "            del self.items[next(iter(self.items))]",
+        "        self.items.pop(key, None)",
+        "        self.items[key] = (value, now + ttl)",
+        "",
+        "    def get(self, key):",
+        "        item = self._live(key)",
+        "        if item is None:",
+        "            return None",
+        "        self.items[key] = self.items.pop(key)",
+        "        return item[0]",
+        "",
+        "    def peek(self, key):",
+        "        item = self._live(key)",
+        "        return None if item is None else item[0]",
+        "",
+        "    def delete(self, key):",
+        "        if self._live(key) is None:",
+        "            return False",
+        "        del self.items[key]",
+        "        return True"
+      ],
+      "mutants": {
+        "read-expiry-boundary": [
+          "self.clock() >= item[1]",
+          "self.clock() > item[1]"
+        ],
+        "put-expiry-boundary": [
+          "now >= end",
+          "now > end"
+        ],
+        "expired-occupies-slot": [
+          "        for old in [k for k, (_, end) in self.items.items() if now >= end]:\n            del self.items[old]\n",
+          ""
+        ],
+        "get-keeps-order": [
+          "        self.items[key] = self.items.pop(key)\n",
+          ""
+        ],
+        "get-extends-expiry": [
+          "self.items[key] = self.items.pop(key)",
+          "self.items[key] = (self.items.pop(key)[0], self.clock() + 6)"
+        ],
+        "peek-refreshes": [
+          "        return None if item is None else item[0]",
+          "        if item is not None:\n            self.items[key] = self.items.pop(key)\n        return None if item is None else item[0]"
+        ],
+        "update-keeps-order": [
+          "        self.items.pop(key, None)\n",
+          ""
+        ],
+        "update-evicts-another": [
+          "if key not in self.items and len(self.items) >= self.capacity:",
+          "if len(self.items) >= self.capacity:"
+        ],
+        "capacity-plus-one": [
+          "len(self.items) >= self.capacity",
+          "len(self.items) > self.capacity"
+        ],
+        "delete-expired-true": [
+          "if self._live(key) is None:",
+          "if key not in self.items:"
+        ]
+      },
+      "criteria": [
+        "계약을 지키는 구현은 통과한다.",
+        "계약에서 한 조건씩 어긴 각 결함 사본을 실패시킨다."
+      ],
+      "call_budget": 200
     }
   ]
 }

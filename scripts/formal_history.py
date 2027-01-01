@@ -4,7 +4,7 @@
 """Compare what the checks of a real historical defect cost, from recorded runs on its old and fixed revisions.
 
 Reads a history file and the logs beside it, verifies them against the product's Git repository and prints a
-JSON report. It never runs checks or changes the repository.
+JSON report. It never runs checks; only --freeze writes a file, the recipe it names.
 
 History file (`repository` and log paths are relative to its folder):
   {"repository": "../product", "rounds": 3,
@@ -33,6 +33,14 @@ A `generated` recipe needs an integer seed. Receipts must report the recipe's ch
 exactly its sources with their content in `cutoff`. `input_hash` has to cover whatever selects the inputs,
 including the generator settings and case budget.
 
+Freeze a recipe while no defect is known, so that a later discovery finds it in history:
+  1. Run the check and keep the log with its HISTORY_RECEIPT line. It must have passed with at least one case.
+  2. --freeze --repository DIR --recipe PATH --log LOG --kind KIND writes DIR/PATH from that receipt, only if
+     the working tree still holds the executed sources. It replaces nothing but another recipe.
+  3. Commit the recipe and its sources.
+  4. --prove COMMIT with the same four options checks that COMMIT holds the recipe and exactly the executed
+     sources, and that the product revision of that run is COMMIT or one of its ancestors.
+
 A `pre-discovery` detection is a replay made now: a check and input already committed at the cutoff tell the old
 revision from the fixed one. It does not show that CI or anyone ran them or saw the defect. Git does not prove
 when a commit was made or published, `disclosed_at` and `record` are not verified, and nothing shows that a
@@ -44,7 +52,11 @@ It misses when both pass although some side reproduced the defect. Everything el
 Use FILE [FILE ...] --compare unit generated to compare two named sides from one or more archives.
 Both sides need the same provenance.
 Only stable results of the same defects, kind per side and provenance are paired. Times stay per archive.
-Exit: 0 complete, 1 incomplete, 2 invalid input. With --compare, every defect must have a stable pair.
+`comparison.cost.defects` holds each pair's median times, judged cases and `delta_ns` (RIGHT - LEFT);
+`blocked` says why a pair has no delta. `comparison.cost.archives` totals only the defects with a delta and
+lists the other defects of that archive in `omitted`.
+Exit: 0 complete, 1 incomplete, 2 invalid input. With --compare, every defect must have a stable pair;
+a withheld time does not change the code.
 Without --compare, every declared side must be conclusive and stable.
 """
 
@@ -108,13 +120,52 @@ def precedes(repository, earlier, later):
     return earlier != later and git(repository, 'merge-base', '--is-ancestor', earlier, later).returncode == 0
 
 
+def relative(path, where):
+    pure = PurePosixPath(path)
+    require(not pure.anchor and not Path(path).anchor and '..' not in pure.parts and '\\' not in path,
+            f'{where}: 저장소 기준 상대 경로가 필요합니다: {path}')
+    return path
+
+
+def normalized_hash(content):
+    return hashlib.sha256(content.replace(b'\r\n', b'\n')).hexdigest()
+
+
 def committed(repository, revision, path, where):
     """A file as the revision holds it, with LF line endings, or None when it has no such file."""
-    pure = PurePosixPath(path)
-    require(not pure.anchor and '..' not in pure.parts and '\\' not in path,
-            f'{where}: 저장소 기준 상대 경로가 필요합니다: {path}')
-    blob = git(repository, 'cat-file', 'blob', f'{revision}:{path}')
+    blob = git(repository, 'cat-file', 'blob', f'{revision}:{relative(path, where)}')
     return None if blob.returncode else blob.stdout.replace(b'\r\n', b'\n')
+
+
+def parse_recipe(content, where):
+    try:
+        recipe = json.loads(content.decode('utf-8'), object_pairs_hook=unique_keys)
+    except ValueError as error:
+        raise ValueError(f'{where}: {error}') from error
+    fields(recipe, {'check', 'input_hash', 'seed', 'sources'}, set(), where)
+    text(recipe['check'], f'{where}.check')
+    matches(SHA256, recipe['input_hash'], f'{where}.input_hash')
+    require(recipe['seed'] is None or type(recipe['seed']) is int, f'{where}.seed: 정수나 null이 필요합니다')
+    require(unique_ids(recipe['sources'], f'{where}.sources'), f'{where}.sources: 검사 소스가 필요합니다')
+    return recipe
+
+
+def require_seed(kind, seed, where):
+    require(seed is not None or kind != 'generated', f'{where}: 생성 검사는 정수 seed를 고정해야 합니다')
+
+
+def load_recipe(repository, cutoff, path, kind, where):
+    """The condition a recipe fixes: check, input hash, seed and the sources as the cutoff holds them."""
+    content = committed(repository, cutoff, path, where)
+    require(content is not None, f'{where}: cutoff에 없는 레시피입니다: {path}')
+    recipe = parse_recipe(content, where)
+    require_seed(kind, recipe['seed'], where)
+    sources = {}
+    for source in recipe['sources']:
+        body = committed(repository, cutoff, source, where)
+        require(body is not None, f'{where}: cutoff에 없는 검사 소스입니다: {source}')
+        sources[source] = hashlib.sha256(body).hexdigest()
+    return recipe['check'], recipe['input_hash'], recipe['seed'], sources
 
 
 def frozen_recipes(key, defect, sides, repository):
@@ -144,25 +195,7 @@ def frozen_recipes(key, defect, sides, repository):
     frozen = {}
     for name, path in recipes.items():
         label = f'{where}.recipes.{name}'
-        content = committed(repository, cutoff, text(path, label), label)
-        require(content is not None, f'{label}: cutoff에 없는 레시피입니다: {path}')
-        try:
-            recipe = json.loads(content.decode('utf-8'), object_pairs_hook=unique_keys)
-        except ValueError as error:
-            raise ValueError(f'{label}: {error}') from error
-        fields(recipe, {'check', 'input_hash', 'seed', 'sources'}, set(), label)
-        text(recipe['check'], f'{label}.check')
-        matches(SHA256, recipe['input_hash'], f'{label}.input_hash')
-        seed = recipe['seed']
-        require(seed is None or type(seed) is int, f'{label}.seed: 정수나 null이 필요합니다')
-        require(seed is not None or sides[name]['kind'] != 'generated', f'{label}: 생성 검사는 정수 seed를 고정해야 합니다')
-        require(unique_ids(recipe['sources'], f'{label}.sources'), f'{label}.sources: 검사 소스가 필요합니다')
-        sources = {}
-        for source in recipe['sources']:
-            body = committed(repository, cutoff, source, label)
-            require(body is not None, f'{label}: cutoff에 없는 검사 소스입니다: {source}')
-            sources[source] = hashlib.sha256(body).hexdigest()
-        frozen[key, name] = recipe['check'], recipe['input_hash'], seed, sources
+        frozen[key, name] = load_recipe(repository, cutoff, text(path, label), sides[name]['kind'], label)
     return frozen
 
 
@@ -300,8 +333,9 @@ def side_report(judged, runs, key, side, alternates):
     for number, (outcome, reason) in enumerate(judged, 1):
         row = {'outcome': outcome, 'reason': reason}
         for version in VERSIONS:
-            found = runs.get((key, side, number, version))
-            row[f'{version}_ns'] = None if found is None else found[0]['duration_ns']
+            run, found = runs.get((key, side, number, version), (None, None))
+            row[f'{version}_ns'] = None if run is None else run['duration_ns']
+            row[f'{version}_cases'] = None if found is None else found['cases']
         rounds.append(row)
     seen = {row['outcome'] for row in rounds}
     outcome = seen.pop() if len(seen) == 1 else 'inconclusive' if 'inconclusive' in seen else 'unstable'
@@ -313,7 +347,9 @@ def side_report(judged, runs, key, side, alternates):
         blocked = None if alternates else '실행 순서를 번갈아 하지 않음'
     result = {'outcome': outcome, 'median_blocked': blocked, 'rounds': rounds}
     for version in VERSIONS:
-        result[f'median_{version}_ns'] = None if blocked else median(row[f'{version}_ns'] for row in rounds)
+        for unit in ('ns', 'cases'):
+            result[f'median_{version}_{unit}'] = (None if blocked
+                                                  else median(row[f'{version}_{unit}'] for row in rounds))
     return result
 
 
@@ -373,7 +409,7 @@ def compare(paths, left, right):
     files, hashes, seen_ids, seen_violations = set(), set(), set(), set()
     reports, labels = [], {}
     groups = {key: [] for key in ('both', 'left_only', 'right_only', 'neither')}
-    excluded = {}
+    excluded, costs, totals = {}, {}, []
     for path in paths:
         report = evaluate(path, files=files, hashes=hashes)
         reports.append({'file': str(path), **report})
@@ -381,7 +417,9 @@ def compare(paths, left, right):
             if name in report['sides']:
                 side = report['sides'][name]
                 label = {field: side[field] for field in ('kind', 'provenance')}
-                require(labels.setdefault(name, label) == label, f'{name}: 이력마다 검사 종류나 작성 시점이 다릅니다')
+                require(labels.setdefault(name, label) == label,
+                        f'{name}: 이력마다 검사 종류나 작성 시점이 다릅니다: 앞선 이력 {labels[name]}, {path} {label}')
+        costed = {}
         for key, defect in report['defects'].items():
             sides = defect['sides']
             # A copy with fewer sides must not be mistaken for a new example.
@@ -398,26 +436,116 @@ def compare(paths, left, right):
                 continue
             a, b = (outcomes[name] == 'detected' for name in (left, right))
             groups['both' if a and b else 'left_only' if a else 'right_only' if b else 'neither'].append(sample)
-    require(len(labels) == 2, '비교할 두 검사 이름을 모두 이력에서 확인해야 합니다')
+            blocked = sides[left]['median_blocked'] or sides[right]['median_blocked']
+            costs[sample] = {
+                **{name: {'outcome': sides[name]['outcome'],
+                          **{f'median_{version}_{unit}': sides[name][f'median_{version}_{unit}']
+                             for version in VERSIONS for unit in ('ns', 'cases')}} for name in (left, right)},
+                'delta_ns': None if blocked else {
+                    version: sides[right][f'median_{version}_ns'] - sides[left][f'median_{version}_ns']
+                    for version in VERSIONS},
+                'blocked': blocked}
+            if not blocked:
+                costed[key] = defect
+        # Totals cover the same defects for both sides; a side's own archive totals may cover more.
+        both = {name: side_totals(name, labels[name], costed) for name in (left, right)} if costed else None
+        totals.append({
+            'file': str(path), 'defects': sorted(costed), 'omitted': sorted(report['defects'].keys() - costed.keys()),
+            'sides': both,
+            'delta_ns': None if both is None else {
+                version: both[right][f'median_{version}_ns'] - both[left][f'median_{version}_ns']
+                for version in VERSIONS}})
+    require(len(labels) == 2,
+            f'비교할 두 검사 이름을 모두 이력에서 확인해야 합니다. 없는 검사: {sorted({left, right} - labels.keys())}')
     require(labels[left]['provenance'] == labels[right]['provenance'],
-            '발견 전 검사·당시 검사·사후 회귀 시험은 따로 비교하세요')
+            '발견 전 검사·당시 검사·사후 회귀 시험은 따로 비교하세요: '
+            f"{left}={labels[left]['provenance']}, {right}={labels[right]['provenance']}")
     count = sum(map(len, groups.values()))
     paired = {'left': left, 'right': right, 'sides': labels, 'total': count + len(excluded), 'paired': count,
               'detected': {left: len(groups['both']) + len(groups['left_only']),
                            right: len(groups['both']) + len(groups['right_only'])},
-              'groups': groups, 'excluded': excluded}
+              'groups': groups, 'excluded': excluded, 'cost': {'defects': costs, 'archives': totals}}
     return {'comparison': paired, 'archives': reports}
+
+
+def toplevel(repository):
+    found = git(repository, 'rev-parse', '--show-toplevel')
+    require(found.returncode == 0, f'Git 작업 트리가 아닙니다: {repository}')
+    return Path(found.stdout.decode('utf-8').strip())
+
+
+def passing_run(log):
+    """The receipt of a real run that a recipe may fix. A violation is a defect already seen."""
+    found = receipt(log.read_bytes(), f'{log} 판정 줄')
+    require(found is not None, f'{log}: HISTORY_RECEIPT 판정 줄이 정확히 하나 필요합니다')
+    require(found['status'] == 'passed' and found['cases'], f'{log}: 판정 건수가 있는 정상 통과 실행이 필요합니다')
+    return found
+
+
+def freeze(repository, recipe, log, kind):
+    """Write the recipe of one passing run, only while the working tree still holds the sources it executed."""
+    root = toplevel(repository)
+    found = passing_run(log)
+    commit(root, found['revision'], f'{log}.revision')
+    require_seed(kind, found['seed'], str(log))
+    target = root / relative(recipe, '--recipe')
+    require(recipe not in found['sources'], f'--recipe: 검사 소스를 레시피로 덮어쓸 수 없습니다: {recipe}')
+    for source, digest in found['sources'].items():
+        path = root / relative(source, f'{log}.sources')
+        require(path.is_file() and normalized_hash(path.read_bytes()) == digest,
+                f'{source}: 실행한 검사 소스와 작업 트리의 파일이 다릅니다')
+    if target.exists():
+        parse_recipe(target.read_bytes(), f'--recipe: 레시피가 아닌 파일은 덮어쓰지 않습니다: {recipe}')
+    data = {'check': found['check'], 'input_hash': found['input_hash'], 'seed': found['seed'],
+            'sources': sorted(found['sources'])}
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes((json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+    return {'recipe': recipe, 'revision': found['revision'], **data}
+
+
+def prove(repository, cutoff, recipe, log, kind):
+    """Show that a commit holds the recipe and sources of a run made on that commit or before it."""
+    root = toplevel(repository)
+    commit(root, cutoff, '--prove')
+    check, input_hash, seed, sources = load_recipe(root, cutoff, recipe, kind, '--recipe')
+    found = passing_run(log)
+    ran = commit(root, found['revision'], f'{log}.revision')
+    require(ran == cutoff or precedes(root, ran, cutoff), f'{log}: 실행한 제품 버전이 {cutoff}의 이력에 없습니다')
+    require((found['check'], found['input_hash'], found['seed']) == (check, input_hash, seed),
+            f'{log}: cutoff에 고정한 검사·입력·시드와 다릅니다')
+    require(found['sources'] == sources, f'{log}: cutoff에 고정한 검사 소스와 실행한 소스가 다릅니다')
+    made = git(root, 'log', '-1', '--no-show-signature', '--format=%cI', cutoff)
+    return {'cutoff': cutoff, 'committed_at': made.stdout.decode().strip(), 'recipe': recipe, 'revision': ran,
+            'check': check, 'input_hash': input_hash, 'seed': seed, 'sources': sources}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('files', nargs='+', type=Path, help='history file (JSON)')
-    parser.add_argument('--compare', nargs=2, metavar=('LEFT', 'RIGHT'), help='같은 결함에 대한 두 검사의 검출 결과 비교')
+    parser.add_argument('files', nargs='*', type=Path, help='history file (JSON)')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--compare', nargs=2, metavar=('LEFT', 'RIGHT'),
+                      help='같은 결함에 대한 두 검사의 검출 결과와 실행 시간 비교')
+    mode.add_argument('--freeze', action='store_true', help='정상 통과 로그에서 발견 전 레시피 작성')
+    mode.add_argument('--prove', metavar='COMMIT', help='커밋한 레시피와 실행 로그의 일치 확인')
+    parser.add_argument('--repository', type=Path, help='--freeze, --prove의 제품 저장소')
+    parser.add_argument('--recipe', help='--freeze, --prove의 레시피 경로 (저장소 루트 기준)')
+    parser.add_argument('--log', type=Path, help='--freeze, --prove의 실행 로그')
+    parser.add_argument('--kind', choices=KINDS, help='--freeze, --prove의 검사 종류')
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding='utf-8')
     sys.stderr.reconfigure(encoding='utf-8')
+    recipe_options = args.repository, args.recipe, args.log, args.kind
+    if args.freeze or args.prove is not None:
+        if args.files or None in recipe_options:
+            parser.error('--freeze와 --prove에는 이력 없이 --repository, --recipe, --log, --kind가 필요합니다')
+    elif not args.files or any(value is not None for value in recipe_options):
+        parser.error('이력 파일이 필요합니다. --repository, --recipe, --log, --kind는 --freeze나 --prove에 씁니다')
     try:
-        if args.compare:
+        if args.freeze:
+            report, incomplete = freeze(args.repository, args.recipe, args.log, args.kind), False
+        elif args.prove is not None:
+            report, incomplete = prove(args.repository, args.prove, args.recipe, args.log, args.kind), False
+        elif args.compare:
             report = compare(args.files, *args.compare)
             incomplete = bool(report['comparison']['excluded'])
         else:

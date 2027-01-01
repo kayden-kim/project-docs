@@ -276,6 +276,56 @@ class RecordingTest(unittest.TestCase):
         self.assertIsNotNone(compare('new', 0)['delta']['human'])
         self.assertIsNone(compare('untagged', 1)['delta']['human'])
 
+    def run_command(self, *options, script='', code=0, command=None):
+        command = command or (sys.executable, '-B', '-c', script)
+        process = self.spawn('--run', '--change', 'retry', '--actor', 'ci', '--activity', 'verify', *options,
+                             '--', *command)
+        output, error = process.communicate(timeout=30)
+        self.assertEqual(process.returncode, code, output + error)
+        return output, error
+
+    def test_a_timed_command_records_only_automation_and_the_named_waiter(self):
+        # The command's own options and output are not the recorder's.
+        output, _ = self.run_command('--waiter', 'A', '--product', 'shop', code=3, command=(
+            sys.executable, '-B', '-c', 'import sys; print(sys.argv[1:]); sys.exit(3)', '--rule', '--', 'x'))
+        self.assertEqual(output.strip(), "['--rule', '--', 'x']")
+        rows = json.loads(self.file.read_bytes())
+        self.assertEqual([(row['actor'], row['kind'], row['product']) for row in rows],
+                         [('ci', 'automation', 'shop'), ('A', 'wait', 'shop')])
+        self.assertEqual(rows[0]['end'], rows[1]['end'])
+        change = self.cli()['changes']['retry']
+        self.assertEqual((change['human'], change['agent']), (None, None))
+        self.assertGreater(change['automation']['elapsed_seconds'], 0)
+        self.assertGreater(change['wait']['elapsed_seconds'], 0)
+
+    def test_a_command_is_not_run_or_recorded_over_open_work(self):
+        self.cli(*starting())
+        before = self.file.read_bytes()
+        marker = self.file.with_name('ran')
+        script = f'open({str(marker)!r}, "w").close()'
+        # The waiter is still recorded as working, and one actor cannot both run and wait.
+        self.run_command('--waiter', 'A', script=script, code=2)
+        self.run_command('--waiter', 'ci', script=script, code=2)
+        self.run_command('--kind', 'human', script=script, code=2)
+        self.run_command(command=('no-such-program-for-effort',), code=2)
+        # Found on disk but not launchable: the entries opened for it are withdrawn.
+        broken = self.file.with_name('broken.exe')
+        broken.write_bytes(b'not a program')
+        broken.chmod(0o755)
+        self.run_command(command=(str(broken),), code=2)
+        self.cli('--status', '--', 'x', code=2)
+        self.assertFalse(marker.exists())
+        self.assertEqual(json.loads(self.file.read_bytes()), json.loads(before))
+
+    def test_a_run_does_not_close_an_interval_it_did_not_open(self):
+        stop_and_restart = ('import subprocess, sys\n'
+                            f'base = [sys.executable, "-B", {str(SCRIPT)!r}, {str(self.file)!r}, "--rule", "credit"]\n'
+                            'subprocess.run([*base, "--stop", "--actor", "ci"], check=True, capture_output=True)\n'
+                            f'subprocess.run([*base, *{list(starting(actor="ci"))!r}], check=True, capture_output=True)\n')
+        _, error = self.run_command(script=stop_and_restart, code=2)
+        self.assertIn('바뀌어', error)
+        self.assertEqual([row['actor'] for row in self.cli('--status')['unfinished']], ['ci'])
+
     def test_invalid_files_are_never_rewritten(self):
         self.file.parent.mkdir()
         for content in ['', '[{"rule":"credit"', '{}', json.dumps([dict(WORK, extra='x')])]:

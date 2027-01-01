@@ -18,12 +18,12 @@ if __name__ == '__main__':
     sys.dont_write_bytecode = True
 
 if __package__:
-    from .formal_contract import (LEVELS, STATUSES, catalog, fields, inventory, read, read_inventory,
+    from .formal_contract import (LEVELS, STATUSES, catalog, fields, read, read_inventory,
                                   text, unique_ids, unique_keys, validate_batch_id, validate_evidence,
                                   validate_scenario_run, validate_selection, validate_workload)
     from .formal_mutations import execution_header, summarize as mutation_summary
 else:
-    from formal_contract import (LEVELS, STATUSES, catalog, fields, inventory, read, read_inventory,
+    from formal_contract import (LEVELS, STATUSES, catalog, fields, read, read_inventory,
                                  text, unique_ids, unique_keys, validate_batch_id, validate_evidence,
                                  validate_scenario_run, validate_selection, validate_workload)
     from formal_mutations import execution_header, summarize as mutation_summary
@@ -287,6 +287,24 @@ def verdict(states):
     return 'passed' if states else 'unmapped'
 
 
+def _kind_summary(rows, policy, current):
+    """A mixed link does not prove that either kind covers the rule on its own."""
+    by_kind, combinations = {}, {}
+    for row in rows.values():
+        kinds = {}
+        for check in row.get('checks', ()):
+            kinds.setdefault(policy[check]['kind'], set()).add(current.get(check, 'not_run'))
+        if not kinds:
+            continue
+        group = combinations.setdefault('+'.join(sorted(kinds)), Counter())
+        group[row['coverage']] += 1
+        for kind, states in kinds.items():
+            counts = by_kind.setdefault(kind, Counter())
+            counts['linked'] += 1
+            counts[verdict(states)] += 1
+    return {'by_kind': by_kind, 'combinations': combinations}
+
+
 def axis_report(data, results, baseline, scope, groups, checks, contracts):
     implementation = scope == 'properties'
     evidence = outcomes(results, data['revision'], checks, 'properties' if implementation else 'results', contracts)
@@ -298,10 +316,12 @@ def axis_report(data, results, baseline, scope, groups, checks, contracts):
         for row in rows.values():
             states = {current.get(key, 'not_run') for key in row.get('checks', [])}
             row['status'] = 'not_applicable' if row['coverage'] == 'not_applicable' else verdict(states)
-    result = {'revision': data['revision'], 'summary': {k: summarize(v) for k, v in groups.items()},
+    summary = {group: summarize(rows) | _kind_summary(rows, data['check_policy'], current)
+               for group, rows in groups.items()}
+    result = {'revision': data['revision'], 'summary': summary,
               'missing_results': missing, 'results': evidence, **groups}
     if baseline is not None:
-        old = inventory(baseline, implementation)
+        old = baseline[scope]
         result['comparison'] = {'revision': baseline['revision'],
                                 **{k: compare(old[k], rows) for k, rows in groups.items()}}
     return result
@@ -363,15 +383,29 @@ def scenario_report(data, axes, adopted, tests):
                     raise ValueError(f'{name}.log_hash: 실행한 시험의 소문자 SHA-256이 필요합니다')
             for tag in tags:
                 scenario(tag, name)['tests'][name] = test['status']
-    for entry in scenarios.values():
+    execution = {'design': Counter(), 'properties': Counter(), 'tests': Counter(), 'linked_without_checks': []}
+    for tag, entry in scenarios.items():
         entry['test_status'] = verdict(entry['tests'].values()) if tests is not None else 'not_reported'
+        execution['tests'][entry['test_status']] += 1
+        entry['verification'] = {}
+        for axis in axes:
+            applicable = [row[axis] for row in entry['rules'].values() if row[axis]['coverage'] != 'not_applicable']
+            linked = [row['status'] for row in applicable if row.get('checks')]
+            state = verdict(linked)
+            if not applicable and entry['review'] != 'unreviewed':
+                state = 'not_applicable'
+            entry['verification'][axis] = {'mapped_status': state, 'mapped_rows': len(linked),
+                                           'unmapped_rows': len(applicable) - len(linked)}
+            execution[axis][state] += 1
+        if entry['review'] == 'linked' and not any(v['mapped_rows'] for v in entry['verification'].values()):
+            execution['linked_without_checks'].append(tag)
 
     counts = Counter(entry['review'] for entry in scenarios.values())
     total = len(scenarios)
     summary = {'total': total, 'linked': counts['linked'], 'not_applicable': counts['not_applicable'],
                'unreviewed': counts['unreviewed'],
                'reviewed_percent': round(100 * (total - counts['unreviewed']) / total, 2) if total else None}
-    return {'scenario_summary': summary, 'scenarios': scenarios,
+    return {'scenario_summary': summary, 'scenario_execution': execution, 'scenarios': scenarios,
             'test_results': tests['tests'] if tests is not None else None,
             'scenario_run': tests.get('run_id') if tests is not None else None}
 
@@ -460,9 +494,17 @@ def compare_exploration(previous, current):
 
 
 def report(data, results=None, baseline=None, *, adopted, tests=None, previous_report=None, mutations=None):
-    groups, checks, contracts = catalog(data)
-    design = axis_report(data, results, baseline, 'formal', groups['formal'], checks['formal'], contracts)
-    properties = axis_report(data, results, baseline, 'properties', groups['properties'], checks['properties'], contracts)
+    return _report(data, catalog(data), results, baseline, adopted, tests, previous_report, mutations)
+
+
+def _report(data, prepared, results, baseline, adopted, tests, previous_report, mutations):
+    groups, checks, contracts = prepared
+    prior = None
+    if baseline is not None:
+        prior = catalog(baseline)[0]
+        prior['revision'] = baseline['revision']
+    design = axis_report(data, results, prior, 'formal', groups['formal'], checks['formal'], contracts)
+    properties = axis_report(data, results, prior, 'properties', groups['properties'], checks['properties'], contracts)
     design['check_policy'] = data['check_policy']
     design['minimums'] = data.get('minimums', {})
     protection = data.get('protection', {'rules': [], 'scenarios': []})
@@ -472,8 +514,9 @@ def report(data, results=None, baseline=None, *, adopted, tests=None, previous_r
         raise ValueError(f'protection.scenarios: 현재 목록에 없는 보호 대상: {sorted(missing)}')
     protected = unique_ids(protection.get('mutations', []), 'protection.mutations')
     design['protection'] = {'rules': sorted(protection['rules']), 'scenarios': scenarios, 'mutations': protected}
-    if 'rule_reviews' in data:
-        design['rule_reviews'] = data['rule_reviews']
+    for section in ('rule_reviews', 'scenario_reviews'):
+        if section in data:
+            design[section] = data[section]
     design['properties'] = properties
     if previous_report is not None:
         design['scenario_changes'] = scenario_changes(previous_report, design['scenarios'])
@@ -491,6 +534,8 @@ def print_summary(result, axis):
         rate = summary['direct_percent']
         label = '해당 없음' if rate is None else f'{rate:.2f}%'
         print(f"{axis} {title} {summary['total']}개, 직접 대응률 {label} | {summary['coverage']} | {summary['status']}")
+        for kinds, counts in sorted(summary['combinations'].items()):
+            print(f"  {kinds} 연결: 직접 {counts['direct']}개 · 부분 {counts['partial']}개")
         if 'comparison' in result:
             delta = result['comparison'][group]
             print(f"  추가 {len(delta['added'])}, 삭제 {len(delta['removed'])}, 변경 {len(delta['changed'])}")
@@ -560,11 +605,12 @@ def main(argv=None, *, attempt=None):
     try:
         source = args.inventory or Path('formal-coverage.json')
         data, inventory_hash = read_inventory(source)
+        prepared = catalog(data)
         required_properties = None
         guard_hash = None
         if args.complete:
             from formal_guard import completion_pin
-            _, required, _ = catalog(data)
+            _, required, _ = prepared
             guard_hash = completion_pin(data.get('protection', {}), args.guard)
             if not results:
                 from formal import OUTPUT
@@ -595,14 +641,12 @@ def main(argv=None, *, attempt=None):
         adopted = adopted_scenarios(Path.cwd())
         run = None
         if args.current or parts:
-            inventory(data)
             if args.current:
                 from formal import current_results
                 run = current_results(data['revision'], inventory_hash)
             else:
                 run = merge_results(parts, data['revision'], inventory_hash, required_properties=required_properties)
-        result = report(data, run, previous, adopted=adopted, tests=tests,
-                        previous_report=previous_report, mutations=mutations)
+        result = _report(data, prepared, run, previous, adopted, tests, previous_report, mutations)
         result['inventory_hash'] = inventory_hash
         if expected is not None:
             result['ci'] = expected['ci']
@@ -632,6 +676,9 @@ def main(argv=None, *, attempt=None):
     counts = result['scenario_summary']
     print(f"채택 시나리오 {counts['total']}개: 연결 {counts['linked']}, 대상 외 {counts['not_applicable']}, "
           f"미검토 {counts['unreviewed']}")
+    execution = result['scenario_execution']
+    print(f"시나리오의 연결 검사 판정: 설계 {dict(execution['design'])} · 구현 {dict(execution['properties'])}")
+    print(f"일반 시험 제출·판정: {dict(execution['tests'])} · 규칙만 연결 {len(execution['linked_without_checks'])}개")
     for tag, entry in result['scenarios'].items():
         if entry['review'] == 'unreviewed':
             print(f'  미검토: {tag}')
@@ -641,6 +688,8 @@ def main(argv=None, *, attempt=None):
         subject = '모델·명제' if candidate['axis'] == 'design' else '생성기·기대값'
         basis = '등록 파일' if candidate['basis'] == 'sources_hash' else '실행 입력 전체'
         print(f"보호 규칙 재검토 후보 {', '.join(candidate['rules'])}: {check} {subject} 확인 ({basis} 지문 변경)")
+    for tag, change in result.get('scenario_review_changes', {}).items():
+        print(f"보호 시나리오 재검토 {tag} ({change['status']}): {change['change_hash']} · 시험 {change['tests']}")
     for rule, change in result.get('review_changes', {}).items():
         print(f"보호 규칙 재검토 {rule} ({change['status']}): {change['change_hash']} · "
               f"설계 {change['design']}, 구현 {change['properties']}")

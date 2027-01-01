@@ -46,6 +46,7 @@ FEATURES = {
     'bench': (*RUNNER, 'scripts/formal_bench.py'),
     'effort': ('scripts/formal_contract.py', 'scripts/formal_effort.py'),
     'history': ('scripts/formal_contract.py', 'scripts/formal_history.py'),
+    'ci-record': ('scripts/formal_ci.py',),
 }
 
 
@@ -166,14 +167,14 @@ def imports_kit(root):
 
 
 def adopted_inventory(root):
-    """Return the adopted rule list and its required check IDs per verification axis, or None."""
+    """Parse policy once, keeping the exact inventory identity for read-only diagnosis."""
     path = root / INVENTORY
     if not path.is_file():
         return None
-    from formal_contract import catalog, read
-    data = read(path)
-    _, checks, _ = catalog(data)
-    return data, checks
+    from formal_contract import catalog, read_inventory
+    data, digest = read_inventory(path)
+    groups, checks, contracts = catalog(data)
+    return data, checks, groups, contracts, digest
 
 
 def axis_features(checks):
@@ -187,7 +188,7 @@ def producer_options(protection):
             if protection.get(key)]
 
 
-def completion_problems(root, features):
+def completion_problems(root, features, adopted):
     """Compare a formal-verify product's wiring with its rule list. Tool files must already match the lock."""
     from formal_contract import serial_checks
     from formal_guard import completion_pin, parse_evidence
@@ -213,10 +214,9 @@ def completion_problems(root, features):
     if values.get('formal_inventory') != '--require-inventory':
         problems.append("formal_inventory := '--require-inventory'로 고정해야 합니다")
 
-    adopted = adopted_inventory(root)
     if not adopted:
         return [*problems, f'formal-verify에는 채택한 {INVENTORY}이 필요합니다']
-    data, checks = adopted
+    data, checks = adopted[:2]
     if not any(checks.values()):
         problems.append('규칙 목록에 연결한 필수 검사가 없습니다')
     problems.extend(f'규칙 목록에 {axis} 검사가 있으므로 {axis} 기능을 설치해야 합니다'
@@ -265,7 +265,7 @@ def check(root, record, args):
         problems.append(IMPORT_PROBLEM)
     gated = 'formal-verify' in record['features']
     if gated and not problems:
-        problems = completion_problems(root, record['features'])
+        problems = completion_problems(root, record['features'], adopted_inventory(root))
     if problems:
         print('\n'.join(problems), file=sys.stderr)
         return 1
@@ -305,6 +305,71 @@ def setup_lines(data):
     return lines
 
 
+def _adoption_lines(root, adopted):
+    """Inspect scope even without a runner installation. A saved summary is never a fresh verdict."""
+    from formal_contract import read
+    data, checks, groups, contracts, digest = adopted
+    protection = data.get('protection', {})
+    yield f"규칙 목록: 설계 검사 {len(checks['formal'])}개, 구현 검사 {len(checks['properties'])}개"
+    yield (f"보호: 규칙 {len(protection.get('rules', []))}개 · 시나리오 {len(protection.get('scenarios', []))}개 · "
+           f"필수 변형 {len(protection.get('mutations', []))}개 · 하한 지정 검사 {len(data.get('minimums', {}))}개")
+    for axis, label in (('formal', '설계'), ('properties', '구현')):
+        for group, title in (('rules', '규칙'), ('boundaries', '경계조건')):
+            rows = groups[axis][group]
+            if not rows:
+                continue
+            gaps = [key for key, row in rows.items() if row['coverage'] in ('none', 'unclassified')]
+            unknown = sum(rows[key]['coverage'] == 'unclassified' for key in gaps)
+            examples = f" ({', '.join(gaps[:5])})" if gaps else ''
+            yield f"{label} {title}: 미분류 {unknown}개 · 대응 없음 {len(gaps) - unknown}개{examples}"
+    for kind, field in (('model', 'required_predicates'), ('proof', 'required_predicates'),
+                        ('test', 'test_ids'), ('generated', 'test_ids'), ('generated', 'required_test_classes')):
+        policies = [entry for entry in data['check_policy'].values() if entry['kind'] == kind]
+        if policies:
+            count = sum(field in entry for entry in policies)
+            yield f"정책: {kind} · {field} 지정 {count}/{len(policies)}개"
+    gaps = []
+    for check, contract in contracts.items():
+        if unbound := contract.get('unbound'):
+            policy = contract['policy']
+            field = 'required_predicates' if policy['kind'] in ('model', 'proof') else 'test_ids'
+            missing = 'bindings' if policy.get(field) else field
+            gaps.append(f"{check} · {missing} 누락 ({', '.join(unbound[:5])})")
+    if gaps:
+        yield f"보호 근거 부족 {len(gaps)}개 검사 (최대 5개 표시):"
+        yield from gaps[:5]
+
+    source = root / '.work/reports/formal-coverage/summary.json'
+    if not source.is_file():
+        yield '실행 근거: 집계 보고서 없음'
+        return
+    try:
+        report = read(source)
+    except (OSError, ValueError) as error:
+        yield f'실행 근거: 보고서를 읽을 수 없음 ({error})'
+        return
+    if (not isinstance(report, dict) or report.get('inventory_hash') != digest
+            or report.get('revision') != data['revision']):
+        yield '실행 근거: 현재 규칙 목록과 일치하는 보고서 없음'
+        return
+    yield '저장된 보고서 기준 (현재 코드·로그는 재검증하지 않음):'
+    for scope, label, axis in (('formal', '설계', report), ('properties', '구현', report.get('properties'))):
+        for group, title in (('rules', '규칙'), ('boundaries', '경계조건')):
+            rows = axis.get(group) if isinstance(axis, dict) else None
+            missing = [key for key, row in groups[scope][group].items() if row.get('checks')
+                       and not (isinstance(rows, dict) and isinstance(rows.get(key), dict)
+                                and rows[key].get('status') == 'passed')]
+            if missing:
+                yield f"  {label} {title} 통과 근거 없음 {len(missing)}개 ({', '.join(missing[:5])})"
+    execution = report.get('scenario_execution')
+    if (isinstance(execution, dict) and isinstance(execution.get('linked_without_checks'), list)
+            and isinstance(execution.get('tests'), dict)):
+        yield (f"  규칙만 연결 {len(execution['linked_without_checks'])}개 · "
+               f"일반 시험 미제출 {execution['tests'].get('not_reported', 0)}개")
+    else:
+        yield '  시나리오 실행 집계 없음'
+
+
 def diagnose(root, record):
     """Report what the product still needs. Reads only: no install, no product checks, no approval."""
     adopted = adopted_inventory(root)
@@ -318,14 +383,14 @@ def diagnose(root, record):
             problems.append(IMPORT_PROBLEM)
         gated = 'formal-verify' in locked and not problems
         if gated:
-            problems = completion_problems(root, record['features'])
+            problems = completion_problems(root, record['features'], adopted)
     elif (root / RECIPES).exists() or imports_kit(root):
         problems.append(f'{LOCK} 없이 {RECIPES} 또는 import가 있습니다. 설치 전이면 설치하고, '
                         '설치했던 제품이면 채택 커밋의 파일과 잠금을 함께 복구하세요')
     traces = bool(problems)
 
     if adopted:
-        data, checks = adopted
+        data, checks = adopted[:2]
         if any(checks.values()):
             required = {'formal-verify', *axis_features(checks)}
             # An existing adapter beside a lock is the product's copy; only a missing one blocks the checks.
@@ -352,6 +417,8 @@ def diagnose(root, record):
         status, summary = 'not-adopted', '규칙 목록과 공통 도구가 없습니다. 지금 설치할 것은 없으며 검증 통과를 뜻하지 않습니다'
     lines = [f'상태: {status}: {summary}', *(f'- {problem}' for problem in problems)]
 
+    if adopted:
+        lines.extend(_adoption_lines(root, adopted))
     if status == 'not-adopted':
         lines.extend([
             '도입 수준은 업무 규칙별로 정합니다 (docs/how-to/AGENTS.md의 "검증 도입 수준").',
@@ -360,9 +427,6 @@ def diagnose(root, record):
             '  고위험: 설계 검증, 결함 주입, 보호 기준까지 연결합니다. 공통 도구를 쓰려면 '
             f'{INVENTORY}을 채택한 뒤 다시 진단하세요.'])
     elif status != 'configured':
-        if adopted:
-            data, checks = adopted
-            lines.append(f"규칙 목록: 설계 검사 {len(checks['formal'])}개, 구현 검사 {len(checks['properties'])}개")
         # Installation refuses modified or missing managed files, so repair comes first.
         if (record and intact and missing) or (not record and (required or traces)):
             if required:

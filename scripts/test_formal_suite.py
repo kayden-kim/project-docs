@@ -146,6 +146,49 @@ class Rule(unittest.TestCase):
         result, _, _ = self.run_adapter('--suite', good, violation)
         self.assertEqual((result['status'], result['executed']), ('failed', 2))
 
+    def test_folder_selection_runs_every_test_module_and_cannot_silently_shrink(self):
+        for name in ('test_b', 'test_a'):
+            self.put(f'tests/sel/{name}.py', HEADER + PASSING)
+        # Neither a helper nor a nested module is selected.
+        self.put('tests/sel/helper_test.py', 'raise RuntimeError')
+        self.put('tests/sel/nested/test_c.py', 'raise RuntimeError')
+        counts = ('--modules', '2', '--tests', '2')
+        result, workload, reads = self.run_adapter('--suite', 'tests/sel', *counts)
+        ids = [f'tests/sel/{name}.py::Good.test_once' for name in ('test_a', 'test_b')]
+        self.assertEqual((result['status'], result['test_ids'], workload['cases']), ('passed', ids, 2), result)
+        self.assertTrue(reads['complete'])
+        for modules, tests in (('3', '2'), ('1', '2'), ('2', '3')):
+            with self.subTest(modules=modules, tests=tests):
+                result, workload, _ = self.run_adapter('--suite', 'tests/sel', '--modules', modules, '--tests', tests)
+                self.assertEqual((result['status'], workload), ('not_run', None), result)
+        self.put('tests/sel/test_b.py', HEADER + FAILING)
+        result, _, _ = self.run_adapter('--suite', 'tests/sel', '--modules', '3', '--tests', '3')
+        self.assertEqual(result['status'], 'failed', result)
+
+        (self.root / 'tests/empty').mkdir()
+        for args in (('tests/sel',), ('tests/sel', '--modules', '2'), ('tests/sel', '--tests', '2', '--modules', '2'),
+                     ('tests/sel', '--modules', '0', '--tests', '2'), ('tests/sel', 'tests/sel/test_a.py', *counts),
+                     ('tests/absent', *counts), ('tests/empty', *counts), ('.', *counts)):
+            with self.subTest(args=args):
+                result, _, _ = self.run_adapter('--suite', *args)
+                self.assertEqual((result['status'], result['collected']), ('not_run', 0), result)
+
+    def test_build_and_wait_times_are_reported_only_when_every_module_measured_them(self):
+        body = PASSING.replace('cases=1', 'cases=1, setup_ns=1, judge_ns=2, build_ns=%s, wait_ns=%s')
+        first = self.module('test_a', body % (5, 7))
+        second = self.module('test_b', body % (11, 13))
+        _, workload, _ = self.run_adapter('--suite', first, second)
+        self.assertEqual((workload['build_ns'], workload['wait_ns']), (16, 20))
+
+        partial = PASSING.replace('cases=1', 'cases=1, setup_ns=1, judge_ns=2, build_ns=%s')
+        third = self.module('test_c', partial % 3)
+        result, workload, _ = self.run_adapter('--suite', first, third)
+        self.assertEqual((result['status'], workload['build_ns'], workload['setup_ns']), ('passed', 8, 2), result)
+        self.assertNotIn('wait_ns', workload)
+        # A value that will not be summed is still validated.
+        result, workload, _ = self.run_adapter('--suite', self.module('test_d', partial % -1), first)
+        self.assertEqual((result['status'], workload), ('not_run', None), result)
+
     def test_incomplete_or_unsupported_statistics_are_never_merged(self):
         good = self.module('test_good', PASSING)
         two = '''

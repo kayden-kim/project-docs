@@ -158,6 +158,11 @@ def rule_regressions(rule, old, new):
                     found.append(f'{name}: 대응 수준이 낮아졌습니다 ({previous_level} → {level})')
                 if lost := before[1] - checks:
                     found.append(f'{name}: 이전에 연결한 검사가 사라졌습니다: {", ".join(sorted(lost))}')
+                for check in sorted(before[1] & checks):
+                    prior = mapping(before[0].get('bindings', {}), f'previous {key}.bindings').get(check, [])
+                    latest = mapping(row.get('bindings', {}), f'current {key}.bindings').get(check, [])
+                    if lost := ids(prior, check) - ids(latest, check):
+                        found.append(f'{name}: {check}에서 연결한 시험·명제 삭제: {", ".join(sorted(lost))}')
                 if index == 0:
                     if lost := (linked_scenarios(old[0], key, 'previous')
                                 - linked_scenarios(new[0], key, 'current')):
@@ -198,6 +203,25 @@ def scenario_regressions(tag, old, new):
     return found
 
 
+def _conditions(entry, tag):
+    spec = mapping(entry.get('spec'), f'{tag}.spec')
+    return {field: value for field, value in spec.items()
+            if field not in ('시나리오 ID', '요구사항 ID', '화면 ID')}
+
+
+def _review_result(review, payload, expected):
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    if not review:
+        status = 'missing'
+    elif review['change_hash'] != digest:
+        status = 'stale'
+    elif any(set(review[axis]) != set(names) for axis, names in expected.items()):
+        status = 'incomplete'
+    else:
+        status = 'reviewed'
+    return {'change_hash': digest, 'status': status, **expected}
+
+
 def _rule_review(rule, previous, current, old, new):
     """Compare business content and opted-in check inputs, never execution times or review notes."""
     if rule not in old[0]['rules'] or rule not in new[0]['rules']:
@@ -217,9 +241,7 @@ def _rule_review(rule, previous, current, old, new):
         specs = {}
         for tag in {tag for row in rows.values() if row for tag in row['scenarios']}:
             entry = mapping(report['scenarios'].get(tag), f'{tag}: 연결된 시나리오')
-            spec = mapping(entry.get('spec'), f'{tag}.spec')
-            specs[tag] = {field: value for field, value in spec.items()
-                          if field not in ('시나리오 ID', '요구사항 ID', '화면 ID')}
+            specs[tag] = _conditions(entry, tag)
         return rows, specs
 
     before, old_specs = content(old, previous)
@@ -246,18 +268,8 @@ def _rule_review(rule, previous, current, old, new):
     payload = [rule, before, old_specs, after, new_specs, checks]
     if inputs:
         payload.append(inputs)
-    digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-    review = current.get('rule_reviews', {}).get(rule)
-    if not review:
-        status = 'missing'
-    elif review['change_hash'] != digest:
-        status = 'stale'
-    elif any(set(review[axis]) != set(ids) for axis, ids in checks.items()):
-        status = 'incomplete'
-    else:
-        status = 'reviewed'
-    return {'change_hash': digest, 'status': status, 'rows': changed, 'scenarios': tags,
-            'inputs': sorted(inputs), **checks}
+    review = _review_result(current.get('rule_reviews', {}).get(rule), payload, checks)
+    return {**review, 'rows': changed, 'scenarios': tags, 'inputs': sorted(inputs)}
 
 
 def _input_reviews(protected, old, new):
@@ -356,6 +368,20 @@ def regressions(previous, current):
                 limit = new_minimums.get(check, {}).get(name)
                 if limit is None or limit < value:
                     found.append(f'{check}: {name} 최소 조건 축소 ({value} → {limit or "삭제"})')
+    # A protected rule's review already covers its changed scenario. Never require the same review twice.
+    covered = {tag for change in current['review_changes'].values() for tag in change['scenarios']}
+    current['scenario_review_changes'] = {}
     for tag in sorted(old_tags | new_tags):
         found += scenario_regressions(tag, old_scenarios, new_scenarios)
+        if tag in covered or tag not in old_scenarios or tag not in new_scenarios:
+            continue
+        before, after = _conditions(old_scenarios[tag], tag), _conditions(new_scenarios[tag], tag)
+        if before == after:
+            continue
+        tests = sorted(new_scenarios[tag]['tests'])
+        review = _review_result(current.get('scenario_reviews', {}).get(tag),
+                                [tag, before, after, tests], {'tests': tests})
+        current['scenario_review_changes'][tag] = review
+        if review['status'] != 'reviewed':
+            found.append(f"시나리오 {tag}: 일반 시험별 재검토 근거가 필요합니다 ({review['status']})")
     return found

@@ -42,7 +42,7 @@ value = int(Path(f'config/{name}.txt').read_text())
 print(value)
 if value > limit:
     sys.exit(1)
-Path(os.environ['FORMAL_WORKLOAD']).write_text('{"states": 1}')
+Path(os.environ['FORMAL_WORKLOAD']).write_text('{"states": 1, "checked_predicates": ["Limit"]}')
 '''
 
 
@@ -129,7 +129,8 @@ class FormalTest(unittest.TestCase):
 | --- | --- | --- |
 | SCN-1 | FR-1 | 한도 내 허용 |
 """)
-        self.put('formal-coverage.json', {'revision': 'v1', 'check_policy': {k: {'kind': 'model'} for k in (A, B)}, 'rules': [
+        self.put('formal-coverage.json', {'revision': 'v1', 'check_policy': {
+            k: {'kind': 'model', 'required_predicates': ['Limit']} for k in (A, B)}, 'rules': [
             {'id': 'limit', 'source': 'rules', 'scenarios': ['limits.md:SCN-1'], 'description': 'limit',
              'coverage': 'direct', 'checks': [A, B]}]})
         for group in (A, B):
@@ -611,6 +612,38 @@ with Path('formal-coverage.json').open('a') as output:
         self.assertIn('cases', self.formal(*args, expected=2))
         self.runs('extended')
 
+    def test_folder_suite_cannot_keep_a_pass_after_gaining_an_unregistered_module(self):
+        passing = 'import unittest\nclass Rule(unittest.TestCase):\n    def test_rule(self):\n        pass\n'
+        modules = ['tests/suite/test_a.py', 'tests/suite/test_b.py']
+        for module in modules:
+            self.put(module, passing)
+        key = 'orders/limit'
+        command = [sys.executable, 'scripts/formal_python.py', '--suite', 'tests/suite', '--modules', '2', '--tests', '2']
+        manifest = {'schema_version': 1, 'commands': {key: command},
+                    'inputs': ['scripts/formal_python.py', 'scripts/formal_contract.py', *modules]}
+        self.put('tests/properties/manifest.json', manifest)
+        data = formal.read(self.root / formal.INVENTORY)
+        data['rules'][0]['properties'] = {'coverage': 'direct', 'checks': [key]}
+        data['check_policy'][key] = {'kind': 'test'}
+        self.put(formal.INVENTORY, data)
+        self.formal('--scope', 'properties')
+        self.assertIn('변경 없음', self.formal('--scope', 'properties', '--changed'))
+        # Classified by another group, so no unclassified change reruns this check.
+        added = 'tests/suite/test_c.py'
+        self.put(added, passing)
+        design = formal.read(self.root / self.file(A, 'manifest.json'))
+        design['inputs'].append(added)
+        self.put(self.file(A, 'manifest.json'), design)
+        self.assertIn(added, self.formal('--scope', 'properties', '--changed', expected=2))
+        manifest['inputs'].append(added)
+        self.put('tests/properties/manifest.json', manifest)
+        self.formal('--scope', 'properties', '--changed', expected=2)
+        item = formal.read(self.root / formal.OUTPUT / 'properties.json')['properties'][key]
+        self.assertEqual(item['status'], 'not_run')
+        command[5], command[7] = '3', '3'
+        self.put('tests/properties/manifest.json', manifest)
+        self.formal('--scope', 'properties')
+
     def test_missing_and_duplicate_property_commands_cannot_pass(self):
         self.formal('--scope', 'properties', expected=2)
         self.property_suite()
@@ -744,7 +777,7 @@ with Path('formal-coverage.json').open('a') as output:
         self.put(self.file(A, 'check.py'), CHECK + '''
 import json
 Path(os.environ['FORMAL_WORKLOAD']).write_text(json.dumps(
-    {'states': 1, 'state_hits': {'at_limit': int(value == limit)}}))
+    {'states': 1, 'state_hits': {'at_limit': int(value == limit)}, 'checked_predicates': ['Limit']}))
 ''')
         self.put('tests/properties/check.py', PROPERTY_CHECK + '''
         import os, json
@@ -890,6 +923,7 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text(json.dumps(
         self.formal('--scope', 'properties', expected=1)
         self.put('config/native.txt', '3')
         data['check_policy'][key]['test_ids'] = ['Limit.test_limit', 'Limit.test_edge']
+        data['rules'][0]['properties']['bindings'] = {key: ['Limit.test_limit', 'Limit.test_edge']}
         self.put(formal.INVENTORY, data)
         self.formal('--scope', 'required')
         self.coverage('--strict')
@@ -982,7 +1016,8 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text(json.dumps(
         data['minimums'] = {A: {'depth': 3}, key: {'max_sequence': 3}}
         self.put(formal.INVENTORY, data)
         self.put(self.file(A, 'check.py'), CHECK + '''
-Path(os.environ['FORMAL_WORKLOAD']).write_text('{"states": 5, "depth_limit": 10, "depth": 2}')
+Path(os.environ['FORMAL_WORKLOAD']).write_text(
+    '{"states": 5, "depth_limit": 10, "depth": 2, "checked_predicates": ["Limit"]}')
 ''')
         self.put('tests/properties/check.py', PROPERTY_CHECK + '''
         import os
@@ -1135,7 +1170,8 @@ if value > limit:'''))
     def test_model_limit_changes_invalidate_only_the_affected_group(self):
         self.put(self.file(A, 'check.py'), CHECK + '''
 import os
-Path(os.environ['FORMAL_WORKLOAD']).write_text('{"states": 3, "depth": 2, "depth_limit": 12}')
+Path(os.environ['FORMAL_WORKLOAD']).write_text(
+    '{"states": 3, "depth": 2, "depth_limit": 12, "checked_predicates": ["Limit"]}')
 ''')
         data = formal.read(self.root / formal.INVENTORY)
         data['minimums'] = {A: {'depth_limit': 12}}
@@ -1530,12 +1566,12 @@ Path(sys.argv[1]).write_text(json.dumps(dict(revision='v1', tests={'limit': case
         self.invoke(formal_coverage.main, ('--complete', '--guard', str(before)), 0)
         self.assertEqual(formal.read(summary)['review_changes']['limit']['status'], 'reviewed')
         old = formal.read(before)
-        old['check_policy'][A]['required_predicates'] = ['LimitInclusive']
+        old['check_policy'][A]['required_predicates'] = ['Limit', 'Overflow']
         self.put(before, old)
         self.coverage(*args, '--scenario-baseline', str(other), expected=1)
         result = formal.read(summary)
         self.assertEqual(result['scenario_changes'], {})
-        self.assertIn('LimitInclusive', ' '.join(result['regressions']))
+        self.assertIn('Overflow', ' '.join(result['regressions']))
 
     def test_guard_is_separate_from_strict_and_rejects_dropped_required_tests(self):
         shutil.copyfile(SOURCE.parent / 'justfile', self.root / 'justfile')
@@ -1586,7 +1622,7 @@ subprocess.run([sys.executable, "-c", {child!r}])
         self.assertNotIn('workload', item['run'])
         log = (self.root / item['evidence']).read_text(encoding='utf-8')
         self.assertIn('checkpoint', log)
-        self.assertIn('{"states": 1}', log)
+        self.assertIn('{"states": 1, "checked_predicates": ["Limit"]}', log)
         with closing(sqlite3.connect(self.root / '.work/worker.db', timeout=1)) as db:
             db.execute('BEGIN IMMEDIATE')
         self.assertIn(f'실행 {A}', self.formal('--plan'))
@@ -1700,7 +1736,8 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text('{"states": 1}')
     def test_measurements_separate_new_work_from_reused_results(self):
         self.put(self.file(A, 'check.py'), CHECK + '''
 import os
-Path(os.environ['FORMAL_WORKLOAD']).write_text('{"states": 8, "depth": 3, "bounds": "limit=4"}')
+Path(os.environ['FORMAL_WORKLOAD']).write_text(
+    '{"states": 8, "depth": 3, "bounds": "limit=4", "checked_predicates": ["Limit"]}')
 ''')
         receipt = self.root / '.work/reports/formal/formal.json'
         self.formal()
@@ -1715,7 +1752,7 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text('{"states": 8, "depth": 3, "bound
         for phase in ('collect_ms', 'plan_ms', 'execute_ms', 'recheck_ms'):
             self.assertGreaterEqual(stats[phase], 0)
         run = first['results'][A]['run']
-        self.assertEqual(run['workload'], {'states': 8, 'depth': 3, 'bounds': 'limit=4'})
+        self.assertEqual(run['workload'], {'states': 8, 'depth': 3, 'bounds': 'limit=4', 'checked_predicates': ['Limit']})
         self.assertGreaterEqual(run['duration_ms'], 0)
         self.formal('--plan')
         self.assertEqual(formal.read(receipt), first)

@@ -18,6 +18,7 @@ PROJECT_SKILLS = Path('.agents/skills')
 REACH_FIELDS = {'depth': 'model', 'max_sequence': 'generated'}
 MINIMUM_FIELDS = {'cases', 'depth_limit', 'sequence_limit', 'concurrency', *REACH_FIELDS}
 CASE_TIMES = {'setup_ns', 'judge_ns'}
+WORK_TIMES = CASE_TIMES | {'build_ns', 'wait_ns'}
 REQUIRED_STAT = {'generated': 'cases', 'model': 'states', 'proof': 'proofs'}
 HIT_FIELDS = {'generated': ('required_classes', 'class_hits'), 'model': ('required_states', 'state_hits')}
 
@@ -144,7 +145,7 @@ def serial_checks(values, required):
 
 def inventory(data, implementation=False):
     fields(data, {'revision', 'rules', 'check_policy'},
-           {'scenario_exclusions', 'protection', 'mutations', 'minimums', 'rule_reviews'}, '목록')
+           {'scenario_exclusions', 'protection', 'mutations', 'minimums', 'rule_reviews', 'scenario_reviews'}, '목록')
     text(data['revision'], 'revision')
     rows = {'rules': {}, 'boundaries': {}}
 
@@ -155,7 +156,7 @@ def inventory(data, implementation=False):
         for index, item in enumerate(items):
             where = f'{parent or group}[{index}]'
             required = {'id', 'description', 'coverage'}
-            optional = {'checks', 'note', 'properties', 'scenarios'}
+            optional = {'checks', 'bindings', 'note', 'properties', 'scenarios'}
             if parent is None:
                 required.add('source')
                 optional.update(('boundaries', 'basis'))
@@ -171,7 +172,7 @@ def inventory(data, implementation=False):
             original = item
             if implementation:
                 item = original.get('properties', {'coverage': 'unclassified', 'note': '구현 대응 미분류'})
-                fields(item, {'coverage'}, {'checks', 'note'}, f'{key}.properties')
+                fields(item, {'coverage'}, {'checks', 'bindings', 'note'}, f'{key}.properties')
             level = item['coverage']
             if level not in (*LEVELS, 'not_applicable'):
                 raise ValueError(f'{key}: 알 수 없는 대응 수준')
@@ -193,6 +194,15 @@ def inventory(data, implementation=False):
                     row['scenarios'] = refs
             if checks:
                 row['checks'] = checks
+            if 'bindings' in item:
+                bindings = item['bindings']
+                fields(bindings, set(), set(checks), f'{key}.bindings')
+                row['bindings'] = {}
+                for check, names in bindings.items():
+                    selected = unique_ids(names, f'{key}.bindings.{check}')
+                    if not selected:
+                        raise ValueError(f'{key}.bindings.{check}: 시험 또는 명제 ID가 필요합니다')
+                    row['bindings'][check] = selected
             rows[group][key] = row
             if parent is None:
                 collect(original.get('boundaries', []), key)
@@ -257,6 +267,54 @@ def hit_counts(values, where, *, minimum, total=None):
     return values
 
 
+def _validate_reviews(data, section, allowed, axes):
+    reviews = data.get(section, {})
+    fields(reviews, set(), allowed, section)
+    for key, review in reviews.items():
+        where = f'{section}.{key}'
+        fields(review, {'change_hash', *axes}, set(), where)
+        if not re.fullmatch('[0-9a-f]{64}', text(review['change_hash'], f'{where}.change_hash')):
+            raise ValueError(f'{where}: 소문자 SHA-256 지문이 필요합니다')
+        for axis in axes:
+            notes = review[axis]
+            if not isinstance(notes, dict):
+                raise ValueError(f'{where}.{axis}: ID별 대조 근거가 필요합니다')
+            for name, note in notes.items():
+                text(name, f'{where}.{axis}')
+                text(note, f'{where}.{axis}.{name}')
+
+
+def _bind_rows(groups, contracts, protected):
+    """Resolve singletons once. A command with many assertions cannot choose a rule's witnesses for us."""
+    for tables in groups.values():
+        for rows in tables.values():
+            for key, row in rows.items():
+                if key.partition('/')[0] not in protected:
+                    if 'bindings' in row:
+                        raise ValueError(f'{key}.bindings: 보호 규칙과 그 경계조건에만 지정하세요')
+                    continue
+                for check in row.get('checks', ()):
+                    contract = contracts[check]
+                    contract['protected'] = True
+                    policy = contract['policy']
+                    field = 'required_predicates' if policy['kind'] in ('model', 'proof') else 'test_ids'
+                    names = policy.get(field, [])
+                    selected = row.get('bindings', {}).get(check)
+                    if selected:
+                        if unknown := set(selected).difference(names):
+                            raise ValueError(f'{key}.bindings.{check}: {field}에 없는 ID: {sorted(unknown)}')
+                    elif len(names) == 1:
+                        selected = row.setdefault('bindings', {})[check] = names
+                    else:
+                        contract.setdefault('unbound', []).append(key)
+                        continue
+                    contract.setdefault('bindings', {})[key] = selected
+                    if required := policy.get('required_test_classes'):
+                        floors = {test: required[test] for test in selected if test in required}
+                        if floors:
+                            row.setdefault('binding_classes', {})[check] = floors
+
+
 def catalog(data):
     """Derive required IDs from the reviewed rows, never from discovered commands."""
     groups = {scope: inventory(data, scope == 'properties') for scope in ('formal', 'properties')}
@@ -314,34 +372,17 @@ def catalog(data):
     protected = set(unique_ids(protection['rules'], 'protection.rules'))
     if missing := protected - groups['properties']['rules'].keys():
         raise ValueError(f'protection.rules: 현재 목록에 없는 보호 대상: {sorted(missing)}')
-    reviews = data.get('rule_reviews', {})
-    fields(reviews, set(), protected, 'rule_reviews')
-    for rule, review in reviews.items():
-        where = f'rule_reviews.{rule}'
-        fields(review, {'change_hash', 'design', 'properties'}, set(), where)
-        fingerprint = text(review['change_hash'], f'{where}.change_hash')
-        if len(fingerprint) != 64 or any(c not in '0123456789abcdef' for c in fingerprint):
-            raise ValueError(f'{where}.change_hash: 소문자 SHA-256 지문이 필요합니다')
-        for axis in ('design', 'properties'):
-            notes = review[axis]
-            if not isinstance(notes, dict):
-                raise ValueError(f'{where}.{axis}: 검사 ID별 대조 근거가 필요합니다')
-            for check, note in notes.items():
-                text(check, f'{where}.{axis}')
-                text(note, f'{where}.{axis}.{check}')
+    tags = set(unique_ids(protection['scenarios'], 'protection.scenarios'))
+    _validate_reviews(data, 'rule_reviews', protected, ('design', 'properties'))
+    _validate_reviews(data, 'scenario_reviews', tags, ('tests',))
     contracts = {check: {'policy': entry, 'minimums': minimums.get(check, {})}
                  for check, entry in policy.items()}
-    # Protection follows a rule to every boundary and to checks shared with other rules.
-    protected_checks = {check for tables in groups.values() for rows in tables.values()
-                        for key, row in rows.items() if key.partition('/')[0] in protected
-                        for check in row.get('checks', ())} if protected else set()
+    _bind_rows(groups, contracts, protected)
     for check, entry in policy.items():
-        if check in protected_checks and entry['kind'] in ('test', 'generated'):
-            contracts[check]['protected'] = True
         if 'review_inputs' in entry:
             where = f'check_policy.{check}.review_inputs'
             paths = id_set(entry['review_inputs'], where)
-            if not paths or check not in protected_checks:
+            if not paths or not contracts[check].get('protected'):
                 raise ValueError(f'{where}: 보호 규칙에 연결한 검사의 파일을 하나 이상 지정하세요')
             for path in paths:
                 if (path == 'formal-coverage.json' or '\\' in path or ':' in path
@@ -368,6 +409,9 @@ def pass_problem(item, workload, contract):
     for name in REQUIRED_STAT.values():
         if workload.get(name) == 0:
             return f'{name}: 실제 검사 0건'
+    predicate_check = policy.get('kind') in ('model', 'proof')
+    if contract.get('protected') and predicate_check and not policy.get('required_predicates'):
+        return '보호 모델·증명에는 required_predicates와 명제별 실행 근거가 필요합니다'
     if 'required_predicates' in policy:
         missing = set(policy['required_predicates']).difference(workload.get('checked_predicates', []))
         if missing:
@@ -379,8 +423,10 @@ def pass_problem(item, workload, contract):
         expected, found = set(policy['test_ids']), set(actual)
         if expected != found:
             return f'시험 ID 불일치: 누락 {sorted(expected - found)}, 미등록 {sorted(found - expected)}'
-    elif contract.get('protected') or (policy.get('kind') == 'generated' and item['collected'] > 1):
+    elif (contract.get('protected') and not predicate_check) or (policy.get('kind') == 'generated' and item['collected'] > 1):
         return '보호 규칙의 고정·생성 시험 또는 여러 생성 시험에는 전체 test_ids를 등록해야 합니다'
+    if contract.get('unbound'):
+        return f'bindings: 보호 규칙·경계조건별 시험 또는 명제 선택 누락: {sorted(contract["unbound"])}'
     counts = workload.get('test_cases')
     if policy.get('kind') == 'generated' and item['collected'] > 1 and not counts:
         return 'test_cases: 필수 생성 시험별 판정 건수 누락'
@@ -405,7 +451,7 @@ def pass_problem(item, workload, contract):
 
 
 def validate_workload(data, key):
-    fields(data, set(), MINIMUM_FIELDS | CASE_TIMES | {
+    fields(data, set(), MINIMUM_FIELDS | WORK_TIMES | {
         'states', 'proofs', 'bounds', 'class_hits', 'state_hits',
         'rejected', 'test_cases', 'test_class_hits', 'checked_predicates'}, f'{key}.workload')
     if not data:
@@ -461,7 +507,7 @@ def validate_workload(data, key):
 def add_generated_workload(total, stats, source):
     """Combine disjoint batches of the same generated check, never their configured budgets."""
     validate_workload(stats, source)
-    fields(stats, {'cases'}, CASE_TIMES | {'class_hits', 'test_cases', 'test_class_hits', 'rejected',
+    fields(stats, {'cases'}, WORK_TIMES | {'class_hits', 'test_cases', 'test_class_hits', 'rejected',
                                            'max_sequence', 'sequence_limit', 'concurrency'}, source)
     if total and (stats.keys() != total.keys() or any(stats.get(k) != total.get(k)
                                                      for k in ('sequence_limit', 'concurrency'))):
@@ -475,7 +521,7 @@ def add_generated_workload(total, stats, source):
             merged = total.setdefault(key, {})
             for test, classes in value.items():
                 merged.setdefault(test, Counter()).update(classes)
-        elif key in ('cases', 'rejected') or key in CASE_TIMES:
+        elif key in ('cases', 'rejected') or key in WORK_TIMES:
             total[key] = total.get(key, 0) + value
         elif key == 'max_sequence':
             total[key] = max(total.get(key, 0), value)

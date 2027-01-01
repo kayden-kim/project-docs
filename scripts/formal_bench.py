@@ -2,8 +2,8 @@
 # requires-python = ">=3.11"
 # dependencies = ["jsonschema==4.25.1"]
 # ///
-"""Measure input scans, fingerprint methods, dependencies and saved receipts without executing or writing
-anything in the target."""
+"""Measure input scans, fingerprint methods, dependencies and saved receipts without executing or changing
+anything in the target. Only `--archive` writes: a new copy of a completion run into the named folder."""
 
 import argparse
 from collections import defaultdict
@@ -18,9 +18,11 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 from statistics import median
 import subprocess
 import sys
+import tempfile
 from time import perf_counter_ns
 
 sys.dont_write_bytecode = True
@@ -29,6 +31,10 @@ from formal_contract import MINIMUM_FIELDS, STATUSES, fields, runner_batch, text
 
 
 SERIES = ('full', 'unchanged', 'private', 'shared')
+AXES = ('formal', 'properties')
+PRODUCERS = ('scenarios', 'mutations')
+# Command phases a check may measure itself. None is derived from another time.
+PHASES = ('setup', 'judge', 'build', 'wait')
 # Runner reasons for running a group again although no input changed. Other reasons list what changed.
 RERUNS = {'유효한 결과 없음', '공통 입력 지문 누락 또는 손상', '검사 결과 누락', '실행 입력 지문 불일치',
           '검증 규칙 목록 버전 변경', '입력 관찰 불완전', '실행 근거 누락 또는 손상', '이전 검사 실패 또는 미실행'}
@@ -168,7 +174,65 @@ def check_costs(items, unmatched=()):
             for check, item in items.items() if check not in unmatched}
 
 
-def costs(tree, groups, report):
+def hotspots(items, metrics, kinds=None, unmatched=None, top=10):
+    """Rank the commands this batch ran by their share of its summed command time.
+
+    The sum adds parallel commands, so it is not elapsed time. Reused results ran earlier and excluded checks
+    did not run: both are only counted. Phases appear only where the check measured them.
+    """
+    executed = {check: item for check, item in items.items() if item['run']['origin'] == 'executed'}
+    total = sum(item['run']['duration_ms'] for item in executed.values())
+
+    def share(ms):
+        return round(100 * ms / total, 2) if total else None
+
+    def measured(item):
+        workload = item['run'].get('workload', {})
+        return {phase: workload[f'{phase}_ns'] / 1_000_000 for phase in PHASES if f'{phase}_ns' in workload}
+
+    phases = {check: measured(item) for check, item in executed.items()}
+    rows, cumulative = [], 0
+    for check in heapq.nsmallest(top, executed, key=lambda check: (-executed[check]['run']['duration_ms'], check)):
+        item = executed[check]
+        duration = item['run']['duration_ms']
+        cumulative += duration
+        row = {'check': check, 'percent': share(duration), 'cumulative_percent': share(cumulative),
+               'duration_ms': duration, 'status': item['status'], 'kind': kinds.get(check) if kinds else None,
+               'phases_ms': phases[check] or None}
+        if unmatched and check in unmatched:
+            row['unmatched'] = unmatched[check]
+        rows.append(row)
+    by_kind = None
+    if kinds is not None:
+        grouped = defaultdict(lambda: [0, 0])
+        for check, item in executed.items():
+            group = grouped[kinds.get(check, 'unknown')]
+            group[0] += 1
+            group[1] += item['run']['duration_ms']
+        by_kind = {kind: {'checks': count, 'ms': round(ms, 3), 'percent': share(ms)}
+                   for kind, (count, ms) in sorted(grouped.items(), key=lambda pair: (-pair[1][1], pair[0]))}
+    by_phase = {}
+    for phase in PHASES:
+        values = [row[phase] for row in phases.values() if phase in row]
+        by_phase[phase] = {'checks': len(values), 'ms': round(sum(values), 3)} if values else None
+    return {'command_ms': round(total, 3) if executed else None,
+            'checks': {'executed': len(executed), 'reused': metrics['reused'], 'excluded': metrics['excluded']},
+            'top': rows, 'by_kind': by_kind, 'phases': by_phase}
+
+
+def policy_kinds(inventory):
+    return {check: entry['kind'] for check, entry in inventory['check_policy'].items()}
+
+
+def adopted_kinds(inventory_hash):
+    """Kinds only from the very inventory bytes the batch ran with. Anything else stays unknown."""
+    if not formal.INVENTORY.is_file():
+        return None
+    data, digest = formal.read_inventory(formal.INVENTORY)
+    return policy_kinds(data) if digest == inventory_hash else None
+
+
+def costs(tree, groups, report, top):
     """Attribute measured time only to checks whose execution record and inputs still match this tree."""
     scope, batch, items = report
     selection = batch.get('selection', {})
@@ -219,6 +283,7 @@ def costs(tree, groups, report):
              'unmatched': dict(sorted(unmatched.items()))}
     if scope == 'properties':
         total['checks'] = check_costs(items, unmatched)
+    total['hotspots'] = hotspots(items, batch['metrics'], adopted_kinds(batch['inventory_hash']), unmatched, top)
     return total, summaries
 
 
@@ -251,7 +316,7 @@ def impact(tree, paths, validator, top=10, report=None):
     result = {'groups': group_count, 'commands': total_commands}
     summaries = []
     if report:
-        result['cost'], summaries = costs(tree, groups, report)
+        result['cost'], summaries = costs(tree, groups, report, top)
 
     def describe(path):
         count, commands = owners.get(path, (0, 0))
@@ -445,7 +510,7 @@ def trend_entries(paths):
             entries.append(dict(entry, report=paths[0].parent / entry['report']))
     else:
         entries = [{'report': path} for path in paths]
-    if len(entries) < 2:
+    if len(entries) < 2 and not (entries and entries[0].get('completion')):
         raise ValueError('--trend에는 시간 순서의 실행 보고서 또는 색인 항목이 2개 이상 필요합니다')
     return entries
 
@@ -460,6 +525,16 @@ def timestamp(value, where):
 def spread(values):
     return {'first': values[0], 'last': values[-1], 'min': min(values), 'median': round(median(values), 3),
             'max': max(values)}
+
+
+def _log(folder, check, item):
+    """The runner log a receipt names, at the same place below an archived or live report folder."""
+    folder = folder.resolve()
+    relative = Path(item['evidence']).relative_to(formal.OUTPUT)
+    log = (folder / relative).resolve()
+    if not log.is_relative_to(folder) or not log.is_file() or formal.file_hash(log) != item['run']['log_hash']:
+        raise ValueError(f'{folder}: {check} 실행 로그 누락 또는 지문 불일치')
+    return relative, log
 
 
 def _completed_run(path):
@@ -517,7 +592,7 @@ def _completed_run(path):
     selected = runs[path.stem]
     if any(row[1].get('ci') != selected[1].get('ci') for row in runs.values()):
         raise ValueError(f'{path}: 서로 다른 CI 실행이 섞였습니다')
-    return selected, dict(receipt, counts=counts), runs
+    return selected, dict(receipt, counts=counts), runs, policy_kinds(summary)
 
 
 def _builds(profiles, path, runs):
@@ -526,7 +601,6 @@ def _builds(profiles, path, runs):
         raise ValueError(f'{path}: builds에는 구현 검사와 빌드 조건 목록이 필요합니다')
     items = runs['properties'][2]
     owners = {}
-    archive = path.parent.resolve()
     for profile in profiles:
         fields(profile, {'language', 'toolchain', 'command', 'cache', 'jobs', 'checks'}, set(), 'builds')
         for key in ('language', 'toolchain', 'command'):
@@ -540,11 +614,8 @@ def _builds(profiles, path, runs):
             raise ValueError(f'{path}: builds.checks에 비어 있거나 중복·미등록인 검사가 있습니다')
         settings = {key: value for key, value in profile.items() if key != 'checks'}
         for check in checks:
-            item = items[check]
-            log = (archive / Path(item['evidence']).relative_to(formal.OUTPUT)).resolve()
-            if (not log.is_relative_to(archive) or not log.is_file() or not log.stat().st_size
-                    or formal.file_hash(log) != item['run']['log_hash']):
-                raise ValueError(f'{path}: {check} 실행 로그 누락 또는 지문 불일치')
+            if not _log(path.parent, check, items[check])[1].stat().st_size:
+                raise ValueError(f'{path}: {check} 실행 로그가 비어 있습니다')
             owners[check] = settings
     if missing := items.keys() - owners.keys():
         raise ValueError(f'{path}: 빌드 조건 누락: {sorted(missing)}')
@@ -570,6 +641,19 @@ def _selection(batch):
     return None
 
 
+def _span(times):
+    """Which seven-day intervals since the first time hold a sample, and what four weeks still lack."""
+    first = timestamp(times[0], 'at')
+    days = [(timestamp(at, 'at') - first).days for at in times]
+    span = days[-1]
+    observed = {day // 7 for day in days}
+    missing = [week + 1 for week in range(span // 7 + 1) if week not in observed]
+    return {'span_days': span, 'missing_weeks': len(missing), 'missing_week_numbers': missing,
+            'days_short_of_four_weeks': max(0, 28 - span),
+            'continuous_multiweek': span >= 14 and not missing,
+            'continuous_four_weeks': span >= 28 and not missing}
+
+
 def _weeks(rows):
     """Seven-day intervals from the first observation. Never fill a gap with zero cost."""
     first = timestamp(rows[0]['at'], 'at')
@@ -583,9 +667,7 @@ def _weeks(rows):
         observations.append({'week': number + 1, 'runs': len(members), 'median_ms': stages,
                              'coverage_ms': median(row['completion']['coverage_ms'] for row in members)
                              if 'completion' in members[0] else None})
-    gaps = days // 7 + 1 - len(buckets)
-    return {'span_days': days, 'missing_weeks': gaps, 'continuous_multiweek': days >= 14 and not gaps,
-            'continuous_four_weeks': days >= 28 and not gaps, 'observations': observations}
+    return {**_span([row['at'] for row in rows]), 'observations': observations}
 
 
 def trend(paths):
@@ -595,10 +677,10 @@ def trend(paths):
     previous_at, epoch = None, 0
     for entry in trend_entries(paths):
         path = entry['report']
-        completion = builds = None
+        completion = builds = kinds_of_checks = None
         declared = {}
         if entry.get('completion'):
-            run, completion, runs = _completed_run(path)
+            run, completion, runs, kinds_of_checks = _completed_run(path)
             scope, batch, items, status = run
             if 'builds' in entry:
                 declared = _builds(entry['builds'], path, runs)
@@ -665,7 +747,8 @@ def trend(paths):
                'elapsed_ms': metrics['elapsed_ms'], 'stages_ms': stages,
                'bottleneck': {'stage': bottleneck,
                               'percent': round(100 * stages[bottleneck] / metrics['elapsed_ms'], 2)},
-               'checks_ms': durations, 'input_cost': input_totals(metrics),
+               'checks_ms': durations, 'hotspots': hotspots(items, metrics, kinds_of_checks),
+               'input_cost': input_totals(metrics),
                **{key: metrics.get(key) for key in
                   ('selection_percent', 'reuse_percent', 'jobs', 'hashed_files', 'hashed_bytes')}}
         if completion:
@@ -726,10 +809,129 @@ def trend(paths):
                            'insufficient': None if comparable else '비교 가능한 구간 없음',
                            'windows': described}
     (scope, source), = kinds
+    # Whether samples were taken at all, apart from whether their conditions allow comparing them.
+    times = [row['at'] for row in rows if row['at']]
+    observed = None
+    if times:
+        observed = {'first': times[0], 'last': times[-1], 'untimed_runs': len(rows) - len(times), **_span(times),
+                    'comparable_four_weeks': any(
+                        window['weeks'] and window['weeks']['continuous_four_weeks']
+                        for summary in summaries.values() for window in summary['windows'])}
     return {'scope': scope, 'source': source, 'product': next(iter(products), None),
             'growth': {'files': spread([row['files'] for row in rows]),
                        'commands': spread([sum(row['commands'].values()) for row in rows])},
-            'runs': rows, 'series': summaries}
+            'observed': observed, 'runs': rows, 'series': summaries}
+
+
+def _copy(base, target, relative):
+    destination = target / relative
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(base / relative, destination)
+
+
+def _stage_completion(root, staging, profiles):
+    """Copy what `--trend` reads of the last successful formal-verify, then validate only the copy.
+
+    The layout mirrors the report folder, so hashes and log paths stay those of the original receipts.
+    """
+    source = (root / formal.OUTPUT).parent
+    receipt = Path(formal.OUTPUT.name) / 'completion.json'
+    if not (source / receipt).is_file():
+        raise ValueError(f'{source / receipt}: 성공한 formal-verify의 완료 기록이 없습니다')
+    _copy(source, staging, receipt)
+    record = formal.read(staging / receipt)
+    if not isinstance(record, dict) or not {'attempt', 'reports', 'producers'} <= record.keys():
+        raise ValueError('completion: attempt, reports, producers가 필요합니다')
+    # These name files and folders, so accept only the values formal-verify writes.
+    attempt = text(record['attempt'], 'completion.attempt')
+    if not re.fullmatch('[0-9a-f]{32}', attempt):
+        raise ValueError(f'completion.attempt: formal-verify의 시도 ID가 아닙니다: {attempt}')
+    reports, producers = record['reports'], record['producers']
+    if not isinstance(reports, dict) or not reports or not reports.keys() <= set(AXES):
+        raise ValueError('completion.reports: formal, properties 원본 지문이 필요합니다')
+    if not isinstance(producers, dict) or not producers.keys() <= set(PRODUCERS):
+        raise ValueError('completion.producers: scenarios, mutations만 지원합니다')
+    for axis in reports:
+        _copy(source, staging, receipt.with_name(f'{axis}.json'))
+    _copy(source, staging, Path('formal-coverage/summary.json'))
+    for name in producers:
+        _copy(source, staging, receipt.parent / f'evidence-{attempt}' / f'{name}.json')
+    _, _, runs, _ = _completed_run(staging / receipt.with_name(f'{next(iter(reports))}.json'))
+    for axis in reports:
+        for check, item in runs[axis][2].items():
+            relative, _ = _log(source / receipt.parent, check, item)
+            _copy(source, staging, receipt.parent / relative)
+            _log(staging / receipt.parent, check, item)
+    if profiles is not None:
+        _builds(profiles, staging / receipt.with_name('properties.json'), runs)
+    return attempt, list(reports)
+
+
+def archive(root, folder, product, environment, commit=None, builds=None):
+    """Keep one copy of the last completion run and index it once per axis for `--trend`.
+
+    Earlier runs are never rewritten or removed. Repeating the command for the same attempt adds nothing.
+    """
+    identity = {'product': text(product, '--product'), 'environment': text(environment, '--environment')}
+    if commit is not None:
+        identity['commit'] = text(commit, '--commit')
+    profiles = formal.read(builds) if builds is not None else None
+    if builds is not None and profiles is None:
+        raise ValueError(f'{builds}: 빌드 조건 목록이 필요합니다')
+    folder.mkdir(parents=True, exist_ok=True)
+    lock = folder / '.lock'
+    try:
+        lock.open('x').close()
+    except FileExistsError:
+        raise ValueError(f'{lock}: 다른 보관이 진행 중입니다. 중단된 실행이 남긴 파일이면 지우세요') from None
+    created = None
+    candidates = {}
+    try:
+        with tempfile.TemporaryDirectory(dir=folder, prefix='.staging-') as staging:
+            copy = Path(staging) / 'reports'
+            attempt, axes = _stage_completion(root, copy, profiles)
+            target = folder / attempt
+            if not target.exists():
+                copy.rename(target)
+                created = target
+            else:
+                # An interrupted earlier call may have kept the copy without indexing it.
+                for path in (path for path in copy.rglob('*') if path.is_file()):
+                    kept = target / path.relative_to(copy)
+                    if not kept.is_file() or kept.read_bytes() != path.read_bytes():
+                        raise ValueError(f'{target}: 같은 시도의 보관 원본이 다릅니다. 덮어쓰지 않습니다')
+        indexes = {}
+        for axis in axes:
+            index = folder / f'{axis}.json'
+            entries = formal.read(index) if index.exists() else []
+            if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+                raise ValueError(f'{index}: 색인은 항목 배열이어야 합니다')
+            report = f'{attempt}/formal/{axis}.json'
+            entry = {'report': report, **identity, 'completion': True}
+            if profiles is not None and axis == 'properties':
+                entry['builds'] = profiles
+            existing = next((row for row in entries if row.get('report') == report), None)
+            if existing is not None and existing != entry:
+                raise ValueError(f'{index}: 같은 시도의 제품·환경·빌드 조건이 다릅니다')
+            added = existing is None
+            if added:
+                entries.append(entry)
+                candidates[index] = candidate = folder / f'.{axis}.json.new'
+                candidate.write_text(json.dumps(entries, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+                # The whole index has to stay readable: one product, one source, in time order.
+                trend([candidate])
+            indexes[axis] = {'index': index.as_posix(), 'entries': len(entries), 'added': added}
+        # From here an index may name the copy, so it stays even if a later replacement fails.
+        created = None
+        for index, candidate in candidates.items():
+            os.replace(candidate, index)
+    finally:
+        for candidate in candidates.values():
+            candidate.unlink(missing_ok=True)
+        if created:
+            shutil.rmtree(created)
+        lock.unlink()
+    return {'attempt': attempt, 'copy': target.as_posix(), 'indexes': indexes}
 
 
 def measure(root, paths, sample=None, top=None, report=None):
@@ -772,8 +974,23 @@ def main():
     parser.add_argument('--top', type=int, metavar='N', help='기본 명세의 검사가 많이 의존하는 상위 N개 파일 (분석 시 기본 10)')
     parser.add_argument('--report', type=Path, metavar='FILE',
                         help='실행기가 저장한 formal.json 또는 properties.json의 실측 검사 시간 분석')
+    parser.add_argument('--archive', type=Path, metavar='DIR',
+                        help='root에서 마지막으로 성공한 formal-verify의 원본을 DIR에 새로 보관하고 --trend 색인에 추가')
+    parser.add_argument('--product', metavar='ID', help='--archive 색인의 제품 식별자')
+    parser.add_argument('--environment', metavar='ID', help='--archive 색인의 측정 환경 식별자')
+    parser.add_argument('--commit', metavar='SHA', help='--archive 색인에 남길 대상 커밋')
+    parser.add_argument('--builds', type=Path, metavar='FILE', help='--archive 색인에 남길 구현 검사 빌드 조건 JSON 배열')
     args = parser.parse_args()
-    if args.series or args.trend:
+    archived = (args.product, args.environment, args.commit, args.builds)
+    if args.archive:
+        if args.root is None or args.product is None or args.environment is None:
+            parser.error('--archive에는 작업 트리 루트, --product, --environment가 필요합니다')
+        if any(value not in (None, []) for value in
+               (args.series, args.trend, args.change, args.sample, args.top, args.report, args.pairs)):
+            parser.error('--archive는 분석 인수와 함께 쓸 수 없습니다')
+    elif any(value is not None for value in archived):
+        parser.error('--product, --environment, --commit, --builds는 --archive에만 씁니다')
+    elif args.series or args.trend:
         if args.series and args.trend or any(value not in (None, []) for value in
                                              (args.root, args.change, args.sample, args.top, args.report, args.pairs)):
             parser.error('--series와 --trend는 저장한 보고서만 읽으므로 다른 인수와 함께 쓸 수 없습니다')
@@ -782,7 +999,9 @@ def main():
     elif args.pairs is not None and any(value not in (None, []) for value in (args.change, args.top, args.report)):
         parser.error('--pairs는 지문 계산만 비교하므로 --sample 외의 분석 인수와 함께 쓸 수 없습니다')
     try:
-        if args.series:
+        if args.archive:
+            result = archive(args.root, args.archive, args.product, args.environment, args.commit, args.builds)
+        elif args.series:
             result = compare_series(args.series)
         elif args.trend:
             result = trend(args.trend)

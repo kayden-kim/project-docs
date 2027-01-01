@@ -76,7 +76,7 @@ class Rules:
     def meaning(self, key):
         """What boundaries inherit from their rule: links and coverage levels are their own."""
         row = self.rows[key]['design']
-        return ({name: value for name, value in row.items() if name not in ('checks', 'coverage', 'note')},
+        return ({name: value for name, value in row.items() if name not in ('checks', 'coverage', 'note', 'bindings')},
                 self.scenarios(key))
 
     def section(self, name):
@@ -121,7 +121,8 @@ def changes(old, new):
                     found[key] = {'kind': 'rule', 'id': key, 'change': 'inherited'}
     result = [found[key] for key in sorted(found)]
     for kind, name in (('check_policy', 'check_policy'), ('minimums', 'minimums'), ('mutation', 'mutations'),
-                       ('exclusion', 'scenario_exclusions'), ('review', 'rule_reviews')):
+                       ('exclusion', 'scenario_exclusions'), ('review', 'rule_reviews'),
+                       ('scenario_review', 'scenario_reviews')):
         result.extend(mapping_changes(kind, old.section(name), new.section(name)))
     for section in ('rules', 'scenarios', 'mutations'):
         before, after = old.protected(section), new.protected(section)
@@ -341,7 +342,7 @@ def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None, s
                 seeds.add(name)
             elif kind == 'mutation':
                 mutation_ids.add(name)
-            elif kind == 'exclusion':
+            elif kind in ('exclusion', 'scenario_review'):
                 select_tag(name)
             elif kind == 'review' or item['section'] == 'rules':
                 full.update(subtree(name))
@@ -397,6 +398,10 @@ def query(root, *, rules=(), scenarios=(), checks=(), paths=(), baseline=None, s
                                   for axis in AXES.values()},
                 'scenarios': sorted(current.scenarios(key)),
                 'former_scenarios': sorted(previous.scenarios(key) - current.scenarios(key)) if previous else []}
+        for field in ('bindings', 'binding_classes'):
+            details = {check: evidence for axis in row.values() for check, evidence in axis.get(field, {}).items()}
+            if details:
+                item[field] = details
         rule_rows[key] = item
         tags.update(item['scenarios'], item['former_scenarios'])
         if key in current.rows:
@@ -540,6 +545,10 @@ def render(result):
     section('규칙·경계조건', [f'{key}' + ('' if row['state'] == 'current' else f' [{row["state"]}]')
                         + f' 설계 {row["coverage"]["design"]}, 구현 {row["coverage"]["implementation"]}'
                         for key, row in result['rules'].items()])
+    section('보호 규칙별 시험·명제', [
+        f'{key} → {check}: {", ".join(names)}'
+        + (f' · 시험별 필수 분류 {floors}' if (floors := row.get('binding_classes', {}).get(check)) else '')
+        for key, row in result['rules'].items() for check, names in row.get('bindings', {}).items()])
     section('시나리오', [f'{tag} → {row["spec"]}' + ('' if row['state'] == 'adopted' else f' [{row["state"]}]')
                      for tag, row in result['scenarios'].items()])
     section('검사', [f'{"설계" if row["axis"] == "design" else "구현"} {check} [{row["kind"] or row["state"]}]'

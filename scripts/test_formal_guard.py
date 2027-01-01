@@ -313,6 +313,38 @@ class GuardTest(unittest.TestCase):
         current['properties']['results']['native']['run']['origin'] = 'previous'
         self.assert_messages(regressions(summary(), current), ('구현 규칙 refund', 'native=previous'))
 
+    def test_same_command_and_same_global_ids_cannot_hide_a_lost_rule_binding(self):
+        old, new = summary(), summary()
+        for data in (old, new):
+            data['check_policy']['native']['test_ids'] = ['cancel', 'retry']
+            data['properties']['rules']['refund']['bindings'] = {'native': ['retry']}
+        new['properties']['rules']['refund']['bindings']['native'] = ['cancel']
+        self.assert_messages(regressions(old, new), ('refund', 'native', 'retry'))
+
+    def test_scenario_only_review_follows_conditions_and_the_actual_test_set(self):
+        old, new = summary(protected=()), summary(protected=())
+        new['scenarios'][ORDER]['spec'] = {'화면 ID': 'VIEW-1'}
+        self.assertEqual(regressions(old, new), [])
+        new['scenarios'][ORDER]['spec']['기대 결과'] = '주문당 한 번'
+        self.assert_messages(regressions(old, new), (ORDER, 'missing'))
+        change = new['scenario_review_changes'][ORDER]
+        new['scenario_reviews'] = {ORDER: {'change_hash': change['change_hash'], 'tests': {'unit': '반환값'}}}
+        self.assert_messages(regressions(old, new), (ORDER, 'incomplete'))
+        new['scenario_reviews'][ORDER]['tests']['e2e'] = '영수증과 발행 건수'
+        self.assertEqual(regressions(old, new), [])
+        new['scenarios'][ORDER]['tests']['audit'] = 'passed'
+        self.assert_messages(regressions(old, new), (ORDER, 'stale'))
+        del new['scenarios'][ORDER]['tests']['audit']
+        new['scenarios'][ORDER]['spec']['조건과 입력'] = '동시 요청'
+        self.assert_messages(regressions(old, new), (ORDER, 'stale'))
+
+    def test_scenario_review_input_needs_protection_and_test_notes(self):
+        data = {'revision': 'v1', 'rules': [], 'protection': {'rules': [], 'scenarios': [ORDER]}, 'check_policy': {}}
+        valid = {'change_hash': 'a' * 64, 'tests': {'unit': '주문당 한 번'}}
+        for bad in ({RETRY: valid}, {ORDER: dict(valid, tests={'unit': ''})}, {ORDER: dict(valid, change_hash='a')}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'scenario_reviews'):
+                report(dict(data, scenario_reviews=bad), adopted=ADOPTED)
+
     def test_required_scenario_tests(self):
         cases = {
             'deleted': ({'unit': ('passed', [ORDER])}, [('사라졌습니다', 'e2e')]),

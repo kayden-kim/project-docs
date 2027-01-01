@@ -250,11 +250,45 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(self.comparison()['groups']['right_only'], ['1:D1'])
 
     def test_comparison_does_not_mix_provenance_or_recount_archives(self):
-        self.assertIn('따로 비교', self.comparison(code=2))
+        self.assertIn('then=then, generated=regression', self.comparison(code=2))
         self.data['sides']['then']['provenance'] = 'regression'
         self.assertIn('다시 썼습니다', self.comparison(self.output / 'history.json', code=2))
         self.assertIn('이미 집계', self.comparison(self.second_archive(violation=VIOLATION), code=2))
         self.assertIn('검사 종류', self.comparison(self.second_archive(kind='conformance'), code=2))
+
+    def test_paired_times_cover_the_same_defects_and_say_why_one_is_withheld(self):
+        self.data['sides']['then']['provenance'] = 'regression'
+        for number in range(1, 4):
+            for version in ('old', 'fixed'):
+                broken = version == 'old'
+                self.record('generated', number, version, duration_ns=number * 300, cases=50,
+                            status='violation' if broken else 'passed', violation=VIOLATION if broken else None)
+        second = self.second_archive()
+        data = json.loads(second.read_bytes())
+        data['sides'].pop('then')
+        data['defects']['D2']['sides'].pop('then')
+        data['runs'] = [run for run in data['runs'] if run['side'] != 'then']
+        second.write_text(json.dumps(data), encoding='utf-8')
+
+        cost = self.comparison(second, code=1)['cost']
+        pair = cost['defects']['1:D1']
+        self.assertEqual(pair['delta_ns'], {'old': 400, 'fixed': 400})
+        self.assertEqual((pair['then']['median_old_cases'], pair['generated']['median_old_cases']), (1, 50))
+        self.assertNotIn('2:D2', cost['defects'])
+        first, other = cost['archives']
+        self.assertEqual((first['defects'], first['delta_ns']['old']), (['D1'], 400))
+        # A side that detected nothing has no cost per detection.
+        self.assertIsNone(first['sides']['then']['old_ns_per_detection'])
+        self.assertEqual(first['sides']['generated']['old_ns_per_detection'], 600)
+        self.assertEqual((other['defects'], other['omitted'], other['delta_ns']), ([], ['D2'], None))
+
+        self.data['rounds'] = 1
+        self.data['runs'] = [run for run in self.data['runs'] if run['round'] == 1]
+        comparison = self.comparison()
+        self.assertEqual(comparison['paired'], 1)
+        self.assertEqual(comparison['cost']['defects']['1:D1']['blocked'], '3회 미만')
+        self.assertIsNone(comparison['cost']['defects']['1:D1']['delta_ns'])
+        self.assertEqual(comparison['cost']['archives'][0]['omitted'], ['D1'])
 
     def test_only_the_expected_violation_is_a_detection(self):
         for changes in ({'status': 'violation', 'violation': 'other-rule'}, {'status': 'error'},
@@ -330,6 +364,93 @@ class HistoryTest(unittest.TestCase):
         self.data = deepcopy(original)
         self.data['defects']['D2'] = deepcopy(self.data['defects']['D1'])
         self.rejected('다시 셀 수 없습니다')
+
+
+class RecipeTest(unittest.TestCase):
+    """Freeze a recipe from a run before any defect is known, then prove what a commit holds."""
+
+    def setUp(self):
+        (ROOT / '.work/tmp').mkdir(parents=True, exist_ok=True)
+        tmp = tempfile.TemporaryDirectory(dir=ROOT / '.work/tmp', prefix='recipe-')
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name).resolve()
+        self.repository = self.folder / 'product'
+        self.repository.mkdir()
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+        self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', GIT_AUTHOR_NAME='t',
+                        GIT_AUTHOR_EMAIL='t@example.com', GIT_COMMITTER_NAME='t',
+                        GIT_COMMITTER_EMAIL='t@example.com')
+        self.git('init', '-q')
+        (self.repository / 'test_refund.py').write_bytes(OLD_CHECK)
+        self.base = self.commit()
+
+    def git(self, *args):
+        return subprocess.run(['git', *args], cwd=self.repository, env=self.env, check=True,
+                              capture_output=True).stdout.decode().strip()
+
+    def commit(self):
+        self.git('add', '-A')
+        self.git('commit', '-qm', 'change', '--allow-empty')
+        return self.git('rev-parse', 'HEAD')
+
+    def log(self, name='run.log', **changes):
+        receipt = {'status': 'passed', 'violation': None, 'revision': self.base, 'check': 'refund',
+                   'input_hash': sha(b'order-1'), 'seed': 7, 'cases': 5,
+                   'sources': {'test_refund.py': sha(OLD_CHECK)}, **changes}
+        path = self.folder / name
+        path.write_text(f'HISTORY_RECEIPT {json.dumps(receipt)}\n', encoding='utf-8')
+        return path
+
+    def cli(self, *mode, log, recipe='recipes/refund.json', kind='generated', code=0):
+        done = subprocess.run([sys.executable, '-B', CLI, *mode, '--repository', self.repository, '--recipe', recipe,
+                               '--log', log, '--kind', kind], capture_output=True, encoding='utf-8')
+        self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+        return json.loads(done.stdout) if code == 0 else done.stderr
+
+    def test_a_frozen_run_is_proved_only_by_a_commit_that_holds_it(self):
+        # Line endings of the checkout do not change what was executed.
+        (self.repository / 'test_refund.py').write_bytes(OLD_CHECK.replace(b'\n', b'\r\n'))
+        log = self.log()
+        self.cli('--freeze', log=log)
+        self.assertIn('cutoff에 없는 레시피', self.cli('--prove', self.base, log=log, code=2))
+        frozen = self.commit()
+        proof = self.cli('--prove', frozen, log=log)
+        self.assertEqual((proof['cutoff'], proof['revision'], proof['seed']), (frozen, self.base, 7))
+        self.assertEqual(proof['sources'], {'test_refund.py': sha(OLD_CHECK)})
+        for changes, message in (({'seed': 8}, '검사·입력·시드'), ({'input_hash': sha(b'order-2')}, '검사·입력·시드'),
+                                 ({'sources': {'test_refund.py': sha(LATE_CHECK)}}, '실행한 소스가 다릅니다')):
+            with self.subTest(changes=changes):
+                self.assertIn(message, self.cli('--prove', frozen, log=self.log('other.log', **changes), code=2))
+        # A run on a later product version does not show what existed at the cutoff.
+        later = self.commit()
+        self.assertIn('이력에 없습니다', self.cli('--prove', frozen, log=self.log(revision=later), code=2))
+
+    def test_a_source_changed_before_the_commit_is_not_proved(self):
+        log = self.log()
+        self.cli('--freeze', log=log)
+        (self.repository / 'test_refund.py').write_bytes(LATE_CHECK)
+        self.assertIn('실행한 소스가 다릅니다', self.cli('--prove', self.commit(), log=log, code=2))
+
+    def test_freeze_writes_nothing_for_an_unusable_run_or_over_another_file(self):
+        recipe = self.repository / 'recipes/refund.json'
+        for changes, message in (
+                ({'status': 'violation', 'violation': VIOLATION}, '정상 통과'),
+                ({'cases': 0}, '정상 통과'),
+                ({'seed': None}, '정수 seed'),
+                ({'revision': '0' * 40}, '저장소에 없는 커밋'),
+                ({'sources': {'test_refund.py': sha(LATE_CHECK)}}, '작업 트리의 파일이 다릅니다'),
+                ({'sources': {'../run.log': sha(b'')}}, '상대 경로')):
+            with self.subTest(changes=changes):
+                self.assertIn(message, self.cli('--freeze', log=self.log(**changes), code=2))
+                self.assertFalse(recipe.exists())
+        self.assertIn('덮어쓸 수 없습니다', self.cli('--freeze', log=self.log(), recipe='test_refund.py', code=2))
+        (self.repository / 'notes.json').write_bytes(b'{"keep": true}')
+        self.assertIn('덮어쓰지 않습니다', self.cli('--freeze', log=self.log(), recipe='notes.json', code=2))
+        self.assertEqual((self.repository / 'notes.json').read_bytes(), b'{"keep": true}')
+        # A fixed-input check may have no seed, and a newer run replaces its own recipe.
+        self.cli('--freeze', log=self.log(seed=None), kind='unit')
+        self.cli('--freeze', log=self.log())
+        self.assertEqual(json.loads(recipe.read_bytes())['seed'], 7)
 
 
 if __name__ == '__main__':
