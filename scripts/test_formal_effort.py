@@ -402,6 +402,76 @@ class RecordingTest(unittest.TestCase):
         self.assertIn('바뀌어', error)
         self.assertEqual([row['actor'] for row in self.cli('--status')['unfinished']], ['ci'])
 
+    def side(self, change, **values):
+        side = dict(change=change, evidence=f'run-{change}', scope=['lost'], detected=['double'], **values)
+        path = self.file.with_name(f'{change}.side')
+        path.write_text(json.dumps(side), encoding='utf-8')
+        return side, path
+
+    def test_archived_changes_stay_comparable_and_are_never_rewritten(self):
+        self.file.parent.mkdir()
+        before = dict(WORK, product='shop')
+        after = dict(before, change='retry-v2', start=at(60).isoformat(), end=at(100).isoformat())
+        live = self.file
+        live.write_text(json.dumps([before, after]), encoding='utf-8')
+        store = live.with_name('history')
+        self.assertEqual(self.cli('--status', '--archive', store)['unarchived'], ['retry', 'retry-v2'])
+        sides, paths = {}, {}
+        for change in ('retry', 'retry-v2'):
+            sides[change], paths[change] = self.side(change, actors={'human': ['A']})
+            first = self.cli('--archive', store, '--side', paths[change])
+            again = self.cli('--archive', store, '--side', paths[change])
+            self.assertEqual((first['added'], again['added'], again['sha256']), (True, False, first['sha256']))
+        self.assertEqual(self.cli('--status', '--archive', store)['unarchived'], [])
+
+        plan = live.with_name('pairs.plan')
+        pair = dict(basis='같은 규칙', before=sides['retry'], after=sides['retry-v2'])
+        data = dict(product='shop', rule='credit', adopted_at=at(60).isoformat(), pairs=[pair])
+        plan.write_text(json.dumps(data), encoding='utf-8')
+        # The archive alone is enough once the working file is gone.
+        live.unlink()
+        self.file = store
+        report = self.cli('--compare', plan)['pairs'][0]
+        self.assertEqual(report['delta']['human']['actor_seconds'], -20)
+        self.assertEqual(sorted(report['archived']), ['after', 'before'])
+        # A scope chosen later cannot replace the one stated when the change was archived.
+        pair['before'] = dict(sides['retry'], scope=['lost', 'duplicate'])
+        pair['after'] = dict(sides['retry-v2'], scope=['lost', 'duplicate'])
+        plan.write_text(json.dumps(data), encoding='utf-8')
+        self.assertIn('비교 계획이 다릅니다', self.cli('--compare', plan, code=2))
+
+        self.file = live
+        entries = sorted(store.glob('*.json'))
+        kept = [path.read_bytes() for path in entries]
+        live.write_text(json.dumps([before, dict(before, start=at(200).isoformat(), end=at(210).isoformat())]),
+                        encoding='utf-8')
+        self.assertIn('덮어쓰지 않습니다', self.cli('--archive', store, '--side', paths['retry'], code=2))
+        process = self.spawn('--status', '--archive', store)
+        output, error = process.communicate(timeout=30)
+        self.assertEqual(process.returncode, 1, error)
+        self.assertEqual(json.loads(output)['changed_after_archive'], ['retry'])
+        self.assertEqual([path.read_bytes() for path in entries], kept)
+
+        entries[0].write_bytes(kept[0].replace(b'"lost"', b'"other"'))
+        self.file = store
+        self.assertIn('보관한 기록이 바뀌었습니다', self.cli(code=2))
+
+    def test_only_a_completed_change_of_a_named_product_is_archived(self):
+        self.file.parent.mkdir()
+        tagged = dict(WORK, product='shop')
+        running = {key: value for key, value in dict(tagged, actor='B').items() if key != 'end'}
+        store = self.file.with_name('history')
+        _, path = self.side('retry')
+        _, absent = self.side('timeout')
+        for rows, side, message in (([tagged, running], path, '미종료'), ([WORK], path, '제품 식별'),
+                                    ([tagged], absent, '보관할 작업 기록이 없습니다')):
+            with self.subTest(message=message):
+                self.file.write_text(json.dumps(rows), encoding='utf-8')
+                self.assertIn(message, self.cli('--archive', store, '--side', side, code=2))
+                self.assertFalse(store.exists())
+        self.cli('--archive', store, code=2)
+        self.cli('--side', path, code=2)
+
     def test_invalid_files_are_never_rewritten(self):
         self.file.parent.mkdir()
         for content in ['', '[{"rule":"credit"', '{}', json.dumps([dict(WORK, extra='x')])]:

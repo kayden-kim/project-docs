@@ -59,6 +59,7 @@ func TestAcceptsEachKeyOnce(t *testing.T) {
 	rapid.Check(t, func(r *rapid.T) {
 		meter.Start()
 		keys := sequences.Draw(r, "keys")
+		meter.Generated()
 		ledger := New()
 		meter.Prepared()
 		steps, duplicate, retry, valid := judge(ledger, keys)

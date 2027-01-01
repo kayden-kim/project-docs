@@ -29,11 +29,12 @@ class RefundsTest {
         for (int length = 1, count = ORDERS; length <= LIMIT; length++, count *= ORDERS) {
             for (int number = 0; number < count; number++) {
                 meter.start();
-                Refunds refunds = new Refunds();
                 List<Integer> orders = new ArrayList<>(length);
                 for (int rest = number; orders.size() < length; rest /= ORDERS) {
                     orders.add(rest % ORDERS);
                 }
+                meter.generated();
+                Refunds refunds = new Refunds();
                 meter.prepared();
                 int steps = 0, total = 0;
                 boolean duplicate = false, retry = false, agrees = true;

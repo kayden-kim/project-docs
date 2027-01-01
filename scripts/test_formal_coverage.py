@@ -131,6 +131,39 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(actual['linked_without_checks'], [RETRY])
         self.assertEqual(result['scenarios'][RETRY]['verification']['properties']['unmapped_rows'], 1)
 
+    def test_generated_trace_counts_current_cases_once_per_command_even_with_shared_edges(self):
+        def mapped(*checks):
+            return {'coverage': 'direct', 'checks': list(checks)}
+
+        def measured(count, origin='executed'):
+            result = evidence('passed', 'properties')
+            result['run'].update(workload={'cases': count}, origin=origin)
+            return result
+
+        data = inventory(
+            dict(RULE, scenarios=[ORDER, RETRY], properties=mapped('shared', 'fixed'),
+                 boundaries=[dict(EDGE, scenarios=[RETRY], properties=mapped('edge', 'shared')),
+                             dict(EDGE, id='other', properties=mapped('inherited'))]),
+            dict(RULE, id='internal', scenarios=[], basis='내부 불변조건',
+                 properties=mapped('math', 'shared', 'old', 'absent')))
+        for name in ('shared', 'math', 'old', 'absent', 'edge', 'inherited'):
+            data['check_policy'][name] = {'kind': 'generated'}
+        run = dict(results(), properties={'shared': measured(15), 'math': measured(9), 'old': measured(41, 'previous'),
+                                          'edge': measured(8), 'inherited': measured(6),
+                                          'fixed': evidence('passed', 'properties')})
+        output = report(data, run, adopted={ORDER: {}, RETRY: {}})
+        trace = output['properties']['generated_trace']
+        self.assertEqual(trace['rules'], ['internal', 'refund'])
+        self.assertEqual(trace['boundaries'], ['refund/other', 'refund/timeout'])
+        self.assertEqual(trace['scenarios'], [ORDER, RETRY])
+        self.assertEqual(trace['checks']['edge']['scenarios'], [RETRY])
+        self.assertEqual(trace['checks']['inherited']['scenarios'], [ORDER, RETRY])
+        self.assertNotIn('fixed', trace['checks'])
+        self.assertEqual((trace['measured_cases'], trace['unlinked_cases']), (38, 9))
+        self.assertEqual(trace['unmeasured_checks'], ['absent', 'old'])
+        self.assertIsNone(trace['checks']['old']['cases'])
+        self.assertEqual(trace['checks']['math']['status'], 'passed')
+
     def test_scenario_completeness_does_not_confuse_gaps_with_execution(self):
         tags = ['all', 'partial', 'mixed', 'missing', 'excluded', 'unknown']
         linked = dict(RULE, scenarios=tags[:3], boundaries=[dict(EDGE, scenarios=['partial', 'mixed'])])

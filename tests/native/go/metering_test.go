@@ -12,14 +12,16 @@ import (
 )
 
 // Meter counts the judged cases of one test. Make one per test and worker goroutine. Each case is Start,
-// build the input and product state, Prepared, judge, Judged; a discarded input calls Reject.
+// build the product state, Prepared, judge, Judged; a discarded input calls Reject. Start once the input
+// is ready. A test that draws its input inside the case calls Start before it and Generated after it.
 // Counting stops at the first case that fails or panics: what follows is shrinking or replay.
 type Meter struct {
 	t                               *testing.T
 	limit, cases, rejected, longest int
 	classes                         map[string]int
-	setup, judging                  time.Duration
-	started, ready                  time.Time
+	setup, generation, judging      time.Duration
+	split                           int // Judged cases that timed their generation apart.
+	started, generated, ready       time.Time
 	open, failed                    bool
 }
 
@@ -33,7 +35,14 @@ func (m *Meter) Start() {
 	m.failed = m.failed || m.open // The previous case panicked before its verdict.
 	m.open = true
 	m.started = time.Now()
+	m.generated = time.Time{}
 	m.ready = m.started
+}
+
+// Generated ends the input generation of the current case; setup starts here.
+func (m *Meter) Generated() {
+	m.generated = time.Now()
+	m.ready = m.generated
 }
 
 // Prepared ends the setup of the current case.
@@ -61,7 +70,13 @@ func (m *Meter) Judged(valid bool, steps int, classes map[string]bool) {
 			m.classes[name] = count
 		}
 		m.longest = max(m.longest, steps)
-		m.setup += m.ready.Sub(m.started)
+		begin := m.started
+		if !m.generated.IsZero() {
+			m.generation += m.generated.Sub(m.started)
+			m.split++
+			begin = m.generated
+		}
+		m.setup += m.ready.Sub(begin)
 		m.judging += judged.Sub(m.ready)
 	}
 	m.failed = m.failed || !valid
@@ -76,11 +91,16 @@ func (m *Meter) Write() {
 	}
 	// The import path of the package under test, also from its external _test package.
 	pkg := strings.TrimSuffix(reflect.TypeFor[Meter]().PkgPath(), "_test")
-	part := map[string]any{"test_id": pkg + "::" + m.t.Name(), "workload": map[string]any{
+	workload := map[string]any{
 		"cases": m.cases, "rejected": m.rejected, "class_hits": m.classes,
 		"sequence_limit": m.limit, "max_sequence": m.longest,
 		"setup_ns": m.setup.Nanoseconds(), "judge_ns": m.judging.Nanoseconds(),
-	}}
+	}
+	// An incomplete generation total is left out; setup never includes it.
+	if m.cases > 0 && m.split == m.cases {
+		workload["generation_ns"] = m.generation.Nanoseconds()
+	}
+	part := map[string]any{"test_id": pkg + "::" + m.t.Name(), "workload": workload}
 	file, err := os.CreateTemp(dir, "part-*.json")
 	if err != nil {
 		m.t.Fatal(err)

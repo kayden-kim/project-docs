@@ -1,7 +1,9 @@
 // Measures property cases for node:test, shared by JavaScript and TypeScript tests (types: metering.d.mts).
 // The test owns its inputs, expectations and verdicts. Make one Meter per test and worker. Each case is
-// start(), build the input and product state, prepared(), judge, judged(); a discarded input calls reject().
-// Counting stops at the first case that fails or throws: what follows is shrinking or replay.
+// start(), build the product state, prepared(), judge, judged(); a discarded input calls reject(). Call
+// start() once the input is ready; a test that builds its input inside the case calls start() before it and
+// generated() after it. Counting stops at the first case that fails or throws: what follows is shrinking or
+// replay.
 import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -13,9 +15,12 @@ export class Meter {
   #cases = 0;
   #longest = 0;
   #setup = 0n;
+  #generation = 0n;
+  #split = 0; // Judged cases that timed their generation apart.
   #judging = 0n;
   #classes = {};
   #started;
+  #generated;
   #ready;
   #open = false;
   #failed = false;
@@ -28,7 +33,13 @@ export class Meter {
   start() {
     this.#failed ||= this.#open; // The previous case threw before its verdict.
     this.#open = true;
+    this.#generated = undefined;
     this.#started = this.#ready = process.hrtime.bigint();
+  }
+
+  // Ends the input generation of the current case; setup starts here.
+  generated() {
+    this.#generated = this.#ready = process.hrtime.bigint();
   }
 
   prepared() {
@@ -50,7 +61,13 @@ export class Meter {
         this.#classes[name] = (this.#classes[name] ?? 0) + Number(hit);
       }
       this.#longest = Math.max(this.#longest, steps);
-      this.#setup += this.#ready - this.#started;
+      let begin = this.#started;
+      if (this.#generated !== undefined) {
+        this.#generation += this.#generated - begin;
+        this.#split += 1;
+        begin = this.#generated;
+      }
+      this.#setup += this.#ready - begin;
       this.#judging += judged - this.#ready;
     }
     this.#failed ||= !valid;
@@ -61,11 +78,14 @@ export class Meter {
     const dir = process.env.FORMAL_PARTS;
     if (!dir) return false;
     const file = relative(process.cwd(), this.#context.filePath).replaceAll('\\', '/');
+    // An incomplete generation total is left out; setup never includes it.
+    const split = this.#cases > 0 && this.#split === this.#cases;
     const part = {
       test_id: `${file}::${this.#context.name}`,
       workload: {
         cases: this.#cases, rejected: this.rejected, class_hits: this.#classes, sequence_limit: this.#limit,
-        max_sequence: this.#longest, setup_ns: Number(this.#setup), judge_ns: Number(this.#judging),
+        max_sequence: this.#longest, setup_ns: Number(this.#setup),
+        generation_ns: split ? Number(this.#generation) : undefined, judge_ns: Number(this.#judging),
       },
       replay,
       not_run,

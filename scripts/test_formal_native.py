@@ -4,6 +4,8 @@
 # ///
 """Run the result adapters against real unittest, Rust and Node suites and JUnit edge cases."""
 
+import importlib.util
+from itertools import permutations
 import json
 import os
 from pathlib import Path
@@ -12,6 +14,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
+
+from formal_contract import add_generated_workload, validate_workload, workload_volume
 
 
 ADAPTER = Path(__file__).resolve().with_name('formal_native.py')
@@ -738,6 +743,115 @@ class JUnitTest(AdapterCase):
                               capture_output=True, timeout=60)
         self.assertEqual(proc.returncode, 2)
         self.assertFalse(self.target.exists())
+
+
+class WorkloadMeasureTest(unittest.TestCase):
+    BUILD = {'kind': 'build', 'id': 'fixtures', 'duration_ns': 5, 'count': 1}
+
+    def test_children_and_generation_need_an_unambiguous_shape(self):
+        timed = {'cases': 1, 'setup_ns': 1, 'judge_ns': 1, 'generation_ns': 0}
+        validate_workload(timed, 'check')
+        # The same ID names different work under another kind, and a child needs no collected test.
+        validate_workload({'children': [self.BUILD, {'kind': 'wait', 'id': 'fixtures', 'duration_ns': 0}]}, 'check')
+        broken = [[], self.BUILD, [self.BUILD, self.BUILD], ['fixtures']]
+        broken += [[dict(self.BUILD, **change)] for change in (
+            {'kind': 'pass'}, {'id': ' fixtures'}, {'id': 3}, {'duration_ns': -1}, {'duration_ns': 1.5},
+            {'duration_ns': True}, {'count': -1}, {'status': 'passed'})]
+        broken.append([{'kind': 'build', 'id': 'fixtures'}])
+        for children in broken:
+            with self.subTest(children=children), self.assertRaisesRegex(ValueError, 'children'):
+                validate_workload({'children': children}, 'check')
+        for workload in ({'cases': 1, 'generation_ns': 1}, dict(timed, generation_ns=-1),
+                         dict(timed, generation_ns=None)):
+            with self.subTest(workload=workload), self.assertRaises(ValueError):
+                validate_workload(workload, 'check')
+
+    def test_workers_sum_matching_measurements_and_reject_uneven_generation(self):
+        first = {'cases': 2, 'setup_ns': 3, 'generation_ns': 10, 'judge_ns': 1,
+                 'children': [self.BUILD, {'kind': 'test', 'id': 'retry', 'duration_ns': 2}]}
+        silent = {'cases': 1, 'setup_ns': 4, 'generation_ns': 1, 'judge_ns': 1}  # Reports no children.
+        last = {'cases': 1, 'setup_ns': 1, 'generation_ns': 2, 'judge_ns': 1,
+                'children': [dict(self.BUILD, duration_ns=7, count=2)]}
+        original = json.dumps([first, silent, last])
+        volumes = []
+        for order in permutations((first, silent, last)):
+            total = {}
+            for part in order:
+                add_generated_workload(total, part, 'part')
+            self.assertEqual((total['setup_ns'], total['generation_ns']), (8, 13))
+            self.assertEqual(sorted(total['children'], key=lambda child: child['kind']),
+                             [{'kind': 'build', 'id': 'fixtures', 'duration_ns': 12, 'count': 3},
+                              {'kind': 'test', 'id': 'retry', 'duration_ns': 2}])
+            volumes.append(workload_volume(total))
+        self.assertEqual(volumes, volumes[:1] * len(volumes))
+        self.assertEqual(json.dumps([first, silent, last]), original)
+        unsplit = {'cases': 1, 'setup_ns': 4, 'judge_ns': 1}
+        for order in ((first, unsplit), (unsplit, first)):
+            total = {}
+            add_generated_workload(total, order[0], 'part')
+            with self.subTest(order=order), self.assertRaisesRegex(ValueError, '통계 항목'):
+                add_generated_workload(total, order[1], 'part')
+        total = {}
+        add_generated_workload(total, last, 'part')
+        with self.assertRaisesRegex(ValueError, 'count'):
+            add_generated_workload(total, dict(last, children=[{'kind': 'build', 'id': 'fixtures',
+                                                                'duration_ns': 1}]), 'part')
+
+    def test_meter_reports_generation_only_when_every_judged_case_generated(self):
+        spec = importlib.util.spec_from_file_location('metering_example', METERING)
+        metering = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(metering)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        target = Path(folder.name, 'workload.json')
+        test = mock.Mock(**{'id.return_value': 'Probe.test'})
+
+        def measure(ticks, *cases):
+            meter = metering.Meter(sequence_limit=1)
+            record = meter.record(test)
+            clock = mock.Mock(**{'perf_counter_ns.side_effect': ticks})
+            with mock.patch.object(metering, 'time', clock), \
+                    mock.patch.dict(os.environ, FORMAL_WORKLOAD=str(target), FORMAL_COLLECT_IDS=''):
+                for calls in cases:
+                    record.start()
+                    for call in calls:
+                        getattr(record, call)()
+                    record.judged(True, 1, {})
+                meter.write()
+            workload = json.loads(target.read_bytes())
+            return workload['setup_ns'], workload.get('generation_ns'), workload['judge_ns']
+
+        both = ('generated', 'prepared')
+        self.assertEqual(measure([0, 10, 13, 20], both), (3, 10, 7))
+        # Without prepared(), setup ends where generation does.
+        self.assertEqual(measure([0, 4, 9], ('generated',)), (0, 4, 5))
+        # An incomplete generation total is dropped, never moved into setup.
+        self.assertEqual(measure([0, 10, 13, 20, 100, 105, 106], both, ('prepared',)), (8, None, 8))
+
+    def test_suite_names_children_by_module_and_keeps_generation_out_of_setup(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        stats = root / 'workload.json'
+        env = dict(os.environ, FORMAL_RESULT=str(root / 'result.json'), FORMAL_CHECK_ID='suite',
+                   FORMAL_SCOPE='properties', FORMAL_READS=str(root / 'reads.json'), FORMAL_WORKLOAD=str(stats),
+                   PYTHONDONTWRITEBYTECODE='1')
+        for extra, generation in (({'generation_ns': 10}, 20), ({}, None)):
+            for name, measured in (('a.py', {'generation_ns': 10}), ('b.py', extra)):
+                workload = dict(cases=1, setup_ns=1, judge_ns=2, children=[self.BUILD], **measured)
+                (root / name).write_text(
+                    'import json, os, unittest\nfrom pathlib import Path\n'
+                    'class Probe(unittest.TestCase):\n    def test_once(self): pass\n'
+                    'def tearDownModule():\n'
+                    f'    Path(os.environ["FORMAL_WORKLOAD"]).write_text(json.dumps({workload!r}))\n',
+                    encoding='utf-8')
+            stats.unlink(missing_ok=True)
+            proc = subprocess.run([sys.executable, str(PYTHON_ADAPTER), '--suite', 'a.py', 'b.py'], cwd=root,
+                                  env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+            self.assertEqual(proc.returncode, 0, proc.stdout.decode('utf-8', 'replace'))
+            workload = json.loads(stats.read_bytes())
+            self.assertEqual((workload['setup_ns'], workload.get('generation_ns')), (2, generation))
+            self.assertEqual([child['id'] for child in workload['children']], ['a.py::fixtures', 'b.py::fixtures'])
 
 
 if __name__ == '__main__':

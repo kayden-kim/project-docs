@@ -30,11 +30,12 @@ class LedgerTest {
         for (int length = 1, count = KEYS; length <= LIMIT; length++, count *= KEYS) {
             for (int number = 0; number < count; number++) {
                 meter.start();
-                Ledger ledger = new Ledger();
                 List<Integer> keys = new ArrayList<>(length);
                 for (int rest = number; keys.size() < length; rest /= KEYS) {
                     keys.add(rest % KEYS);
                 }
+                meter.generated();
+                Ledger ledger = new Ledger();
                 meter.prepared();
                 int steps = 0;
                 boolean duplicate = false, retry = false, agrees = true;

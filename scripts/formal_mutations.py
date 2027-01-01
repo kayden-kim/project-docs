@@ -4,9 +4,9 @@ import re
 from statistics import median
 
 if __package__:
-    from .formal_contract import STATUSES, fields, text
+    from .formal_contract import STATUSES, fields, text, validate_mutations
 else:
-    from formal_contract import STATUSES, fields, text
+    from formal_contract import STATUSES, fields, text, validate_mutations
 
 AXES = ('design', 'properties')
 VERDICTS = ('detected', 'survived', 'inconclusive', 'not_run')
@@ -38,13 +38,6 @@ def _witnesses(row, policy, check, identified):
     if identified:
         return set(names) if len(names) == 1 else set()
     return set(names) or None
-
-
-def minimum_rounds(key, spec):
-    minimum = spec.get('min_rounds', 1)
-    if type(minimum) is not int or minimum < 1:
-        raise ValueError(f'{key}.min_rounds: 양의 정수가 필요합니다')
-    return minimum
 
 
 def detection_problem(item):
@@ -243,35 +236,8 @@ def summarize(catalog, runs, report):
     Counts use the first round. Track missed primary detections separately from the unit comparison.
     """
     axes = {'design': report, 'properties': report['properties']}
-    if not isinstance(catalog, dict):
-        raise ValueError('변이 목록: 변이 ID별 객체가 필요합니다')
     protected = set(report['protection']['mutations'])
-    if missing := protected - catalog.keys():
-        raise ValueError(f'protection.mutations: 등록하지 않은 변형: {sorted(missing)}')
-    for key, spec in catalog.items():
-        text(key, '변이 ID')
-        fields(spec, {'axis', 'target', 'check', 'description', 'expected'}, {'unit_check', 'min_rounds'}, key)
-        for name, value in spec.items():
-            if name == 'min_rounds':
-                if key not in protected:
-                    raise ValueError(f'{key}.min_rounds: protection.mutations에 지정한 변형에만 사용할 수 있습니다')
-                minimum_rounds(key, spec)
-            else:
-                text(value, f'{key}.{name}')
-        axis, target = spec['axis'], spec['target']
-        if axis not in AXES:
-            raise ValueError(f'{key}.axis: {AXES} 중 하나여야 합니다')
-        rows = axes[axis]['boundaries' if '/' in target else 'rules']
-        if target not in rows:
-            raise ValueError(f'{key}: {axis} 목록에 없는 대상: {target}')
-        if spec['check'] not in rows[target].get('checks', ()):
-            raise ValueError(f"{key}: {axis}의 {target}에 연결한 검사가 아닙니다: {spec['check']}")
-        if 'unit_check' in spec:
-            unit = spec['unit_check']
-            policy = report['check_policy']
-            if (axis != 'properties' or unit not in rows[target]['checks']
-                    or policy[spec['check']]['kind'] != 'generated' or policy[unit]['kind'] != 'test'):
-                raise ValueError(f'{key}: 같은 구현 대상에 연결한 generated 검사와 test 단위 검사가 필요합니다')
+    validate_mutations(catalog, protected, axes, report['check_policy'])
 
     records, order, repeats = {}, None, []
     if runs is not None:

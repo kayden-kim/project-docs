@@ -27,15 +27,16 @@ from time import perf_counter_ns
 
 sys.dont_write_bytecode = True
 import formal
-from formal_contract import (REQUIRED_STAT, STATUSES, WORK_TIMES, all_passed, fields, normal_passed,
-                             runner_batch, text, unique_ids, validate_scenario_run, workload_ms)
+from formal_contract import (REQUIRED_STAT, STATUSES, all_passed, child_costs, fields, normal_passed,
+                             runner_batch, text, unique_ids, validate_scenario_run, workload_ms,
+                             workload_volume)
 
 
 SERIES = ('full', 'unchanged', 'private', 'shared')
 AXES = ('formal', 'properties')
 PRODUCERS = ('scenarios', 'mutations')
 # Command phases a check may measure itself. None is derived from another time.
-PHASES = ('setup', 'judge', 'build', 'wait')
+PHASES = ('setup', 'generation', 'judge', 'build', 'wait')
 # A full object name. A branch, tag or short name can move or turn ambiguous later.
 PINNED = re.compile(r'[0-9a-fA-F]{40}|[0-9a-fA-F]{64}')
 # Runner reasons for running a group again although no input changed. Other reasons list what changed.
@@ -186,9 +187,13 @@ def load_report(path, *, expected_hash=None):
 
 def check_costs(items, unmatched=()):
     """One row per executed implementation check, not per input path or unittest method."""
-    return {check: {'status': item['status'], 'duration_ms': item['run']['duration_ms'],
-                    **formal.case_cost(item['run'].get('workload', {}))}
-            for check, item in items.items() if check not in unmatched}
+    rows = {}
+    for check, item in items.items():
+        if check not in unmatched:
+            workload = item['run'].get('workload', {})
+            rows[check] = {'status': item['status'], 'duration_ms': item['run']['duration_ms'],
+                           **formal.case_cost(workload), 'children': child_costs(workload)}
+    return rows
 
 
 def schedule(metrics):
@@ -239,6 +244,7 @@ def hotspots(items, metrics, kinds=None, unmatched=None, top=10):
     The sum adds parallel commands, so it is not elapsed time. Reused results ran earlier and excluded checks
     did not run: both are only counted. Phases appear only where the check measured them. `review` lists
     candidates from recorded kinds, phases and tool observations; time alone never puts a check there.
+    `review.children` ranks reported child measurements, also of a single check; they may overlap.
     """
     executed = {check: item for check, item in items.items() if item['run']['origin'] == 'executed'}
     total = sum(item['run']['duration_ms'] for item in executed.values())
@@ -299,8 +305,14 @@ def hotspots(items, metrics, kinds=None, unmatched=None, top=10):
         version = item.get('tool_observations', {}).get('python_version')
         if version and item['status'] == 'passed' and check not in serial and (kinds or {}).get(check) != 'proof':
             versions[version][check] = durations[check]
-    review = {'basis': '검토 후보. 시험의 독립성·공유 상태와 작업의 중복 여부는 확인하지 않음',
-              'fixed_tests': fixed, 'slow_tests': slow or None, 'repeated': repeated,
+    children = ({'check': check, **child} for check, item in executed.items()
+                for child in child_costs(item['run'].get('workload', {})) or ())
+    slow_children = heapq.nsmallest(top, children, key=lambda row: (-row['duration_ms'], row['check'],
+                                                                    row['kind'], row['id']))
+    review = {'basis': '검토 후보. 시험의 독립성·공유 상태와 작업의 중복 여부는 확인하지 않음. '
+                       '하위 측정은 동시에 진행될 수 있어 합계가 경과 시간이 아님',
+              'fixed_tests': fixed, 'slow_tests': slow or None, 'children': slow_children or None,
+              'repeated': repeated,
               'python_batches': [{'python_version': version, **group} for version, checks in sorted(versions.items())
                                  if (group := _shared_trait(checks, top))]}
     return {'command_ms': round(total, 3) if executed else None,
@@ -645,17 +657,33 @@ def _log(folder, check, item):
     return relative, log
 
 
+def _attempt(value):
+    """It names evidence and archive folders, so accept only the values formal-verify writes."""
+    attempt = text(value, 'completion.attempt')
+    if not re.fullmatch('[0-9a-f]{32}', attempt):
+        raise ValueError(f'completion.attempt: formal-verify의 시도 ID가 아닙니다: {attempt}')
+    return attempt
+
+
 def _completed_run(path):
-    """Bind both axes and the aggregate to one successful formal-verify, not to today's checkout."""
+    """Bind both axes, the producer originals and the aggregate to one successful formal-verify,
+    not to today's checkout."""
     root = path.parent
     receipt = formal.read(root / 'completion.json')
     fields(receipt, {'attempt', 'at', 'reports', 'summary_hash', 'jobs', 'producers', 'verify_ms', 'coverage_ms'},
-           set(), 'completion')
-    attempt = text(receipt['attempt'], 'completion.attempt')
+           {'producer_hashes'}, 'completion')
+    attempt = _attempt(receipt['attempt'])
     timestamp(receipt['at'], 'completion.at')
-    fields(receipt['producers'], set(), {'scenarios', 'mutations'}, 'completion.producers')
+    fields(receipt['producers'], set(), set(PRODUCERS), 'completion.producers')
     for target in receipt['producers'].values():
         text(target, 'completion.producers')
+    # Receipts without producers may predate the field. A submitted original without a digest is never accepted.
+    hashes = receipt.get('producer_hashes', {})
+    fields(hashes, set(receipt['producers']), set(), 'completion.producer_hashes')
+    for name in receipt['producers']:
+        original = root / f'evidence-{attempt}' / f'{name}.json'
+        if not original.is_file() or formal.file_hash(original) != text(hashes[name], 'completion.producer_hashes'):
+            raise ValueError(f'{original}: 완료 검사가 받은 {name} 원본 누락 또는 지문 불일치')
     jobs = receipt['jobs']
     if type(jobs) is not int or not 1 <= jobs <= 32:
         raise ValueError(f'{path}: 완료 검사 동시 실행 상한 오류')
@@ -736,7 +764,7 @@ def _workload(items, kinds, missing):
     for check, item in items.items():
         run = item['run']
         kind = (kinds or {}).get(check)
-        sizes = {key: value for key, value in run.get('workload', {}).items() if key not in WORK_TIMES}
+        sizes = workload_volume(run.get('workload', {}))
         if 'checked_predicates' in sizes:
             sizes['checked_predicates'] = frozenset(sizes['checked_predicates'])
         if kind == 'test':
@@ -789,20 +817,55 @@ def _span(times):
             'continuous_four_weeks': span >= 28 and not missing}
 
 
-def _weeks(rows):
-    """Seven-day intervals from the first observation. Never fill a gap with zero cost."""
+def _by_week(rows):
+    """Number seven-day intervals from the first observation, as `_span` does."""
     first = timestamp(rows[0]['at'], 'at')
     buckets = defaultdict(list)
     for row in rows:
-        days = (timestamp(row['at'], 'at') - first).days
-        buckets[days // 7].append(row)
+        buckets[(timestamp(row['at'], 'at') - first).days // 7 + 1].append(row)
+    return buckets
+
+
+def _weeks(rows):
+    """Seven-day intervals from the first observation. Never fill a gap with zero cost."""
     observations = []
-    for number, members in buckets.items():
+    for number, members in _by_week(rows).items():
         stages = {key: median(row['stages_ms'][key] for row in members) for key in STAGES}
-        observations.append({'week': number + 1, 'runs': len(members), 'median_ms': stages,
+        observations.append({'week': number, 'runs': len(members), 'median_ms': stages,
                              'coverage_ms': median(row['completion']['coverage_ms'] for row in members)
                              if 'completion' in members[0] else None})
     return {**_span([row['at'] for row in rows]), 'observations': observations}
+
+
+def _completion_cost(windows):
+    """Wall time of whole successful formal-verify runs per week. Checks may grow; each week reports how many
+    design checks ran and were reused. This is an operating cost, not the like-for-like comparison of `series`."""
+    described = []
+    for window in windows:
+        members, conditions = window['rows'], window['conditions']
+        insufficient = [message for message, applies in (
+            ('비교 가능한 표본 2개 미만', len(members) < 2),
+            ('제품 식별 근거 없음', conditions['product'] is None),
+            ('환경 식별 근거 없음', conditions['environment'] is None)) if applies]
+        result = {'runs': [row['report'] for row in members], 'changed_from_previous': window['changed'],
+                  'insufficient': insufficient, 'verify_ms': None, 'weeks': None}
+        if not insufficient:
+            observations = []
+            for number, week in _by_week(members).items():
+                completions = [row['completion'] for row in week]
+                observations.append({
+                    'week': number, 'runs': len(week),
+                    'verify_ms': spread([completion['verify_ms'] for completion in completions]),
+                    'coverage_ms': median(completion['coverage_ms'] for completion in completions),
+                    'design_checks': {key: median(completion['counts'].get('formal', {}).get(key, 0)
+                                                  for completion in completions)
+                                      for key in ('executed', 'reused')}})
+            result.update(verify_ms=spread([row['completion']['verify_ms'] for row in members]),
+                          weeks={**_span([row['at'] for row in members]), 'observations': observations})
+        described.append(result)
+    comparable = any(not window['insufficient'] for window in described)
+    return {'runs': sum(len(window['runs']) for window in described),
+            'insufficient': None if comparable else '비교 가능한 구간 없음', 'windows': described}
 
 
 def trend(paths):
@@ -813,6 +876,7 @@ def trend(paths):
     """
     rows, idle_receipts, seen_runs, kinds, products = [], set(), set(), set(), set()
     series = {kind: [] for kind in ('full', 'partial', 'none')}
+    costs = {kind: [] for kind in ('fresh', 'reused_design')}
     previous_at, epoch = None, 0
     for entry in trend_entries(paths):
         path = entry['report']
@@ -897,6 +961,20 @@ def trend(paths):
             row['builds'] = builds
         rows.append(row)
 
+        serial = {name: run[1]['metrics'].get('serial', []) for name, run in runs.items()} if runs else None
+        if completion:
+            # Completion always runs the implementation afresh, so only design reuse tells the two costs apart.
+            reused = completion['counts'].get('formal', {}).get('reused')
+            conditions = {'product': product, 'environment': environment,
+                          'setup': (epoch, completion['jobs'], serial), 'producers': completion['producers'],
+                          'builds': declared}
+            windows = costs['reused_design' if reused else 'fresh']
+            if not windows or windows[-1]['conditions'] != conditions:
+                changed = [name for name, value in conditions.items()
+                           if windows and windows[-1]['conditions'][name] != value]
+                windows.append({'conditions': conditions, 'changed': changed, 'rows': []})
+            windows[-1]['rows'].append(row)
+
         missing = {}
         groups = {name: run[2] for name, run in runs.items()} if runs else {scope: items}
         work = {name: _workload(group, kinds_of_checks, missing) for name, group in groups.items()}
@@ -906,8 +984,7 @@ def trend(paths):
             'builds': builds,
             'catalog': (batch['revision'], batch['inventory_hash'], total),
             'selection': _selection(runs['properties'][1] if runs and 'properties' in runs else batch),
-            'setup': (epoch, metrics['jobs'], metrics.get('serial'), metrics.get('shared_snapshot'),
-                      {name: run[1]['metrics'].get('serial', []) for name, run in runs.items()} if runs else None),
+            'setup': (epoch, metrics['jobs'], metrics.get('serial'), metrics.get('shared_snapshot'), serial),
             'workload': work}
         windows = series[kind]
         if not windows or windows[-1]['conditions'] != conditions:
@@ -974,7 +1051,8 @@ def trend(paths):
     return {'scope': scope, 'source': source, 'product': next(iter(products), None),
             'growth': {'files': spread([row['files'] for row in rows]),
                        'commands': spread([sum(row['commands'].values()) for row in rows])},
-            'observed': observed, 'runs': rows, 'series': summaries}
+            'observed': observed, 'runs': rows, 'series': summaries,
+            'completion_cost': {kind: _completion_cost(windows) for kind, windows in costs.items()}}
 
 
 def compare_selection(development, completed):
@@ -1010,6 +1088,8 @@ def compare_selection(development, completed):
 
 
 def _copy(base, target, relative):
+    if not (base / relative).is_file():
+        raise ValueError(f'{base / relative}: 보관할 원본이 없습니다')
     destination = target / relative
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(base / relative, destination)
@@ -1028,10 +1108,8 @@ def _stage_completion(root, staging, profiles):
     record = formal.read(staging / receipt)
     if not isinstance(record, dict) or not {'attempt', 'reports', 'producers'} <= record.keys():
         raise ValueError('completion: attempt, reports, producers가 필요합니다')
-    # These name files and folders, so accept only the values formal-verify writes.
-    attempt = text(record['attempt'], 'completion.attempt')
-    if not re.fullmatch('[0-9a-f]{32}', attempt):
-        raise ValueError(f'completion.attempt: formal-verify의 시도 ID가 아닙니다: {attempt}')
+    # These name files and folders.
+    attempt = _attempt(record['attempt'])
     reports, producers = record['reports'], record['producers']
     if not isinstance(reports, dict) or not reports or not reports.keys() <= set(AXES):
         raise ValueError('completion.reports: formal, properties 원본 지문이 필요합니다')

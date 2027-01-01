@@ -25,7 +25,7 @@ from jsonschema.exceptions import SchemaError, ValidationError
 
 sys.dont_write_bytecode = True
 from formal_contract import (RESULT_OPTIONS, SUBSYSTEM, catalog, design_folders, design_target, fields,
-                             pass_problem, read, read_inventory, runner_batch, serial_checks, text, validate_counts,
+                             pass_problem, policy_problem, read, read_inventory, runner_batch, serial_checks, text, validate_counts,
                              validate_workload, workload_ms)
 from formal_workspace import Workspace, ci_identity, file_hash
 
@@ -56,7 +56,7 @@ def case_cost(workload):
     phases = workload_ms(workload)
     return {'cases': cases, 'rejected': rejected,
             'rejection_percent': round(100 * rejected / attempts, 4) if attempts else None,
-            'setup_ms': phases['setup_ms'], 'judge_ms': phases['judge_ms']}
+            'generation_ms': phases['generation_ms'], 'setup_ms': phases['setup_ms'], 'judge_ms': phases['judge_ms']}
 
 
 def strings(values, where):
@@ -427,6 +427,8 @@ def tlc_fingerprint(commands, env, runtimes, files):
 def snapshot(scope='formal', target=None, *, require_inventory=False, workspace=None, recheck=None):
     validator = manifest_validator()
     identity, required, contracts = execution_policy(require_inventory=require_inventory)
+    if required and scope != 'all':
+        _require_policies(contracts, required['formal' if scope == 'formal' else 'properties'])
     declared = {'formal': set(), 'properties': set()}
     files = workspace if workspace is not None else Workspace()
     plans, errors, owners, tools, runtimes = {}, {}, {}, {}, {}
@@ -813,7 +815,8 @@ def run_check(task, *, pending, fingerprints, scope, run_id, revision):
             discarded += f" ({cost['rejection_percent']:g}%)"
         timing = ('준비·판정 시간 미측정' if cost['setup_ms'] is None else
                   f"준비 {cost['setup_ms']:g} ms · 판정 {cost['judge_ms']:g} ms")
-        print(f"{check}: 판정 {cost['cases']}건 · 생성기 거절 {discarded} · {timing}", flush=True)
+        generation = '미측정' if cost['generation_ms'] is None else f"{cost['generation_ms']:g} ms"
+        print(f"{check}: 판정 {cost['cases']}건 · 생성기 거절 {discarded} · 입력 생성 {generation} · {timing}", flush=True)
     if 'reason' in item:
         print(f"{check}: {item['reason']}", flush=True)
     if not complete:
@@ -1089,22 +1092,30 @@ def dispatch(args, *, workspace=None):
     return status, refreshed.files if pending else files
 
 
-def run_required(args):
-    """Run only adopted axes, always including the full basic implementation suite."""
+def _require_policies(contracts, checks=None):
+    for check in sorted(contracts if checks is None else checks):
+        if problem := policy_problem(contracts[check]):
+            raise ValueError(f'{check}: {problem}')
+
+
+def run_required(args, *, preflight=None):
+    """Check both axes before starting either one, then run all basic implementation tests."""
     data, inventory_hash = read_inventory(INVENTORY)
-    _, required, _ = catalog(data)
+    groups, required, contracts = catalog(data)
     if not any(required.values()):
         raise ValueError('규칙 목록에 연결한 필수 검사가 없습니다')
     serial = serial_checks(args.serial, required)
+    _require_policies(contracts)
+    if preflight:
+        preflight(args, data, groups)
     # Only the adjacent post-design / pre-implementation boundary has no intervening project command.
     workspace = None
     for scope, checks in required.items():
         if not checks:
             continue
         print(f'{scope} 필수 검사 시작', flush=True)
-        options = argparse.Namespace(**vars(args))
-        options.scope, options.require_inventory = scope, True
-        options.serial = serial & checks
+        options = argparse.Namespace(scope=scope, jobs=args.jobs, serial=serial & checks, require_inventory=True,
+                                     plan=False, changed=False, fresh=False, subsystem=None, skill=None)
         status, workspace = dispatch(options, workspace=workspace)
         if status:
             print(f'{scope} 필수 검사 실패', flush=True)

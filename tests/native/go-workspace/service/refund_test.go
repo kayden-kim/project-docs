@@ -60,6 +60,7 @@ func TestRefundsEachOrderOnce(t *testing.T) {
 	rapid.Check(t, func(r *rapid.T) {
 		meter.Start()
 		orders := sequences.Draw(r, "orders")
+		meter.Generated()
 		refunds := NewRefunds()
 		meter.Prepared()
 		steps, duplicate, retry, valid := judge(refunds, orders)

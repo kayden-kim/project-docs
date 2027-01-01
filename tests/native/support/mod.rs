@@ -1,8 +1,9 @@
 //! Measures property cases; the test owns its inputs, expectations and verdicts. Needs serde_json.
 //!
-//! Make one `Meter` per test and worker. Each case is `start()`, build the input and product state,
-//! `prepared()`, judge, `judged(..)`; a discarded input calls `reject()`. Counting stops at the first
-//! case that fails or panics: what follows is shrinking or replay.
+//! Make one `Meter` per test and worker. Each case is `start()`, build the product state, `prepared()`,
+//! judge, `judged(..)`; a discarded input calls `reject()`. Call `start()` once the input is ready; a test
+//! that draws its input inside the case calls `start()` before it and `generated()` after it. Counting
+//! stops at the first case that fails or panics: what follows is shrinking or replay.
 #![allow(dead_code)] // Shared by test files, and each uses the part it needs.
 
 use serde_json::json;
@@ -19,8 +20,11 @@ struct State {
     longest: usize,
     classes: BTreeMap<&'static str, u64>,
     setup: Duration,
+    generation: Duration,
+    split: u64, // Judged cases that timed their generation apart.
     judging: Duration,
     started: Instant,
+    generated: Option<Instant>,
     ready: Instant,
     open: bool,
     failed: bool,
@@ -46,8 +50,11 @@ impl Meter {
                 longest: 0,
                 classes: BTreeMap::new(),
                 setup: Duration::ZERO,
+                generation: Duration::ZERO,
+                split: 0,
                 judging: Duration::ZERO,
                 started: now,
+                generated: None,
                 ready: now,
                 open: false,
                 failed: false,
@@ -59,8 +66,17 @@ impl Meter {
         let state = &mut *self.state.borrow_mut();
         state.failed |= state.open; // The previous case panicked before its verdict.
         state.open = true;
+        state.generated = None;
         state.started = Instant::now();
         state.ready = state.started;
+    }
+
+    /// Ends the input generation of the current case; setup starts here.
+    pub fn generated(&self) {
+        let now = Instant::now();
+        let state = &mut *self.state.borrow_mut();
+        state.generated = Some(now);
+        state.ready = now;
     }
 
     pub fn prepared(&self) {
@@ -84,7 +100,13 @@ impl Meter {
                 *state.classes.entry(name).or_default() += u64::from(hit);
             }
             state.longest = state.longest.max(steps);
-            state.setup += state.ready - state.started;
+            let mut begin = state.started;
+            if let Some(generated) = state.generated {
+                state.generation += generated - begin;
+                state.split += 1;
+                begin = generated;
+            }
+            state.setup += state.ready - begin;
             state.judging += judged - state.ready;
         }
         state.failed |= !valid;
@@ -101,6 +123,10 @@ impl Meter {
             "sequence_limit": self.limit, "max_sequence": state.longest,
             "setup_ns": state.setup.as_nanos() as u64, "judge_ns": state.judging.as_nanos() as u64
         }});
+        // An incomplete generation total is left out; setup never includes it.
+        if state.cases > 0 && state.split == state.cases {
+            part["workload"]["generation_ns"] = json!(state.generation.as_nanos() as u64);
+        }
         if let Some(replay) = replay {
             part["replay"] = json!(replay);
         }

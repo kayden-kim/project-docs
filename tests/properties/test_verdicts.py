@@ -21,13 +21,13 @@ def outcome(status, scope):
 
 class Verdicts(unittest.TestCase):
     def test_each_axis_depends_only_on_its_own_worst_result(self):
-        judgment = measure_cases(self)
         # A missing result must be as restrictive as an explicit non-run.
         severity = ['passed', 'not_run', 'failed']
         limit = 5 if '--extended' in sys.argv else 2
         outcomes = {status: outcome(status, 'formal') for status in severity}
         native = {status: outcome(status, 'properties') for status in severity}
         adopted = {'limits.md:SCN-1': {}}
+        judgment = measure_cases(self)
         for length in range(1, limit + 1):
             ids = [str(i) for i in range(length)]
             rule = {'id': 'r', 'scenarios': list(adopted), 'source': 'implementation', 'description': 'one rule',

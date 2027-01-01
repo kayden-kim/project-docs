@@ -13,24 +13,40 @@ import org.junit.jupiter.api.TestInfo;
  * Make one per test and worker thread. Each case is start, build the input and product state, prepared,
  * judge, judged; a discarded input calls reject. Counting stops at the first case that fails or throws:
  * what follows is shrinking or replay.
+ * A test that builds the input itself builds it first and calls generated, so that generation_ns holds that time
+ * and setup_ns does not. A library generates outside of the case: do not call generated there.
  */
 final class Meter {
     private final String testId;
     private final int sequenceLimit;
     private final Map<String, Integer> classes = new TreeMap<>();
     private int cases, rejected, longest;
-    private long setup, judging, started, ready;
-    private boolean open, failed;
+    private long generation, setup, judging, started, built, ready;
+    private boolean open, failed, generated;
+    private boolean completeGeneration = true;
 
     Meter(TestInfo test, int sequenceLimit) {
-        testId = test.getTestClass().orElseThrow().getName() + "." + test.getTestMethod().orElseThrow().getName();
+        this(test.getTestClass().orElseThrow().getName() + "." + test.getTestMethod().orElseThrow().getName(),
+                sequenceLimit);
+    }
+
+    /** {@code testId} is the class and method as the JUnit report names them. */
+    Meter(String testId, int sequenceLimit) {
+        this.testId = testId;
         this.sequenceLimit = sequenceLimit;
     }
 
     void start() {
         failed |= open; // The previous case threw before its verdict.
         open = true;
-        started = ready = System.nanoTime();
+        generated = false;
+        started = built = ready = System.nanoTime();
+    }
+
+    /** The test has built this input itself; what follows until prepared is setup. */
+    void generated() {
+        generated = true;
+        built = ready = System.nanoTime();
     }
 
     void prepared() {
@@ -52,7 +68,9 @@ final class Meter {
             cases++;
             hits.forEach((name, hit) -> classes.merge(name, hit ? 1 : 0, Integer::sum));
             longest = Math.max(longest, steps);
-            setup += ready - started;
+            completeGeneration &= generated;
+            generation += built - started;
+            setup += ready - built;
             judging += judged - ready;
         }
         failed |= !valid;
@@ -69,7 +87,8 @@ final class Meter {
                 .collect(Collectors.joining(",", "{", "}"));
         String part = "{\"test_id\":" + quote(testId) + ",\"workload\":{\"cases\":" + cases
                 + ",\"rejected\":" + rejected + ",\"class_hits\":" + hits + ",\"sequence_limit\":" + sequenceLimit
-                + ",\"max_sequence\":" + longest + ",\"setup_ns\":" + setup + ",\"judge_ns\":" + judging + "}"
+                + ",\"max_sequence\":" + longest + (cases > 0 && completeGeneration ? ",\"generation_ns\":" + generation : "")
+                + ",\"setup_ns\":" + setup + ",\"judge_ns\":" + judging + "}"
                 + (replay == null ? "" : ",\"replay\":" + quote(replay)) + "}";
         Files.writeString(Files.createTempFile(Path.of(parts), "part-", ".json"), part);
     }

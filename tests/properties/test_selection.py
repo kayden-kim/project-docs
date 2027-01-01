@@ -10,10 +10,10 @@ from scripts.formal_coverage import merge_results
 
 class Selection(unittest.TestCase):
     def test_partial_batches_cannot_complete_each_other(self):
-        judgment = measure_cases(self)
         modes = ['all', 'changed', 'subsystem', 'no_changes', None]
         size = 3 if '--extended' in sys.argv else 2
         required = {f'check{i}': f'properties/group{i}' for i in range(size)}
+        judgment = measure_cases(self)
         for selection in product(modes, repeat=size):
             parts = []
             for (check, group), mode in zip(required.items(), selection):

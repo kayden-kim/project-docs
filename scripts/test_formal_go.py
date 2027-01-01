@@ -65,7 +65,9 @@ class GoTest(GoDeployment):
     def test_property_verdicts(self):
         self.command([tool('go'), 'test', '-count=1', './...'])
         item, _ = self.verify('passed')
-        self.assertEqual(self.judged(item, TEST, limit=8)['cases'], 100)
+        stats = self.judged(item, TEST, limit=8)
+        self.assertEqual(stats['cases'], 100)
+        self.assertIn('generation_ns', stats)  # rapid draws inside the case; coarse clocks may read 0.
 
         # The key is never remembered, so a repeated request is accepted again.
         undo = self.mutate('ledger.go', 'l.keys[key] = true', 'l.keys[key] = false')
@@ -164,6 +166,7 @@ class GoWorkspaceTest(GoDeployment):
         workload = item['run']['workload']
         self.assertEqual(sorted(item['test_ids']), tests)
         self.assertEqual(workload['test_cases'], dict.fromkeys(tests, 100))
+        self.assertIn('generation_ns', workload)  # Both workers measured their draws.
 
         # A defect in the dependency is a counterexample of the module that imports it.
         undo = self.mutate('ledger/ledger.go', 'l.keys[key] = true', 'l.keys[key] = false')

@@ -12,7 +12,7 @@ from uuid import uuid4
 sys.dont_write_bytecode = True
 import formal
 import formal_coverage
-from formal_guard import add_completion_options, parse_evidence
+from formal_guard import add_completion_options, parse_evidence, preflight
 
 
 def main():
@@ -41,10 +41,7 @@ def main():
 def _verify(args, receipt):
     at = datetime.now(timezone.utc).isoformat()
     start = perf_counter_ns()
-    options = ['--scope', 'required', '--jobs', str(args.jobs)]
-    for check in args.serial or ():
-        options.extend(['--serial', check])
-    status = formal.main(options)
+    status = formal.run_required(args, preflight=preflight)
     if status:
         return status
 
@@ -74,7 +71,8 @@ def _verify(args, receipt):
         options.extend([option, str(path)])
 
     collecting = perf_counter_ns()
-    status = formal_coverage.main(options, attempt=attempt)
+    producer_hashes = {}
+    status = formal_coverage.main(options, attempt=attempt, producer_hashes=producer_hashes)
     if status:
         return status
     finished = perf_counter_ns()
@@ -84,7 +82,8 @@ def _verify(args, receipt):
     reports = {scope: formal.file_hash(formal.OUTPUT / f'{scope}.json')
                for scope, axis in axes.items() if axis['results']}
     record = {'attempt': attempt, 'at': at, 'reports': reports, 'summary_hash': summary_hash,
-              'jobs': args.jobs, 'producers': producers, 'verify_ms': formal.milliseconds(finished - start),
+              'jobs': args.jobs, 'producers': producers, 'producer_hashes': producer_hashes,
+              'verify_ms': formal.milliseconds(finished - start),
               'coverage_ms': formal.milliseconds(finished - collecting)}
     receipt.write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
     print(f"formal-verify: {record['verify_ms']} ms (집계 {record['coverage_ms']} ms 포함) → {receipt}")

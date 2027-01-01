@@ -227,12 +227,15 @@ def suite_properties(selection, extra, contract, root, timed):
                 gaps.append(f'통계 수집 오류: {error}')
             part.unlink()
     sys.argv = argv
-    # Build and wait times are optional per module: drop a partial sum rather than understate the suite.
+    # Generation, build and wait times are optional per module: drop a partial sum rather than understate it.
     partial = {key for key in contract.WORK_TIMES - contract.CASE_TIMES if any(key not in data for _, data in parts)}
     for label, data in parts:
         try:
             for key in partial:
                 data.pop(key, None)
+            # Modules name their children independently, like their tests.
+            for child in data.get('children', ()):
+                child['id'] = f'{label}::{child["id"]}'
             contract.add_generated_workload(total, data, label)
         except ValueError as error:
             gaps.append(f'통계 수집 오류: {error}')

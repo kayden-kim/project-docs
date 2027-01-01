@@ -18,7 +18,10 @@ PROJECT_SKILLS = Path('.agents/skills')
 REACH_FIELDS = {'depth': 'model', 'max_sequence': 'generated'}
 MINIMUM_FIELDS = {'cases', 'depth_limit', 'sequence_limit', 'concurrency', *REACH_FIELDS}
 CASE_TIMES = {'setup_ns', 'judge_ns'}
-WORK_TIMES = CASE_TIMES | {'build_ns', 'wait_ns'}
+# setup_ns never includes input generation. generation_ns, like build and wait times, is absent if unmeasured.
+WORK_TIMES = CASE_TIMES | {'generation_ns', 'build_ns', 'wait_ns'}
+# Named measurements inside one check. They are not collected tests, and concurrent ones overlap.
+CHILD_KINDS = ('test', 'scenario', 'build', 'wait')
 REQUIRED_STAT = {'generated': 'cases', 'model': 'states', 'proof': 'proofs'}
 HIT_FIELDS = {'generated': ('required_classes', 'class_hits'), 'model': ('required_states', 'state_hits')}
 
@@ -248,7 +251,43 @@ def normal_passed(summary):
 def workload_ms(workload):
     """Keep an unmeasured phase distinct from a measured zero."""
     return {name[:-2] + 'ms': workload[name] / 1_000_000 if name in workload else None
-            for name in ('setup_ns', 'judge_ns', 'build_ns', 'wait_ns')}
+            for name in ('setup_ns', 'generation_ns', 'judge_ns', 'build_ns', 'wait_ns')}
+
+
+def child_costs(workload):
+    """Child measurements in milliseconds, or None when the check reported none."""
+    if 'children' not in workload:
+        return None
+    return [{'kind': child['kind'], 'id': child['id'], 'duration_ms': child['duration_ns'] / 1_000_000,
+             **({'count': child['count']} if 'count' in child else {})}
+            for child in workload['children']]
+
+
+def workload_volume(workload):
+    """The work a run did, for comparing runs: no times, and children in any reporting order."""
+    volume = {key: value for key, value in workload.items() if key not in WORK_TIMES}
+    if 'children' in volume:
+        volume['children'] = frozenset((child['kind'], child['id'], child.get('count'))
+                                       for child in volume['children'])
+    return volume
+
+
+def validate_children(values, where):
+    if not isinstance(values, list) or not values:
+        raise ValueError(f'{where}: 비어 있지 않은 하위 측정 배열이 필요합니다')
+    seen = set()
+    for index, child in enumerate(values):
+        place = f'{where}[{index}]'
+        fields(child, {'kind', 'id', 'duration_ns'}, {'count'}, place)
+        if child['kind'] not in CHILD_KINDS:
+            raise ValueError(f'{place}.kind: {CHILD_KINDS} 중 하나여야 합니다')
+        identity = child['kind'], text(child['id'], f'{place}.id')
+        if identity in seen:
+            raise ValueError(f'{place}: 중복된 하위 측정입니다: {identity[0]} {identity[1]}')
+        seen.add(identity)
+        for name in ('duration_ns', 'count'):
+            if name in child and (type(child[name]) is not int or child[name] < 0):
+                raise ValueError(f'{place}.{name}: 음수가 아닌 정수가 필요합니다')
 
 
 def validate_counts(item, key):
@@ -356,6 +395,70 @@ def _bind_rows(groups, contracts, protected, mutation_checks, comparisons):
                             row.setdefault('binding_classes', {})[check] = floors
 
 
+def minimum_rounds(key, spec):
+    minimum = spec.get('min_rounds', 1)
+    if type(minimum) is not int or minimum < 1:
+        raise ValueError(f'{key}.min_rounds: 양의 정수가 필요합니다')
+    return minimum
+
+
+def validate_mutations(definitions, protected, axes, policy):
+    """Check the same rule/check relationships at planning time and for standalone mutation reports."""
+    if not isinstance(definitions, dict):
+        raise ValueError('변이 목록: 변이 ID별 객체가 필요합니다')
+    if missing := protected - definitions.keys():
+        raise ValueError(f'protection.mutations: 등록하지 않은 변형: {sorted(missing)}')
+    for key, spec in definitions.items():
+        text(key, '변이 ID')
+        fields(spec, {'axis', 'target', 'check', 'description', 'expected'}, {'unit_check', 'min_rounds'}, key)
+        for name, value in spec.items():
+            if name != 'min_rounds':
+                text(value, f'{key}.{name}')
+        if 'min_rounds' in spec:
+            if key not in protected:
+                raise ValueError(f'{key}.min_rounds: protection.mutations에 지정한 변형에만 사용할 수 있습니다')
+            minimum_rounds(key, spec)
+        axis, target, check = spec['axis'], spec['target'], spec['check']
+        if axis not in axes:
+            raise ValueError(f'{key}.axis: {tuple(axes)} 중 하나여야 합니다')
+        rows = axes[axis]['boundaries' if '/' in target else 'rules']
+        if target not in rows:
+            raise ValueError(f'{key}: {axis} 목록에 없는 대상: {target}')
+        if check not in rows[target].get('checks', ()):
+            raise ValueError(f'{key}: {axis}의 {target}에 연결한 검사가 아닙니다: {check}')
+        if 'unit_check' in spec:
+            unit = spec['unit_check']
+            if (axis != 'properties' or unit not in rows[target]['checks']
+                    or policy[check]['kind'] != 'generated' or policy[unit]['kind'] != 'test'):
+                raise ValueError(f'{key}: 같은 구현 대상에 연결한 generated 검사와 test 단위 검사가 필요합니다')
+
+
+def mutation_changes(before, after, old_axes, new_axes):
+    """Compare protected definitions and their resolved witnesses, even on otherwise unprotected rows."""
+    old = set(before.get('protection', {}).get('mutations', ()))
+    for key in sorted(old.intersection(after.get('protection', {}).get('mutations', ()))):
+        prior, latest = before['mutations'][key], after['mutations'][key]
+        changed = [field for field in ('axis', 'target', 'check', 'expected', 'description')
+                   if prior[field] != latest[field]]
+        if changed:
+            yield key, f"필수 검출 조건 변경: {', '.join(changed)}"
+        else:
+            scope = 'formal' if prior['axis'] == 'design' else 'properties'
+            target, check = prior['target'], prior['check']
+            table = 'boundaries' if '/' in target else 'rules'
+            old_row = old_axes[scope][table].get(target, {})
+            new_row = new_axes[scope][table].get(target, {})
+            witnesses = old_row.get('bindings', {}).get(check)
+            if witnesses and id_set(witnesses, key) != id_set(new_row.get('bindings', {}).get(check, []), key):
+                yield key, f'필수 검출 시험·명제 변경 ({check})'
+            kind = before.get('check_policy', {}).get(check, {}).get('kind')
+            if kind and kind != after.get('check_policy', {}).get(check, {}).get('kind'):
+                yield key, f'{check}: 필수 검출 검사 종류 변경 ({kind})'
+        high, low = minimum_rounds(key, prior), minimum_rounds(key, latest)
+        if low < high:
+            yield key, f'min_rounds 하한 축소 ({high} → {low})'
+
+
 def catalog(data):
     """Derive required IDs from the reviewed rows, never from discovered commands."""
     groups = {scope: inventory(data, scope == 'properties') for scope in ('formal', 'properties')}
@@ -419,24 +522,19 @@ def catalog(data):
     contracts = {check: {'policy': entry, 'minimums': minimums.get(check, {})}
                  for check, entry in policy.items()}
     # Mutation protection needs the target's witnesses, not every check on the parent rule.
-    mutation_checks = {}
-    for name in unique_ids(protection.get('mutations', []), 'protection.mutations'):
-        definitions = data.get('mutations')
-        spec = definitions.get(name) if isinstance(definitions, dict) else None
-        if not isinstance(spec, dict):
-            raise ValueError(f'protection.mutations: 등록하지 않은 변형: {name}')
-        scope = 'formal' if spec.get('axis') == 'design' else 'properties'
-        target = text(spec.get('target'), f'{name}.target')
-        mutation_checks.setdefault((scope, target), set()).update(
-            text(spec[field], f'{name}.{field}') for field in ('check', 'unit_check') if field in spec)
-    comparisons = {}
     definitions = data.get('mutations', {})
-    if isinstance(definitions, dict):
-        for name, spec in definitions.items():
-            if isinstance(spec, dict) and 'unit_check' in spec and spec.get('axis') == 'properties':
-                target = text(spec.get('target'), f'{name}.target')
-                comparisons.setdefault(target, set()).update(
-                    text(spec.get(field), f'{name}.{field}') for field in ('check', 'unit_check'))
+    mandatory = id_set(protection.get('mutations', []), 'protection.mutations')
+    validate_mutations(definitions, mandatory, {'design': groups['formal'], 'properties': groups['properties']}, policy)
+    mutation_checks, comparisons = {}, {}
+    for name, spec in definitions.items():
+        scope = 'formal' if spec['axis'] == 'design' else 'properties'
+        target = spec['target']
+        linked = {spec['check']}
+        if 'unit_check' in spec:
+            linked.add(spec['unit_check'])
+            comparisons.setdefault(target, set()).update(linked)
+        if name in mandatory:
+            mutation_checks.setdefault((scope, target), set()).update(linked)
     _bind_rows(groups, contracts, protected, mutation_checks, comparisons)
     for check, entry in policy.items():
         if 'review_inputs' in entry:
@@ -524,7 +622,7 @@ def pass_problem(item, workload, contract):
 def validate_workload(data, key):
     fields(data, set(), MINIMUM_FIELDS | WORK_TIMES | {
         'states', 'proofs', 'bounds', 'class_hits', 'state_hits',
-        'rejected', 'test_cases', 'test_class_hits', 'checked_predicates'}, f'{key}.workload')
+        'rejected', 'test_cases', 'test_class_hits', 'checked_predicates', 'children'}, f'{key}.workload')
     if not data:
         raise ValueError(f'{key}: 빈 탐색 통계입니다')
     for name, value in data.items():
@@ -548,6 +646,8 @@ def validate_workload(data, key):
             text(value, f'{key}.bounds')
         elif name == 'test_class_hits':
             continue  # Checked below, against the counts it must agree with.
+        elif name == 'children':
+            validate_children(value, f'{key}.workload.children')
         elif type(value) is not int or value < 0:
             raise ValueError(f'{key}.{name}: 음수가 아닌 정수가 필요합니다')
     if 'test_class_hits' in data:
@@ -562,7 +662,7 @@ def validate_workload(data, key):
             totals.update(classes)
         if totals != Counter(data['class_hits']):
             raise ValueError(f'{key}: test_class_hits의 분류별 합과 class_hits가 다릅니다')
-    if not CASE_TIMES.isdisjoint(data):
+    if not CASE_TIMES.isdisjoint(data) or 'generation_ns' in data:
         if not CASE_TIMES.issubset(data) or 'cases' not in data:
             raise ValueError(f'{key}: 시간 측정에는 cases, setup_ns, judge_ns가 모두 필요합니다')
         if data['cases'] == 0 and data['judge_ns']:
@@ -579,12 +679,25 @@ def add_generated_workload(total, stats, source):
     """Combine disjoint batches of the same generated check, never their configured budgets."""
     validate_workload(stats, source)
     fields(stats, {'cases'}, WORK_TIMES | {'class_hits', 'test_cases', 'test_class_hits', 'rejected',
-                                           'max_sequence', 'sequence_limit', 'concurrency'}, source)
-    if total and (stats.keys() != total.keys() or any(stats.get(k) != total.get(k)
-                                                     for k in ('sequence_limit', 'concurrency'))):
+                                           'max_sequence', 'sequence_limit', 'concurrency', 'children'}, source)
+    # Children are named one by one, so a batch without any leaves no sum incomplete.
+    if total and (stats.keys() - {'children'} != total.keys() - {'children'}
+                  or any(stats.get(k) != total.get(k) for k in ('sequence_limit', 'concurrency'))):
         raise ValueError(f'{source}: 작업자별 통계 항목 또는 적용 한도가 다릅니다')
     for key, value in stats.items():
-        if key in ('class_hits', 'test_cases'):
+        if key == 'children':
+            merged = {(child['kind'], child['id']): child for child in total.setdefault(key, [])}
+            for child in value:
+                previous = merged.get((child['kind'], child['id']))
+                if previous is None:
+                    total[key].append(dict(child))
+                    continue
+                if ('count' in previous) != ('count' in child):
+                    raise ValueError(f'{source}: 일부 작업자에만 하위 측정 count가 있습니다: {child["id"]}')
+                previous['duration_ns'] += child['duration_ns']
+                if 'count' in child:
+                    previous['count'] += child['count']
+        elif key in ('class_hits', 'test_cases'):
             if key not in total:
                 total[key] = Counter()
             total[key].update(value)

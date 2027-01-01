@@ -192,6 +192,68 @@ class HistoryTest(unittest.TestCase):
             side['provenance'] = 'regression'
         self.rejected('적지 않습니다')
 
+    def baseline(self, logs, code=1):
+        """Archive what the cutoff fixed, with one run log per entry of `logs`: side and receipt changes."""
+        paths = []
+        for index, (side, changes) in enumerate(logs):
+            receipt = {'status': 'passed', 'violation': None, 'revision': self.cutoff, 'check': f'{side}::refund',
+                       'input_hash': sha(b'order-1'), 'seed': 7, 'cases': 1,
+                       'sources': {'test_refund.py': sha(OLD_CHECK)}, **changes}
+            path = self.output / f'base-{index}.log'
+            path.write_bytes(f'HISTORY_RECEIPT {json.dumps(receipt)}\n'.encode())
+            paths.extend(['--log', path])
+        done = subprocess.run([sys.executable, '-B', CLI, '--pins', self.cutoff, '--repository',
+                               self.folder / 'product', '--recipe', '.', '--archive', self.output / 'store', *paths],
+                              capture_output=True, encoding='utf-8')
+        self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+        return done.stderr if code == 2 else json.loads(done.stdout)
+
+    def anchor(self, archived, **discovery):
+        self.pre_discovery(baseline={'file': Path(archived['baseline']).relative_to(self.output).as_posix(),
+                                     'sha256': archived['sha256']}, **discovery)
+
+    def test_a_baseline_keeps_only_passing_runs_of_what_the_cutoff_fixed(self):
+        for changes, message in (({'revision': self.old}, '이력에 없습니다'),
+                                 ({'input_hash': sha(b'reported-order')}, '레시피의 실행이 아닙니다'),
+                                 ({'status': 'violation', 'violation': VIOLATION}, '정상 통과')):
+            with self.subTest(changes=changes):
+                self.assertIn(message, self.baseline([('then', {}), ('generated', changes)], code=2))
+                self.assertFalse((self.output / 'store').exists())
+        first = self.baseline([('then', {}), ('generated', {})])
+        self.assertEqual((first['added'], first['unproven']), (True, ['unseeded.recipe.json']))
+        again = self.baseline([('then', {}), ('generated', {})])
+        self.assertEqual((again['added'], again['sha256'], again['recorded_at']),
+                         (False, first['sha256'], first['recorded_at']))
+        # Another set of runs is another record; the first one stays as it was.
+        other = self.baseline([('then', {})])
+        self.assertNotEqual(other['baseline'], first['baseline'])
+        self.assertEqual(sha(Path(first['baseline']).read_bytes()), first['sha256'])
+
+        self.anchor(other, disclosed_at='2999-01-01T00:00:00+00:00')
+        self.rejected('발견 전에 통과한 실행이 없습니다')
+
+    def test_a_baseline_cannot_support_a_claim_retroactively_or_after_alteration(self):
+        self.pre_discovery()
+        self.assertEqual(self.cohorts()['without_baseline'], ['1:D1'])
+        archived = self.baseline([('then', {}), ('generated', {})])
+        # Recorded now, long after this disclosure.
+        self.anchor(archived)
+        self.rejected('disclosed_at 이후')
+        self.anchor(archived, disclosed_at='2999-01-01T00:00:00+00:00')
+        self.assertEqual(self.report()['defects']['D1']['discovery']['baseline'],
+                         {'sha256': archived['sha256'], 'recorded_at': archived['recorded_at']})
+        self.assertEqual(self.cohorts()['without_baseline'], [])
+
+        log = next((self.output / 'store/logs').iterdir())
+        content = log.read_bytes()
+        log.write_bytes(content + b'edited\n')
+        self.rejected('보관한 로그가 바뀌었습니다')
+        self.assertIn('바뀌었습니다', self.baseline([('then', {}), ('generated', {})], code=2))
+        log.write_bytes(content)
+        record = Path(archived['baseline'])
+        record.write_bytes(record.read_bytes().replace(b'"recorded_at": "2', b'"recorded_at": "1'))
+        self.rejected('기준선 지문 불일치')
+
     def test_a_miss_keeps_its_time_and_detection_needs_the_fixed_pass(self):
         report = self.report()
         then, generated = report['defects']['D1']['sides']['then'], report['defects']['D1']['sides']['generated']

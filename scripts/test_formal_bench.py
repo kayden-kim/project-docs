@@ -22,7 +22,9 @@ from unittest.mock import patch
 sys.dont_write_bytecode = True
 import formal
 import formal_bench
+import formal_coverage
 from formal_coverage import merge_results
+import formal_verify
 
 
 SOURCE = Path(__file__).resolve().parent
@@ -476,6 +478,126 @@ class SeriesTest(unittest.TestCase):
                                 capture_output=True, encoding='utf-8', errors='replace')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def verify_with_producers(self):
+        """A completion that accepts both producer originals. Specs and `just` are substituted: this suite has
+        neither the Markdown parser nor a justfile, and only the bytes each producer leaves matter here."""
+        tag, real = 'orders.md:SCN-1', subprocess.run
+        inventory = Path('formal-coverage.json')
+        data = formal.read(inventory)
+        data['rules'][0]['scenarios'] = [tag]
+        inventory.write_text(json.dumps(data))
+
+        def produce(command, *args, **kwargs):
+            if command[0] != 'just':
+                return real(command, *args, **kwargs)
+            _, target, path = command
+            if target == 'acceptance':
+                body = {'run_id': kwargs['env']['FORMAL_SCENARIO_RUN'], 'tests': {
+                    'limit': {'scenarios': [tag], 'status': 'passed', 'evidence': 'suite'}}}
+            else:
+                body = {'run_id': kwargs['env']['FORMAL_MUTATION_RUN'], 'mutations': {}}
+            Path(path).write_text(json.dumps(dict(body, revision='r1')))
+            return subprocess.CompletedProcess(command, 0)
+
+        output = StringIO()
+        argv = ['formal_verify.py', '--scenario-target', 'acceptance', '--mutation-target', 'mutate']
+        with patch.object(sys, 'argv', argv), patch.object(subprocess, 'run', produce), \
+                patch.object(formal_coverage, 'adopted_scenarios', return_value={tag: {'기대 결과': '한도 적용'}}), \
+                redirect_stdout(output), redirect_stderr(output):
+            self.assertEqual(formal_verify.main(), 0, output.getvalue())
+        return formal.read(formal.OUTPUT / 'completion.json')
+
+    def test_producer_originals_stay_bound_to_the_completion_from_the_first_copy_on(self):
+        self.adopt()
+        record = self.verify_with_producers()
+        originals = formal.OUTPUT / f"evidence-{record['attempt']}"
+        self.assertEqual(record['producer_hashes'], {
+            name: sha256((originals / f'{name}.json').read_bytes()) for name in ('scenarios', 'mutations')})
+        folder = Path('.work/archive')
+
+        def keep():
+            return formal_bench.archive(Path('.'), folder, 'shop', 'host-a')
+
+        # Nothing may be retained from a source that no longer holds what coverage accepted.
+        for name in ('scenarios', 'mutations'):
+            source = originals / f'{name}.json'
+            accepted = source.read_bytes()
+            source.write_bytes(accepted + b' ')
+            with self.subTest(changed=name), self.assertRaisesRegex(ValueError, f'{name} 원본 누락 또는 지문 불일치'):
+                keep()
+            source.unlink()
+            with self.subTest(missing=name), self.assertRaisesRegex(ValueError, '보관할 원본이 없습니다'):
+                keep()
+            source.write_bytes(accepted)
+            self.assertEqual([path.name for path in folder.iterdir()], [])
+
+        kept = folder / keep()['attempt'] / f"formal/evidence-{record['attempt']}"
+        self.assertEqual(formal_bench.trend([folder])['runs'][0]['completion']['producer_hashes'],
+                         record['producer_hashes'])
+        for name in ('scenarios', 'mutations'):
+            original = kept / f'{name}.json'
+            accepted = original.read_bytes()
+            for damage in (lambda: original.write_bytes(accepted + b' '), original.unlink):
+                damage()
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, '원본 누락 또는 지문 불일치'):
+                    formal_bench.trend([folder])
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, '덮어쓰지 않습니다'):
+                    keep()
+                original.write_bytes(accepted)
+
+    def test_completion_cost_keeps_reused_design_apart_from_fresh_runs_by_week(self):
+        self.adopt()
+        entries = []
+
+        def save(name, day, fresh):
+            if fresh and formal.OUTPUT.exists():
+                shutil.rmtree(formal.OUTPUT)
+            self.verify(5)
+            saved = Path('.work') / name
+            shutil.copytree('.work/reports', saved)
+            # Move the run to another day and bind the moved originals again.
+            at = f'2099-03-{day:02d}T08:00:00+00:00'
+            summary_path, receipt = saved / 'formal-coverage/summary.json', saved / 'formal/completion.json'
+            summary, record = formal.read(summary_path), formal.read(receipt)
+            for axis, results in (('formal', summary['results']), ('properties', summary['properties']['results'])):
+                report = saved / f'formal/{axis}.json'
+                batch = formal.read(report)
+                for check, item in batch['results' if axis == 'formal' else 'properties'].items():
+                    item['run']['at'] = results[check]['run']['at'] = at
+                report.write_text(json.dumps(batch))
+                record['reports'][axis] = formal.file_hash(report)
+            summary_path.write_text(json.dumps(summary))
+            record.update(summary_hash=formal.file_hash(summary_path), at=at)
+            receipt.write_text(json.dumps(record))
+            entries.append(dict(report=f'{name}/formal/properties.json', product='shop', environment='host-a',
+                                completion=True))
+            return record['verify_ms']
+
+        fresh = [save('a', 1, True), save('b', 2, True)]
+        reused = [save('c', 3, False), save('d', 4, False), save('e', 17, False)]
+        index = Path('.work/completed.json')
+
+        def costs():
+            index.write_text(json.dumps(entries))
+            return formal_bench.trend([index])
+
+        result = costs()
+        window, = result['completion_cost']['fresh']['windows']
+        self.assertEqual((window['verify_ms']['first'], window['verify_ms']['last']), tuple(fresh))
+        window, = result['completion_cost']['reused_design']['windows']
+        self.assertEqual(window['verify_ms'], formal_bench.spread(reused))
+        weeks = window['weeks']
+        self.assertEqual(weeks['missing_week_numbers'], [2])
+        self.assertEqual([(row['week'], row['runs'], row['verify_ms']) for row in weeks['observations']],
+                         [(1, 2, formal_bench.spread(reused[:2])), (3, 1, formal_bench.spread(reused[2:]))])
+        self.assertEqual(weeks['observations'][0]['design_checks'], {'executed': 0, 'reused': 2})
+        # Reused design never counts towards the strict comparison of fresh runs.
+        self.assertFalse(result['observed']['comparable_four_weeks'])
+        entries[-1]['environment'] = 'host-b'
+        _, moved = costs()['completion_cost']['reused_design']['windows']
+        self.assertEqual(moved['changed_from_previous'], ['environment'])
+        self.assertIsNone(moved['verify_ms'])
+
     def test_selection_cost_includes_exclusions_and_requires_the_same_full_plan(self):
         self.adopt()
         self.verify(5)
@@ -556,7 +678,18 @@ class SeriesTest(unittest.TestCase):
             file.write_bytes(original)
         receipt = saved / 'formal/completion.json'
         record = formal.read(receipt)
-        receipt.write_text(json.dumps(dict(record, producers={'mutations': 'inject'})))
+        self.assertEqual(record.pop('producer_hashes'), {})
+        # A receipt without producers needs no digests, so earlier archives stay readable.
+        receipt.write_text(json.dumps(record))
+        compare()
+        original = saved / f"formal/evidence-{record['attempt']}/mutations.json"
+        original.parent.mkdir()
+        original.write_text('{}')
+        claimed = dict(record, producers={'mutations': 'inject'})
+        receipt.write_text(json.dumps(claimed))
+        with self.assertRaisesRegex(ValueError, 'producer_hashes'):
+            compare()
+        receipt.write_text(json.dumps(dict(claimed, producer_hashes={'mutations': formal.file_hash(original)})))
         with self.assertRaisesRegex(ValueError, '완료 판정'):
             compare()
         del record['reports']['formal']
@@ -944,6 +1077,32 @@ class PairedTest(unittest.TestCase):
                      ('--pairs', '1', '--series', 'a', 'b', 'c', 'd')):
             with self.subTest(args):
                 self.assertEqual(cli(*args).returncode, 2)
+
+
+class ChildMeasureTest(unittest.TestCase):
+    def test_one_check_exposes_its_children_without_adding_them_to_command_time(self):
+        children = [{'kind': 'build', 'id': 'fixtures', 'duration_ns': 2_000_000},
+                    {'kind': 'test', 'id': 'retry', 'duration_ns': 9_000_000},
+                    {'kind': 'scenario', 'id': 'refund', 'duration_ns': 9_000_000, 'count': 3}]
+        run = {'origin': 'executed', 'duration_ms': 10, 'workload': {'children': children}}
+        items = {'admin': {'status': 'passed', 'run': run}}
+        metrics = {'reused': 0, 'excluded': 0}
+
+        report = formal_bench.hotspots(items, metrics, top=2)
+        self.assertEqual(report['command_ms'], 10)
+        self.assertEqual(report['review']['children'], [
+            {'check': 'admin', 'kind': 'scenario', 'id': 'refund', 'duration_ms': 9, 'count': 3},
+            {'check': 'admin', 'kind': 'test', 'id': 'retry', 'duration_ms': 9}])
+        row = formal_bench.check_costs(items)['admin']
+        self.assertEqual([child['id'] for child in row['children']], ['fixtures', 'retry', 'refund'])
+        self.assertIsNone(row['generation_ms'])
+        self.assertIsNone(report['phases']['generation'])
+
+        run['workload'] = {'cases': 1, 'setup_ns': 0, 'generation_ns': 4_000_000, 'judge_ns': 0}
+        report = formal_bench.hotspots(items, metrics)
+        self.assertEqual(report['phases']['generation'], {'checks': 1, 'ms': 4})
+        self.assertIsNone(report['review']['children'])
+        self.assertIsNone(formal_bench.check_costs(items)['admin']['children'])
 
 
 if __name__ == '__main__':

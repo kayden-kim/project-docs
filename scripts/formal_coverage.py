@@ -108,13 +108,18 @@ def read_receipts(paths, expected, inventory_hash):
 
 
 def read_supplement(path, expected, hash_key, run_key):
-    """CI pins both the producer invocation and the exact bytes it returned."""
+    """CI pins both the producer invocation and the exact bytes it returned.
+
+    Also return the digest of the very bytes parsed, so a completion never has to read the source again.
+    """
     if path is None:
         if expected is not None and expected.keys() & {hash_key, run_key}:
             raise ValueError(f'{run_key}: 기대 실행에 등록된 결과가 누락되었습니다')
-        return None
+        return None, None
     checksum = text(expected.get(hash_key), hash_key) if expected is not None else None
-    data = read(path, expected_hash=checksum)
+    data, digest = read_inventory(path)
+    if checksum is not None and digest != checksum:
+        raise ValueError(f'{path}: 실행 결과 원본 지문 불일치')
     if not isinstance(data, dict):
         raise ValueError(f'{path}: 결과 객체가 필요합니다')
     if expected is not None:
@@ -122,7 +127,7 @@ def read_supplement(path, expected, hash_key, run_key):
             raise ValueError(f'{path}: 대상 커밋 또는 CI 작업 불일치')
         if data.get('run_id') != text(expected.get(run_key), run_key):
             raise ValueError(f'{path}: 기대한 {run_key}과 결과의 run_id가 다릅니다')
-    return data
+    return data, digest
 
 
 def file_identity(path):
@@ -325,6 +330,32 @@ def axis_report(data, results, baseline, scope, groups, checks, contracts):
     return result
 
 
+def _generated_trace(links, results):
+    """Count each command's measured cases once, not once per rule, method or scenario."""
+    scenarios, rules, boundaries = set(), set(), set()
+    measured = unlinked = 0
+    unknown = []
+    for check, entry in links.items():
+        entry['scenarios'] = sorted(entry['scenarios'])
+        scenarios.update(entry['scenarios'])
+        rules.update(entry['rules'])
+        boundaries.update(entry['boundaries'])
+        result = results.get(check, {})
+        run = result.get('run', {})
+        status = result.get('status', 'not_run')
+        current = run.get('origin') == 'executed' and status != 'not_run'
+        cases = run.get('workload', {}).get('cases') if current else None
+        entry.update(status=status if current else 'not_run', origin=run.get('origin'), cases=cases)
+        if cases is None:
+            unknown.append(check)
+        else:
+            measured += cases
+            if not entry['scenarios']:
+                unlinked += cases
+    return {'checks': links, 'rules': sorted(rules), 'boundaries': sorted(boundaries), 'scenarios': sorted(scenarios),
+            'measured_cases': measured, 'unlinked_cases': unlinked, 'unmeasured_checks': sorted(unknown)}
+
+
 def scenario_report(data, axes, adopted, tests):
     scenarios = {tag: {'spec': spec, 'review': 'unreviewed', 'rules': {}, 'tests': {}}
                  for tag, spec in adopted.items()}
@@ -342,11 +373,18 @@ def scenario_report(data, axes, adopted, tests):
         entry.update(review='not_applicable', note=text(note, tag))
 
     design = axes['design']
+    implementation = axes['properties']
+    generated = {key: {'rules': [], 'boundaries': [], 'scenarios': set()}
+                 for key, policy in data['check_policy'].items() if policy['kind'] == 'generated'}
     for group in ('rules', 'boundaries'):
         for key, row in design[group].items():
             tags = row.get('scenarios')
             if tags is None:
                 tags = design['rules'][key.split('/')[0]]['scenarios']
+            for check in implementation[group][key].get('checks', ()):
+                if check in generated:
+                    generated[check][group].append(key)
+                    generated[check]['scenarios'].update(tags)
             for tag in tags:
                 entry = scenario(tag, key)
                 if tag in exclusions:
@@ -358,6 +396,7 @@ def scenario_report(data, axes, adopted, tests):
                     for axis, result in axes.items()
                 }
 
+    implementation['generated_trace'] = _generated_trace(generated, implementation['results'])
     if tests is not None:
         fields(tests, {'revision', 'tests'}, {'run_id'}, '일반 테스트')
         if 'run_id' in tests:
@@ -550,6 +589,13 @@ def print_summary(result, axis):
             print(f"  추가 {len(delta['added'])}, 삭제 {len(delta['removed'])}, 변경 {len(delta['changed'])}")
 
 
+    if trace := result.get('generated_trace'):
+        linked = len(trace['scenarios'])
+        print(f"생성 검사 {len(trace['checks'])}개: 규칙 {len(trace['rules'])}개 · 경계조건 {len(trace['boundaries'])}개 · "
+              f"채택 시나리오 {linked}개 연결 | 측정한 판정 {trace['measured_cases']}건 중 "
+              f"시나리오 연결 없는 명령 {trace['unlinked_cases']}건 · 판정 수 미확인 검사 {len(trace['unmeasured_checks'])}개")
+
+
 def print_cost(title, row):
     per = row['ns_per_detection']
     cost = f'{per / 1e6:g} ms' if per is not None else '산출 불가'
@@ -603,7 +649,8 @@ def _guard_history(root):
     return {'blocked_submissions': len(entries), 'reports': entries}
 
 
-def main(argv=None, *, attempt=None):
+def main(argv=None, *, attempt=None, producer_hashes=None):
+    """`producer_hashes` collects the digests of the submitted --scenario-results and --mutations bytes."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--guard-history', type=Path, help='폴더 아래 보관한 guard-blocks의 단독 차단 사례만 조회')
     parser.add_argument('inventory', type=Path, nargs='?', help='규칙 목록 (기본: formal-coverage.json)')
@@ -674,8 +721,11 @@ def main(argv=None, *, attempt=None):
         if previous_report is None:
             previous_report = guard
         parts = read_receipts(results or [], expected, inventory_hash)
-        tests = read_supplement(args.scenario_results, expected, 'scenario_hash', 'scenario_run')
-        mutations = read_supplement(args.mutations, expected, 'mutations_hash', 'mutation_run')
+        tests, tests_hash = read_supplement(args.scenario_results, expected, 'scenario_hash', 'scenario_run')
+        mutations, mutations_hash = read_supplement(args.mutations, expected, 'mutations_hash', 'mutation_run')
+        if producer_hashes is not None:
+            producer_hashes.update({name: digest for name, digest in
+                                    (('scenarios', tests_hash), ('mutations', mutations_hash)) if digest})
         if args.complete and expected is None and mutations is not None:
             run_id = attempt or os.environ.get('FORMAL_MUTATION_RUN')
             if not run_id or mutations.get('run_id') != run_id:

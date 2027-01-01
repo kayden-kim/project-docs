@@ -16,7 +16,10 @@ Record while working, with the current UTC clock:
   FILE --rule credit --status          unfinished entries of the rule
   FILE --rule credit                   time per change; reads only
   FILE --rule credit --compare PLAN    paired changes before and after adoption; reads only
-Summary and --compare also accept several record files (FILE FILE ...) and read them as one record.
+  FILE --rule credit --archive DIR --side SIDE.json    keep one completed change; see below
+  FILE --rule credit --status --archive DIR            also what is not archived yet; reads only
+Summary, --status, --compare and --archive also accept several record files (FILE FILE ...) and read them as
+one record. A FILE may be an archive folder, which stands for the entries in it.
 
 PLAN (JSON): {"product":"store","rule":"credit","adopted_at":"2026-01-01T00:00Z",
  "pairs":[{"basis":"same retry rule and review steps","before":SIDE,"after":SIDE}]}
@@ -34,6 +37,18 @@ or agent without a finished interval of that kind withholds its delta and is lis
 actors, and the pair is listed in `recorded_actors_only`. No time is filled in for a missing actor, idle time
 or automation. `coverage.kinds` totals `before`, `after` and `delta` over the `measured` pairs of each kind
 only, and names why each other pair is not in the total. Elapsed totals add the changes' own elapsed times.
+Record files are working files. When a change is done, --archive keeps it in DIR, outside disposable folders
+such as `.work/`: SIDE.json is that change's SIDE as the plan will use it (change, scope, detected, evidence,
+optional actors), written while the facts are at hand. The change needs finished intervals only, all naming a
+product. The entry holds those intervals (kind keeps human and agent apart), the SIDE, and the name and
+SHA-256 of each file read. Entries are never replaced: repeating the command adds nothing, and an archived
+change with different intervals or SIDE is rejected, so give later work a new change ID. --status --archive
+lists finished changes without an entry (`unarchived`) and changes that gained or altered intervals after
+archiving (`changed_after_archive`, exit 1).
+Reading an entry checks its own `sha256`, that records of its change in other files are among the archived
+ones, and that a plan's SIDE states the same scope, detected, evidence and actors. The `sha256` detects
+alteration only against a copy kept elsewhere or an edit that did not recompute it.
+
 An actor has at most one unfinished entry. To record a pause, stop, then start kind wait
 with the same actor identifier. No inference from Git history.
 
@@ -48,6 +63,7 @@ import argparse
 from collections import defaultdict
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import hashlib
 from itertools import chain
 import json
 import os
@@ -64,7 +80,7 @@ else:
     import fcntl
 
 sys.dont_write_bytecode = True
-from formal_contract import fields, read, text, unique_ids
+from formal_contract import fields, read, read_inventory, text, unique_ids
 
 
 KINDS = ('human', 'agent', 'automation', 'wait')
@@ -72,6 +88,8 @@ PEOPLE = KINDS[:2]
 SIDES = ('before', 'after')
 METRICS = ('actor_seconds', 'elapsed_seconds')
 KEYS = {'rule', 'change', 'actor', 'kind', 'activity', 'start'}
+ARCHIVE_VERSION = 1
+ARCHIVE_FIELDS = {'version', 'product', 'rule', 'side', 'records', 'sources', 'archived_at', 'sha256'}
 UNBOUNDED = datetime.max.replace(tzinfo=timezone.utc)
 WAIT_SECONDS = 10
 
@@ -157,8 +175,121 @@ def _summary(parsed, rule):
             'unfinished': unfinished}
 
 
-def compare(records, rule, plan):
+def check_side(side, where):
+    """One side of a comparison in a canonical order, as stated; nothing is filled in."""
+    fields(side, {'change', 'scope', 'detected', 'evidence'}, {'actors'}, where)
+    checked = {name: text(side[name], f'{where}.{name}') for name in ('change', 'evidence')}
+    for name in ('scope', 'detected'):
+        checked[name] = unique_ids(side[name], f'{where}.{name}')
+    if 'actors' in side:
+        declared = side['actors']
+        fields(declared, set(), set(PEOPLE), f'{where}.actors')
+        if not declared:
+            raise ValueError(f'{where}.actors: human이나 agent의 참여자가 필요합니다')
+        checked['actors'] = {}
+        for kind, names in declared.items():
+            checked['actors'][kind] = unique_ids(names, f'{where}.actors.{kind}')
+            if not checked['actors'][kind]:
+                raise ValueError(f'{where}.actors.{kind}: 참여자가 필요합니다')
+    return checked
+
+
+def fingerprint(value):
+    canonical = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+    return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+
+
+def load_entry(path, entry):
+    """An archived change as written, or an error when it was altered."""
+    fields(entry, ARCHIVE_FIELDS, set(), path.name)
+    if entry['version'] != ARCHIVE_VERSION:
+        raise ValueError(f'{path.name}: 지원하지 않는 보관 version입니다')
+    if fingerprint({name: value for name, value in entry.items() if name != 'sha256'}) != entry['sha256']:
+        raise ValueError(f'{path.name}: 보관한 기록이 바뀌었습니다')
+    change = check_side(entry['side'], f'{path.name}.side')['change']
+    identity = entry['rule'], change, text(entry['product'], 'product')
+    if any((row['rule'], row['change'], row.get('product')) != identity or end is None
+           for row, _, end in parse(entry['records'])):
+        raise ValueError(f'{path.name}: 보관한 구간과 변경 식별이 다릅니다')
+    return entry
+
+
+def gather(paths):
+    """Rows of all record files and archive entries, the entries by (rule, change), and the files read."""
+    rows, entries, sources = [], {}, []
+    for path in paths:
+        files = sorted(path.glob('*.json')) if path.is_dir() else [path]
+        if not files:
+            raise ValueError(f'{path}: 보관한 기록이 없습니다')
+        for file in files:
+            found, digest = read_inventory(file)
+            if isinstance(found, dict):
+                entry = load_entry(file, found)
+                key = entry['rule'], entry['side']['change']
+                entries[key] = entry
+                rows.extend(entry['records'])
+            elif isinstance(found, list):
+                rows.extend(found)
+            else:
+                raise ValueError(f'{file}: 작업 기록은 배열이어야 합니다')
+            sources.append({'file': file.name, 'sha256': digest})
+    return rows, entries, sources
+
+
+def altered(rows, entries):
+    """Archived changes whose intervals in the given records are not all among the archived ones."""
+    kept = {key: {fingerprint(row) for row in entry['records']} for key, entry in entries.items()}
+    return sorted({(row['rule'], row['change']) for row, _, _ in parse(rows)
+                   if (row['rule'], row['change']) in kept and fingerprint(row) not in kept[row['rule'], row['change']]})
+
+
+def archive(folder, rows, sources, rule, side, now):
+    """Keep one completed change for later comparisons. An existing entry is never replaced."""
+    side = check_side(side, 'side')
+    change = side['change']
+    selected = {fingerprint(row): (start, row['actor'], row, end) for row, start, end in parse(rows)
+                if row['rule'] == rule and row['change'] == change}
+    if not selected:
+        raise ValueError(f'{rule}/{change}: 보관할 작업 기록이 없습니다')
+    if any(end is None for *_, end in selected.values()):
+        raise ValueError(f'{rule}/{change}: 미종료 구간이 있어 완료한 변경이 아닙니다')
+    ordered = [selected[key][2] for key in sorted(selected, key=lambda key: (*selected[key][:2], key))]
+    product = ordered[0].get('product')
+    if product is None:
+        raise ValueError(f'{rule}/{change}: 제품 식별이 없는 기록은 비교에 다시 쓸 수 없습니다')
+    content = {'version': ARCHIVE_VERSION, 'product': product, 'rule': rule, 'side': side, 'records': ordered}
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder.resolve() / f'{fingerprint([product, rule, change])[:32]}.json'
+    with exclusive(path):
+        added = not path.exists()
+        if added:
+            entry = {**content, 'sources': sources, 'archived_at': now.isoformat()}
+            entry['sha256'] = fingerprint(entry)
+            save(path, entry)
+        else:
+            entry = load_entry(path, read(path))
+            if {name: entry[name] for name in content} != content:
+                raise ValueError(f'{rule}/{change}: 이미 보관한 변경과 다릅니다. 덮어쓰지 않습니다. '
+                                 '추가 작업은 새 변경 ID로 기록하세요')
+    return {'archived': path.as_posix(), 'sha256': entry['sha256'], 'added': added, 'change': change}
+
+
+def pending(rows, folder, rule):
+    """What the periodic check of an archive folder has to act on."""
+    _, entries, _ = gather([folder]) if folder.is_dir() and any(folder.glob('*.json')) else ([], {}, [])
+    parsed = [(row, end) for row, _, end in parse(rows) if row['rule'] == rule]
+    unfinished = [row for row, end in parsed if end is None]
+    finished = {row['change'] for row, _ in parsed} - {row['change'] for row in unfinished}
+    changed = [change for _, change in altered(rows, {key: value for key, value in entries.items()
+                                                     if key[0] == rule})]
+    return {'rule': rule, 'unfinished': unfinished,
+            'unarchived': sorted(change for change in finished if (rule, change) not in entries),
+            'changed_after_archive': changed}
+
+
+def compare(records, rule, plan, entries=None):
     """Match actual intervals by change; don't price a reduction in assurance as a saving."""
+    entries = entries or {}
     fields(plan, {'product', 'rule', 'adopted_at', 'pairs'}, set(), '비교 계획')
     product = text(plan['product'], 'product')
     if plan['rule'] != rule or not isinstance(plan['pairs'], list) or not plan['pairs']:
@@ -183,34 +314,30 @@ def compare(records, rule, plan):
     for pair in plan['pairs']:
         fields(pair, {'basis', 'before', 'after'}, set(), '변경 쌍')
         text(pair['basis'], 'basis')
-        blocked, costs, missing_actors = [], {}, []
+        blocked, costs, missing_actors, archived = [], {}, [], {}
         for key in SIDES:
-            side = pair[key]
-            fields(side, {'change', 'scope', 'detected', 'evidence'}, {'actors'}, key)
-            change = text(side['change'], f'{key}.change')
-            evidence = text(side['evidence'], f'{key}.evidence')
+            side = check_side(pair[key], key)
+            change, evidence = side['change'], side['evidence']
+            if (rule, change) in entries:
+                entry = entries[rule, change]
+                if side != entry['side']:
+                    raise ValueError(f'{change}: 보관한 범위·검출·근거·참여자와 비교 계획이 다릅니다')
+                archived[key] = entry['sha256']
             if evidence_sides.setdefault(evidence, key) != key:
                 raise ValueError(f'{evidence}: 같은 근거를 도입 전과 후에 함께 쓸 수 없습니다')
             for name in ('scope', 'detected'):
-                if not unique_ids(side[name], f'{key}.{name}'):
+                if not side[name]:
                     blocked.append(f'{change}: {name} 근거 없음')
-            if 'actors' in side:
-                declared = side['actors']
-                fields(declared, set(), set(PEOPLE), f'{key}.actors')
-                if not declared:
-                    raise ValueError(f'{key}.actors: human이나 agent의 참여자가 필요합니다')
-                for kind, names in declared.items():
-                    if not unique_ids(names, f'{key}.actors.{kind}'):
-                        raise ValueError(f'{key}.actors.{kind}: 참여자가 필요합니다')
-                    for actor in names:
-                        if actor in running[change, kind]:
-                            reason = '미종료 구간'
-                        elif actor not in finished[change, kind]:
-                            reason = '기록 없음'
-                        else:
-                            continue
-                        missing_actors.append(
-                            {'change': change, 'side': key, 'kind': kind, 'actor': actor, 'reason': reason})
+            for kind, names in pair[key].get('actors', {}).items():
+                for actor in names:
+                    if actor in running[change, kind]:
+                        reason = '미종료 구간'
+                    elif actor not in finished[change, kind]:
+                        reason = '기록 없음'
+                    else:
+                        continue
+                    missing_actors.append(
+                        {'change': change, 'side': key, 'kind': kind, 'actor': actor, 'reason': reason})
             if change in seen:
                 raise ValueError(f'{change}: 같은 변경을 두 번 비교할 수 없습니다')
             seen.add(change)
@@ -253,7 +380,8 @@ def compare(records, rule, plan):
         if not blocked and not any(delta.values()):
             blocked.append('양쪽에서 같은 활동을 측정한 작업 종류 없음')
         pairs.append({**pair, 'costs': costs, 'activity_changes': activity_changes, 'blocked': blocked,
-                      'delta': delta, 'not_measured': not_measured, 'missing_actors': missing_actors})
+                      'delta': delta, 'not_measured': not_measured, 'missing_actors': missing_actors,
+                      'archived': archived})
     return {**plan, 'pairs': pairs, 'coverage': coverage(pairs)}
 
 
@@ -407,6 +535,9 @@ def main():
     mode.add_argument('--compare', type=Path, metavar='PLAN', help='도입 전후의 같은 규칙 변경 비용 비교')
     for name in ('change', 'actor', 'activity'):
         parser.add_argument(f'--{name}')
+    parser.add_argument('--archive', type=Path, metavar='DIR',
+                        help='완료한 변경을 덮어쓰지 않는 기록으로 보관 (--status와 함께 쓰면 미보관 확인)')
+    parser.add_argument('--side', type=Path, metavar='FILE', help='--archive할 변경의 비교 SIDE(JSON)')
     parser.add_argument('--waiter', help='--run 동안 결과를 기다린 작업자')
     parser.add_argument('--product', help='--start, --run 구간의 제품 식별자')
     parser.add_argument('--kind', choices=KINDS)
@@ -417,6 +548,12 @@ def main():
     args = parser.parse_args(argv)
 
     action = next((name for name in ('start', 'stop', 'status', 'run', 'compare') if getattr(args, name)), 'summary')
+    if args.archive is not None and action != 'status':
+        if action != 'summary':
+            parser.error('--archive는 단독이나 --status와 함께 씁니다')
+        action = 'archive'
+    if (action == 'archive') != (args.side is not None):
+        parser.error('--archive에는 --side가 필요하고, --side는 --archive에만 씁니다')
     if (action == 'run') != bool(command):
         parser.error('--run에는 -- 뒤의 명령이 필요하고, 그 명령은 --run에만 씁니다')
     required, optional = {'start': (('change', 'actor', 'kind', 'activity'), ('product',)),
@@ -433,13 +570,11 @@ def main():
             parser.error(f'--{name}은 {"요약" if action == "summary" else f"--{action}"}에 쓸 수 없습니다')
 
     def records():
-        rows = []
-        for path in args.files:
-            found = read(path)
-            if not isinstance(found, list):
-                raise ValueError(f'{path}: 작업 기록은 배열이어야 합니다')
-            rows.extend(found)
-        return rows
+        rows, entries, sources = gather(args.files)
+        if changed := altered(rows, entries):
+            raise ValueError('보관 이후 구간이 추가되거나 바뀐 변경입니다: '
+                             + ', '.join(f'{rule}/{change}' for rule, change in changed))
+        return rows, entries, sources
 
     try:
         if action == 'run':
@@ -455,17 +590,25 @@ def main():
             report = {'stopped': update(file, lambda rows, now: stop(
                 rows, args.rule, args.actor, args.change, now))}
         elif action == 'compare':
-            report = compare(records(), args.rule, read(args.compare))
+            rows, entries, _ = records()
+            report = compare(rows, args.rule, read(args.compare), entries)
+        elif action == 'archive':
+            rows, _, sources = records()
+            report = archive(args.archive, rows, sources, args.rule, read(args.side),
+                             datetime.now(timezone.utc))
+        elif action == 'status' and args.archive is not None:
+            report = pending(gather(args.files)[0], args.archive, args.rule)
         elif action == 'status':
-            report = {'rule': args.rule, 'unfinished': [row for row, _, end in parse(records())
+            report = {'rule': args.rule, 'unfinished': [row for row, _, end in parse(records()[0])
                                                         if end is None and row['rule'] == args.rule]}
         else:
-            report = measure(records(), args.rule)
+            report = measure(records()[0], args.rule)
     except (ValueError, OSError) as error:
         print(f'formal-effort: {error}', file=sys.stderr)
         return 2
     print(json.dumps(report, ensure_ascii=False, indent=2))
-    return int(action == 'compare' and any(pair['blocked'] for pair in report['pairs']))
+    return int(action == 'compare' and any(pair['blocked'] for pair in report['pairs'])
+               or bool(report.get('changed_after_archive')))
 
 
 if __name__ == '__main__':

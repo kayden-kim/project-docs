@@ -11,9 +11,10 @@ test('accepts each key once', (t) => {
   search: for (let length = 1; length <= limit; ++length) {
     for (let n = 0; n < 4 ** length; ++n) {
       meter.start();
-      const ledger = new Ledger();
       const keys: number[] = [];
       for (let value = n; keys.length < length; value = Math.floor(value / 4)) keys.push(value % 4);
+      meter.generated();
+      const ledger = new Ledger();
       meter.prepared();
       let steps = 0, duplicate = false, retry = false, agrees = true;
       for (; agrees && steps < length; ++steps) {

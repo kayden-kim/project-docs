@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["jsonschema==4.25.1"]
 # ///
-"""Deploy the Java and Kotlin examples into fresh projects and judge real Maven and JUnit runs.
+"""Deploy the Java, jqwik and Kotlin examples into fresh projects and judge real Maven and JUnit runs.
 
 Needs git, JDK 17+ (JAVA_HOME, or the java found on PATH) and Apache Maven 3.9 (MAVEN_HOME). The first
 run downloads pinned plugins and libraries from Maven Central into MAVEN_REPO, by default
@@ -19,34 +19,65 @@ from test_formal_tools import DeploymentCase, NATIVE, SCRIPTS, java
 
 
 CHECK_TEST = 'example.LedgerTest.acceptsEachKeyOnce'
+# Surefire reports a jqwik test by the simple class name.
+JQWIK_TEST = 'LedgerPropertyTest.acceptsEachKeyOnce'
+JQWIK_PROPERTY = ('@Property(seed = SEED, tries = 1000, generation = GenerationMode.RANDOMIZED,\n'
+                  '            afterFailure = AfterFailureMode.RANDOM_SEED)')
 # An earlier passing report where a plain `mvn test` leaves it.
 STALE = ('<testsuite tests="1" errors="0" failures="0" skipped="0">'
-         '<testcase classname="example.LedgerTest" name="acceptsEachKeyOnce"/></testsuite>')
+         '<testcase classname="{}" name="{}"/></testsuite>')
+JAVA_PRODUCT = 'java/src/main/java/example/Ledger.java'
+JAVA_METER = 'java/src/test/java/example/Meter.java'
 
 
 class JvmDeployment(DeploymentCase):
     def test_java_junit(self):
-        self.judge_language(
-            'java', 'src/main/java/example/Ledger.java', 'src/test/java/example/LedgerTest.java',
-            'src/test/java/example/Meter.java',
+        test = 'java/src/test/java/example/LedgerTest.java'
+        stats = self.judge_language(
+            'java/pom.xml', JAVA_PRODUCT, test, JAVA_METER,
             accept='return keys.add(key);',
             defect='keys.add(key);\n        return true;',
             error='throw new IllegalStateException("store unavailable");',
             broken='return absent;',
             # Every sequence of 1..4 keys out of 4, shortest first.
             cases=340, class_hits={'duplicate': 276, 'retry': 180}, replay='keys=[0, 0]')
+        # The test enumerates the inputs itself, so it measures their generation.
+        self.assertGreater(stats['generation_ns'], 0)
+
+        # A slow generator is charged to generation_ns only: 340 waits of at least half a millisecond.
+        self.mutate(f'tests/native/jvm/{test}', 'meter.generated();',
+                    'java.util.concurrent.locks.LockSupport.parkNanos(1_000_000);\n'
+                    '                meter.generated();')
+        item, _ = self.verify('passed')
+        slow = self.judged(item, CHECK_TEST, limit=4)
+        self.assertGreaterEqual(slow['generation_ns'], 340 * 500_000)
+        self.assertLess(slow['setup_ns'], 340 * 500_000)
+
+    def test_java_jqwik(self):
+        stats = self.judge_language(
+            'jqwik/pom.xml', JAVA_PRODUCT, 'jqwik/src/test/java/example/LedgerPropertyTest.java', JAVA_METER,
+            check=JQWIK_TEST, annotation=JQWIK_PROPERTY,
+            accept='return keys.add(key);',
+            defect='keys.add(key);\n        return true;',
+            error='throw new IllegalStateException("store unavailable");',
+            broken='return absent;',
+            # The sequences that jqwik generates from the fixed seed with the pinned versions.
+            cases=1000, class_hits={'duplicate': 402, 'retry': 255}, replay='keys=[0, 0] seed=20270101',
+            shrunk=(r'Original Sample\s+-+\s+keys: \[0, 3, 0\]', r'tries = (\d+)'))
+        self.assertNotIn('generation_ns', stats)  # jqwik generates inside the library.
 
     def test_kotlin_junit(self):
-        self.judge_language(
-            'kotlin', 'src/main/kotlin/example/Ledger.kt', 'src/test/kotlin/example/LedgerTest.kt',
-            'src/test/kotlin/example/Meter.kt',
+        stats = self.judge_language(
+            'kotlin/pom.xml', 'kotlin/src/main/kotlin/example/Ledger.kt',
+            'kotlin/src/test/kotlin/example/LedgerTest.kt', 'kotlin/src/test/kotlin/example/Meter.kt',
             accept='= keys.add(key)',
             defect='= keys.add(key) || true',
             error='= throw IllegalStateException("store unavailable")',
             broken='= absent',
             # The sequences that Kotest Property generates from the fixed seed with the pinned versions.
             cases=1000, class_hits={'duplicate': 440, 'retry': 314}, replay='keys=[1, 1] seed=20270101',
-            shrunk_from='[1, 1, 0]')
+            shrunk=(r'\(shrunk from \[1, 1, 0\]\)', r'Property failed after (\d+) attempts'))
+        self.assertNotIn('generation_ns', stats)  # Kotest generates inside the library.
 
     def test_maven_modules(self):
         """The product defect sits in the core module; only the test of the service module can see it."""
@@ -67,6 +98,7 @@ class JvmDeployment(DeploymentCase):
         self.assertEqual((item['test_ids'], item['collected'], item['executed']), ([test], 1, 1))
         stats = self.judged(item, test, limit=4)
         self.assertEqual((stats['cases'], stats['class_hits']), (340, {'duplicate': 276, 'retry': 180}))
+        self.assertGreater(stats['generation_ns'], 0)
 
         undo = self.mutate(core, 'return keys.add(key);', 'keys.add(key);\n        return true;')
         item, _ = self.verify('failed')
@@ -93,7 +125,7 @@ class JvmDeployment(DeploymentCase):
         self.assertIn('JUnit 보고서가 생성되지 않았습니다 (종료 코드 0)', item['reason'])
 
     def deploy_maven(self, folder, files, test):
-        """Install the Maven wrapper, run the project directly, then register its one generated test."""
+        """Install the Maven wrapper, run the project in `folder` directly, then register its one generated test."""
         self.env['JAVA_HOME'] = os.environ.get('JAVA_HOME') or str(Path(java()).parent.parent)
         self.env.setdefault('MAVEN_REPO', str(SCRIPTS.parent / '.work/downloads/verification-p3/repository'))
         self.copy(NATIVE / 'jvm/maven_junit.py', 'tests/native/jvm/maven_junit.py')
@@ -109,29 +141,33 @@ class JvmDeployment(DeploymentCase):
              'required_test_classes': {test: {'duplicate': 10, 'retry': 5}}},
             env=['MAVEN_HOME', 'MAVEN_REPO', 'JAVA_HOME'], minimums={'cases': 50})
 
-    def judge_language(self, language, product, test, meter, *, accept, defect, error, broken,
-                       cases, class_hits, replay, shrunk_from=None):
-        folder = f'tests/native/jvm/{language}'
-        files = [f'{folder}/{name}' for name in ('pom.xml', product, test, meter)]
+    def judge_language(self, pom, product, test, meter, *, accept, defect, error, broken,
+                       cases, class_hits, replay, shrunk=None, check=CHECK_TEST, annotation='    @Test\n'):
+        """Judge one example below tests/native/jvm and return the statistics of its passing run."""
+        files = [f'tests/native/jvm/{name}' for name in (pom, product, test, meter)]
         for name in files:
             self.copy(SCRIPTS.parent / name, name)
-        product, test = files[1:3]
-        self.deploy_maven(folder, files, CHECK_TEST)
+        pom, product, test = files[:3]
+        folder = pom.rpartition('/')[0]
+        self.deploy_maven(folder, files, check)
+        # The database of jqwik would change what a later run tries.
+        self.assertFalse((self.root / folder / '.jqwik-database').exists())
 
         item, _ = self.verify('passed')
-        self.assertEqual((item['test_ids'], item['collected'], item['executed']), ([CHECK_TEST], 1, 1))
-        stats = self.judged(item, CHECK_TEST, limit=4)
-        self.assertEqual((stats['cases'], stats['class_hits']), (cases, class_hits))
+        self.assertEqual((item['test_ids'], item['collected'], item['executed']), ([check], 1, 1))
+        passed = self.judged(item, check, limit=4)
+        self.assertEqual((passed['cases'], passed['class_hits']), (cases, class_hits))
 
         undo = self.mutate(product, accept, defect)
         item, log = self.verify('failed')
         self.assertIn(replay, item['replay'])
         self.assertIn('acceptsEachKeyOnce', log)
         self.assertEqual((item['collected'], item['executed']), (1, 1))
-        if shrunk_from:
+        if shrunk:
             # The record counts generated cases up to the failing one, not the shrink candidates run after it.
-            self.assertIn(f'(shrunk from {shrunk_from})', log)
-            attempts = int(re.search(r'Property failed after (\d+) attempts', log)[1])
+            original, tried = shrunk
+            self.assertRegex(log, original)  # The library generated a longer sequence and reduced it.
+            attempts = int(re.search(tried, log)[1])
             self.assertEqual(item['run']['workload']['cases'], attempts)
             again, _ = self.verify('failed')
             self.assertEqual(again['run']['origin'], 'executed')
@@ -146,7 +182,8 @@ class JvmDeployment(DeploymentCase):
         self.assertEqual((item['collected'], item['executed']), (1, 0))
         undo()
 
-        self.write(f'{folder}/target/surefire-reports/TEST-example.LedgerTest.xml', STALE)
+        stale_class, _, stale_name = check.rpartition('.')
+        self.write(f'{folder}/target/surefire-reports/TEST-{stale_class}.xml', STALE.format(stale_class, stale_name))
         undo = self.mutate(product, accept, broken)
         item, log = self.verify('not_run')
         self.assertIn('JUnit 보고서가 생성되지 않았습니다', item['reason'])
@@ -160,9 +197,11 @@ class JvmDeployment(DeploymentCase):
         self.assertIn('시험 ID 불일치', item['reason'])
         undo()
 
-        self.mutate(test, '    @Test\n', '')
+        undo = self.mutate(test, annotation, '')
         item, _ = self.verify('not_run')
         self.assertEqual(item['collected'], 0)
+        undo()
+        return passed
 
 
 if __name__ == '__main__':

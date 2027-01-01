@@ -34,7 +34,9 @@
 
 `hotspots.top`과 `by_kind`의 비중은 직접 실행한 명령 시간 합계를 기준으로 한다. 준비·빌드·판정·대기는 직접 잰 값만 쓴다. 특정 단계가 느리다고 추측해 탐색 범위를 줄이지 않는다. `formal_ci.py report`의 예제·어댑터 시간은 제품 전체 빌드가 아니다.
 
-장기 비용을 기록할 때는 완료 직후 `formal_bench.py --archive`로 원본을 보존한다. `--trend`의 `observed`에서 표본 누락과 동일 조건의 28일 비교 가능 여부를 구분한다. `formal_effort.py --run`으로 자동 실행 시간을 기록해도 작업자 대기는 실제 기다린 경우에만 `--waiter`로 남긴다.
+장기 비용은 완료 직후 `formal_bench.py --archive`로 보존한다. 일반 시험·변형이 있으면 그 시도에 제출한 원본 JSON과 `producer_hashes`도 필요하다. `--trend`의 `completion_cost.fresh`는 전체 직접 실행, `reused_design`은 설계를 일부라도 재사용한 완료 비용이다. 주별 `verify_ms`에 목록·작업량 변화도 반영되므로 속도 개선은 `observed`의 동일 조건 비교로만 판단한다. `formal_effort.py --run`으로 자동 실행 시간을 기록해도 작업자 대기는 실제 기다린 경우에만 `--waiter`로 남긴다.
+
+제품에서 장기 비교를 채택했다면 배포 시 `formal_history.py --pins --archive`로 당시 조건과 통과 로그를, 변경 종료 시 `formal_effort.py --archive --side`로 작업 구간과 검출 범위를 보관한다. 보관소와 독립된 곳에 지문을 기록한다. `cohorts.without_baseline`의 결함을 사후에 당시 검출 실적으로 바꾸거나 미측정 작업 시간을 추정하지 않는다.
 
 ## 같은 보장이 남았는지 확인한다
 

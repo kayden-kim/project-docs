@@ -918,13 +918,16 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text(json.dumps(
         data = formal.read(self.root / formal.INVENTORY)
         data['protection'] = {'rules': ['limit'], 'scenarios': []}
         self.put(formal.INVENTORY, data)
+        self.runs('native')
         self.assertIn('test_ids', self.formal('--scope', 'properties', '--changed', expected=2))
-        self.put('config/native.txt', '5')
-        self.formal('--scope', 'properties', expected=1)
-        self.put('config/native.txt', '3')
+        self.assertIn('test_ids', self.formal('--scope', 'required', expected=2))
+        self.runs()
         data['check_policy'][key]['test_ids'] = ['Limit.test_limit', 'Limit.test_edge']
         data['rules'][0]['properties']['bindings'] = {key: ['Limit.test_limit', 'Limit.test_edge']}
         self.put(formal.INVENTORY, data)
+        self.put('config/native.txt', '5')
+        self.formal('--scope', 'properties', expected=1)
+        self.put('config/native.txt', '3')
         self.formal('--scope', 'required')
         self.coverage('--strict')
         self.put(source, PROPERTY_CHECK)
@@ -960,13 +963,14 @@ Path(os.environ['FORMAL_WORKLOAD']).write_text(json.dumps(
         data['check_policy'][A] = {'kind': 'proof'}
         self.put(formal.INVENTORY, data)
         self.coverage('--strict', expected=1)
+        self.assertIn('required_predicates', self.formal('--plan', expected=2))
+        self.assertIn('required_predicates', self.formal(expected=2))
+        self.runs()
+        data['check_policy'][A]['required_predicates'] = ['Limit']
+        self.put(formal.INVENTORY, data)
         self.assertIn('proofs', self.formal(expected=2))
         self.runs(A)
         self.put(self.file(A, 'check.py'), CHECK.replace('"states"', '"proofs"'))
-        self.assertIn('required_predicates', self.formal(expected=2))
-        self.runs(A)
-        data['check_policy'][A]['required_predicates'] = ['Limit']
-        self.put(formal.INVENTORY, data)
         self.formal()
         self.runs(A)
         self.coverage('--strict')
@@ -1332,8 +1336,39 @@ subprocess.run([sys.executable, '-V'], check=True)
                 'log_hash': hashlib.sha256((self.root / '.work/suite.log').read_bytes()).hexdigest()}
         self.put('.work/tests.json', {'revision': 'v1', 'run_id': 'acceptance-2', 'tests': dict.fromkeys(names, case)})
 
+    def test_preflight_rejects_invalid_mutations_before_either_axis_starts(self):
+        self.property_suite()
+        data = formal.read(self.root / formal.INVENTORY)
+        key = 'orders/limit'
+        data['check_policy'][key]['test_ids'] = ['Limit.test_limit']
+        spec = dict(target='limit', axis='properties', check=key, expected='wrong-limit', description='raise limit')
+        data.update(protection=dict(rules=[], scenarios=[], mutations=['raise']), mutations={'raise': spec})
+        for change, message in (({'target': 'limit/missing'}, '목록에 없는 대상'),
+                                ({'check': A}, '연결한 검사'), ({'unit_check': key}, 'generated')):
+            self.put(formal.INVENTORY, dict(data, mutations={'raise': dict(spec, **change)}))
+            with self.subTest(change=change):
+                self.assertIn(message, self.formal('--scope', 'required', expected=2))
+                self.assertIn(message, self.formal('--scope', 'properties', '--plan', expected=2))
+                self.runs()
+
+        self.put(formal.INVENTORY, data)
+        self.invoke(formal_coverage.main, ('--output', '.work/before.json'), 0)
+        self.env['FORMAL_GUARD_SHA256'] = formal.file_hash(self.root / '.work/before.json')
+        verify = (sys.executable, 'scripts/formal_verify.py', '--guard', '.work/before.json')
+        self.assertIn('--mutation-target', self.cmd(*verify, expected=2))
+        for change, message in (({'test_ids': ['Other.test_limit']}, '필수 검출 시험·명제 변경'),
+                                ({'kind': 'generated'}, '검사 종류 변경')):
+            policy = dict(data['check_policy'], **{key: dict(data['check_policy'][key], **change)})
+            self.put(formal.INVENTORY, dict(data, check_policy=policy))
+            self.assertIn(message, self.cmd(*verify, '--mutation-target', 'inject', expected=2))
+            self.runs()
+
     def test_completion_runs_both_axes_and_enforces_the_pinned_baseline(self):
         shutil.copyfile(SOURCE.parent / 'justfile', self.root / 'justfile')
+        # A split CI job creates both receipts in the same environment as the collection recipe.
+        with (self.root / 'justfile').open('a', encoding='utf-8') as recipes:
+            recipes.write('\nrequired:\n    @{{formal_python}} scripts/formal.py --scope required'
+                          f' --jobs 2 --serial {A} --serial orders/limit\n')
         self.property_suite()
         data = formal.read(self.root / formal.INVENTORY)
         tag = 'limits.md:SCN-1'
@@ -1345,7 +1380,7 @@ subprocess.run([sys.executable, '-V'], check=True)
         summary = self.root / formal_coverage.DEFAULT_OUTPUT
         summary.rename(self.root / '.work/before.json')
         self.assertIn('--guard', self.cmd('just', 'formal-verify', expected=2))
-        self.runs(A, B, 'native')
+        self.runs()
         settings = f'formal_evidence=--guard .work/before.json --jobs 2 --serial {A} --serial orders/limit'
         guard = ('--complete', '--guard', '.work/before.json')
         self.assertIn('FORMAL_GUARD_SHA256', self.invoke(formal_coverage.main, guard, 2))
@@ -1353,7 +1388,10 @@ subprocess.run([sys.executable, '-V'], check=True)
             self.env['FORMAL_GUARD_SHA256'] = invalid
             self.invoke(formal_coverage.main, guard, 2)
         self.env['FORMAL_GUARD_SHA256'] = hashlib.sha256((self.root / '.work/before.json').read_bytes()).hexdigest()
-        self.cmd('just', settings, 'formal-verify', expected=1)
+        self.assertIn('--scenario-target', self.cmd('just', settings, 'formal-verify', expected=2))
+        self.runs()
+        self.cmd('just', 'required')
+        self.cmd('just', 'formal-coverage', *guard, expected=1)
         for axis, check in (('formal', A), ('properties', 'orders/limit')):
             batch = formal.read(self.root / formal.OUTPUT / f'{axis}.json')
             self.assertEqual(batch['metrics']['serial'], [check])
@@ -1362,8 +1400,8 @@ subprocess.run([sys.executable, '-V'], check=True)
         fixed = formal.read(summary)['properties']['results']['orders/limit']
         self.assertEqual(set(fixed['test_ns']), {'Limit.test_limit'})
         self.assertLessEqual(fixed['run']['spawn_ms'], fixed['run']['duration_ms'])
-        self.runs('native')
-        collect = ('formal-coverage', '--complete', '--guard', '.work/before.json', '--scenario-results', '.work/tests.json')
+        self.runs(A, B, 'native')
+        collect = ('formal-coverage', *guard, '--scenario-results', '.work/tests.json')
         self.cmd('just', *collect)
         # The next green submission must not destroy the guard-only record. A copied archive counts once.
         history = ('--guard-history', '.work')
@@ -1390,14 +1428,12 @@ subprocess.run([sys.executable, '-V'], check=True)
         self.runs()
         del data['protection']
         self.put(formal.INVENTORY, data)
-        self.cmd('just', settings, 'formal-verify', expected=1)
-        self.assertIn('protection.rules', ' '.join(formal.read(summary)['regressions']))
-        self.runs('native')
+        self.assertIn('protection.rules', self.cmd('just', settings, 'formal-verify', expected=2))
         self.assertIn('--guard', self.cmd('just', 'formal-coverage', '--complete', expected=2))
         self.assertIn('--guard', self.cmd('just', 'formal-verify', expected=2))
-        self.runs('native')
+        self.runs()
         self.put('implementation.py', 'limit = 2')
-        self.cmd('just', settings, 'formal-verify', expected=1)
+        self.cmd('just', 'required', expected=1)
         self.runs('native')
         self.assertEqual(formal.read(self.root / formal.OUTPUT / 'properties.json')
                          ['properties']['orders/limit']['status'], 'failed')

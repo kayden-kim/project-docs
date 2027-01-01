@@ -494,6 +494,129 @@ import 'formal-kit.just'
         (self.root / LOCK).unlink()
         self.assertIn(LOCK, self.diagnose('misconfigured', 1))
 
+    def check_install(self):
+        report = self.preflight(1)
+        found = [(entry['kind'], entry['name'], entry.get('defined_in'), entry['features'])
+                 for entry in report['install_check']['collisions']]
+        return report, found
+
+    def test_diagnosis_names_product_owned_files_and_recipes_before_offering_install(self):
+        self.rules(design=False)
+        justfile = self.write('justfile', '''set windows-shell := ["cmd.exe", "/D", "/C"]
+formal_python := 'python'
+import 'ci.just'
+
+verify: lint formal-verify
+lint:
+    @echo lint
+''')
+        self.write('ci.just', 'formal-verify:\n    @echo own\n')
+        self.write('scripts/formal_verify.py', '# product runner')
+        self.write('docs/templates', 'product file')
+        # An identical copy is adopted by install, whatever its newlines.
+        equal = self.root / 'scripts/formal_contract.py'
+        equal.write_bytes((self.source / 'scripts/formal_contract.py').read_bytes()
+                          .replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))
+        report, found = self.check_install()
+        self.assertEqual(found, [
+            ('file', 'docs/templates', None, ['formal-verify', 'properties']),
+            ('file', 'scripts/formal_verify.py', None, ['formal-verify']),
+            ('recipe', 'formal-verify', 'ci.just', ['formal-verify']),
+            ('variable', 'formal_python', 'justfile', ['formal-kit'])])
+        output = self.diagnose('not-installed', 1)
+        self.assertIn('설치 충돌 4개', output)
+        self.assertNotIn(' install ', output)
+        self.assertIn('기존 `verify: lint formal-verify`의 의존과 본문은 유지', output)
+        # A product copy cannot serve as the template it is compared with.
+        report = self.preflight(1, '--source', self.root)
+        self.assertIsNotNone(report['install_check']['unchecked'])
+        self.assertFalse(any(' install ' in line for line in report['guidance']))
+
+        (self.root / 'ci.just').unlink()
+        (self.root / 'scripts/formal_verify.py').unlink()
+        (self.root / 'docs/templates').unlink()
+        justfile.write_text('verify: lint\nlint:\n    @echo lint\n', encoding='utf-8')
+        self.assertIn(' install ', self.diagnose('not-installed', 1))
+
+    def test_locked_product_compares_new_features_with_its_commit(self):
+        self.install('formal-sync')
+        self.rules(design=False)
+        self.wire(extra='formal-verify:\n    @echo own')
+        # Equal to the locked commit, although the template has since moved on.
+        runner = subprocess.run(['git', 'show', f'{self.first}:scripts/formal.py'], cwd=self.source, env=self.env,
+                                capture_output=True, check=True).stdout
+        (self.root / 'scripts/formal.py').write_bytes(runner)
+        report, found = self.check_install()
+        self.assertEqual(report['install_check']['commit'], self.first)
+        self.assertEqual(found, [('recipe', 'formal-verify', 'justfile', ['formal-verify'])])
+        before = (self.root / LOCK).read_bytes()
+        self.assertIn('formal-verify', self.install('formal-sync', 'properties', 'formal-verify', code=2))
+        self.assertEqual((self.root / LOCK).read_bytes(), before)
+        self.assertFalse((self.root / 'scripts/formal_verify.py').exists())
+
+    def test_unmapped_implementation_rows_get_candidates_and_a_ranked_list_without_links(self):
+        self.write('justfile', 'verify:\n    echo ran > marker\n')
+        first, second, third = (f'orders.md:SCN-{number}' for number in (1, 2, 3))
+
+        def row(name, tags, checks, **extra):
+            code = ({'coverage': 'direct', 'checks': checks} if checks
+                    else {'coverage': 'unclassified', 'note': 'n'})
+            return {'id': name, 'source': 's', 'description': 'd', 'scenarios': tags, 'basis': 'b',
+                    'coverage': 'not_applicable', 'note': 'n', 'properties': code, **extra}
+
+        data = {'revision': 'v1', 'check_policy': {'suite': {'kind': 'test', 'test_ids': ['a', 'b']}},
+                'protection': {'rules': [], 'scenarios': [third]},
+                'rules': [row('stock', [], ['suite']),
+                          row('pay', [first, second], [], boundaries=[{
+                              'id': 'retry', 'description': 'd', 'coverage': 'not_applicable', 'note': 'n'}]),
+                          row('ship', [third], [])]}
+        inventory = self.write('formal-coverage.json', data)
+        self.write('.work/reports/formal-coverage/summary.json', {
+            'revision': 'v1', 'inventory_hash': hashlib.sha256(inventory.read_bytes()).hexdigest(),
+            'scenarios': {first: {}, second: {}, third: {}}, 'scenario_run': 'run-1',
+            'test_results': {
+                't.pay': {'scenarios': [first], 'status': 'passed', 'evidence': 'pay.log', 'log_hash': 'a' * 64},
+                't.failed': {'scenarios': [third], 'status': 'failed', 'evidence': 'ship.log'},
+                't.unadopted': {'scenarios': ['orders.md:SCN-9'], 'status': 'passed', 'evidence': 'x.log'}}})
+        report = self.preflight(1)
+        ranked = report['recommendations']
+        # A person's mark first, then the number of affected scenarios.
+        self.assertEqual([entry.get('id', entry.get('check')) for entry in ranked],
+                         ['ship', 'pay', 'pay/retry', 'suite'])
+        self.assertNotIn('candidates', ranked[0])
+        self.assertEqual(ranked[1]['candidates'], [{'test': 't.pay', 'scenarios': [first], 'scope': 'own',
+                                                    'evidence': 'pay.log', 'log_hash': 'a' * 64}])
+        self.assertEqual(ranked[2]['candidates'][0]['scope'], 'inherited')
+        self.assertEqual(ranked[1]['candidate_source']['run_id'], 'run-1')
+        self.assertEqual(ranked[1]['candidate_source']['inventory_hash'], report['inventory']['hash'])
+        output = self.diagnose('not-installed', 1)
+        self.assertIn(f'구현 pay/retry(unclassified) · 대응 없음; 시나리오 2개; 시험 후보(자동 연결 아님): '
+                      f't.pay [{first}, 상위 규칙 태그]', output)
+
+        data['protection']['rules'] = ['pay']  # Protected gaps are blockers, and keep their candidates.
+        inventory = self.write('formal-coverage.json', data)
+        saved = self.root / '.work/reports/formal-coverage/summary.json'
+        self.assertNotIn('candidates', json.dumps(self.preflight(1)))  # The summary is now stale.
+        summary = json.loads(saved.read_bytes())
+        summary['inventory_hash'] = hashlib.sha256(inventory.read_bytes()).hexdigest()
+        self.write('.work/reports/formal-coverage/summary.json', summary)
+        blocked = {entry['id']: entry for entry in self.preflight(1)['blockers'] if entry['type'] == 'protected-unmapped'}
+        self.assertEqual([item['test'] for item in blocked['pay']['candidates']], ['t.pay'])
+
+    def test_protected_mutation_witness_loss_blocks_without_a_second_advisory(self):
+        self.write('justfile', 'verify:\n    echo ran > marker\n')
+        self.rules(design=False, mutations=['m'])
+        data = json.loads((self.root / 'formal-coverage.json').read_bytes())
+        data['check_policy']['unit']['test_ids'] = ['a', 'b']
+        data['rules'][0]['properties']['bindings'] = {'unit': ['a']}
+        self.write('.work/old.json', data)
+        data['rules'][0]['properties']['bindings'] = {'unit': ['b']}
+        self.write('formal-coverage.json', data)
+        report = self.preflight(1, '--baseline', self.root / '.work/old.json')
+        self.assertEqual([(entry['id'], entry['message']) for entry in report['blockers']],
+                         [('m', '필수 검출 시험·명제 변경 (unit)')])
+        self.assertNotIn('baseline-narrowed', [entry['type'] for entry in report['recommendations']])
+
     def test_upgrade_preserves_project_inputs_and_refuses_partial_migration(self):
         features = ('formal', 'formal-manifest', 'tlc')
         inventory = self.write('formal-coverage.json', 'product data')
