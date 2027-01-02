@@ -1,0 +1,106 @@
+@!@!@STARTMSG 2262:0 @!@!@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+@!@!@ENDMSG 2262 @!@!@
+@!@!@STARTMSG 2187:0 @!@!@
+Running breadth-first search Model-Checking with fp 41 and seed 1666481779423128752 with 1 worker on 16 cores with 7266MB heap and 64MB offheap memory [pid: 17224] (Windows 11 10.0 amd64, Microsoft 21.0.13.0.2 x86_64, MSBDiskFPSet, DiskStateQueue).
+@!@!@ENDMSG 2187 @!@!@
+@!@!@STARTMSG 2220:0 @!@!@
+Starting SANY...
+@!@!@ENDMSG 2220 @!@!@
+Parsing file /work/tests/formal/charge/Charge.tla
+Parsing file /work/.work/reports/formal/verify-charge/tmphsewncwx/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module Charge
+@!@!@STARTMSG 2219:0 @!@!@
+SANY finished.
+@!@!@ENDMSG 2219 @!@!@
+@!@!@STARTMSG 2185:0 @!@!@
+Starting... (2027-01-02 22:27:40)
+@!@!@ENDMSG 2185 @!@!@
+@!@!@STARTMSG 2212:0 @!@!@
+Implied-temporal checking--satisfiability problem has 1 branches.
+@!@!@ENDMSG 2212 @!@!@
+@!@!@STARTMSG 2189:0 @!@!@
+Computing initial states...
+@!@!@ENDMSG 2189 @!@!@
+@!@!@STARTMSG 2190:0 @!@!@
+Finished computing initial states: 1 distinct state generated at 2027-01-02 22:27:40.
+@!@!@ENDMSG 2190 @!@!@
+@!@!@STARTMSG 2200:0 @!@!@
+Progress(8) at 2027-01-02 22:27:40: 13 states generated, 10 distinct states found, 0 states left on queue.
+@!@!@ENDMSG 2200 @!@!@
+@!@!@STARTMSG 2192:0 @!@!@
+Checking temporal properties for the complete state space with 10 total distinct states at (2027-01-02 22:27:40)
+@!@!@ENDMSG 2192 @!@!@
+@!@!@STARTMSG 2116:1 @!@!@
+Temporal properties were violated.
+
+@!@!@ENDMSG 2116 @!@!@
+@!@!@STARTMSG 2264:1 @!@!@
+The following behavior constitutes a counter-example:
+
+@!@!@ENDMSG 2264 @!@!@
+@!@!@STARTMSG 2217:4 @!@!@
+1: <Initial predicate>
+/\ job = "queued"
+/\ charges = 0
+
+@!@!@ENDMSG 2217 @!@!@
+@!@!@STARTMSG 2217:4 @!@!@
+2: <Start line 10, col 10 to line 10, col 64 of module Charge>
+/\ job = "running"
+/\ charges = 0
+
+@!@!@ENDMSG 2217 @!@!@
+@!@!@STARTMSG 2217:4 @!@!@
+3: <Charge line 14, col 5 to line 16, col 62 of module Charge>
+/\ job = "charged"
+/\ charges = 1
+
+@!@!@ENDMSG 2217 @!@!@
+@!@!@STARTMSG 2217:4 @!@!@
+4: <LoseConfirmation line 20, col 21 to line 20, col 75 of module Charge>
+/\ job = "queued"
+/\ charges = 1
+
+@!@!@ENDMSG 2217 @!@!@
+@!@!@STARTMSG 2217:4 @!@!@
+5: <Start line 10, col 10 to line 10, col 64 of module Charge>
+/\ job = "running"
+/\ charges = 1
+
+@!@!@ENDMSG 2217 @!@!@
+@!@!@STARTMSG 2217:4 @!@!@
+6: <Charge line 14, col 5 to line 16, col 62 of module Charge>
+/\ job = "charged"
+/\ charges = 2
+
+@!@!@ENDMSG 2217 @!@!@
+@!@!@STARTMSG 2217:4 @!@!@
+7: <LoseConfirmation line 20, col 21 to line 20, col 75 of module Charge>
+/\ job = "queued"
+/\ charges = 2
+
+@!@!@ENDMSG 2217 @!@!@
+@!@!@STARTMSG 2217:4 @!@!@
+8: <Start line 10, col 10 to line 10, col 64 of module Charge>
+/\ job = "running"
+/\ charges = 2
+
+@!@!@ENDMSG 2217 @!@!@
+@!@!@STARTMSG 2122:4 @!@!@
+6: Back to state: <Charge line 14, col 5 to line 16, col 62 of module Charge>
+
+@!@!@ENDMSG 2122 @!@!@
+@!@!@STARTMSG 2267:0 @!@!@
+Finished checking temporal properties in 00s at 2027-01-02 22:27:40
+@!@!@ENDMSG 2267 @!@!@
+@!@!@STARTMSG 2200:0 @!@!@
+Progress(8) at 2027-01-02 22:27:40: 13 states generated (1,258 s/min), 10 distinct states found (967 ds/min), 0 states left on queue.
+@!@!@ENDMSG 2200 @!@!@
+@!@!@STARTMSG 2199:0 @!@!@
+13 states generated, 10 distinct states found, 0 states left on queue.
+@!@!@ENDMSG 2199 @!@!@
+@!@!@STARTMSG 2186:0 @!@!@
+Finished in 625ms at (2027-01-02 22:27:40)
+@!@!@ENDMSG 2186 @!@!@

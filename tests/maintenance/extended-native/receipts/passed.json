@@ -1,0 +1,263 @@
+{
+  "revision": "tools-v1",
+  "inventory_hash": "6ff071a7e3af6e4d6cf3badaa61c7979a9b20a8683c802ca05eee24fbc53002d",
+  "results": {},
+  "properties": {
+    "ledger/kotest": {
+      "status": "passed",
+      "collected": 1,
+      "executed": 1,
+      "skipped": 0,
+      "test_ids": [
+        "example.LedgerTest.acceptsEachKeyOnce"
+      ],
+      "tool_observations": {
+        "java_version": "19.0.2"
+      },
+      "evidence": ".work/reports/formal/properties/1.log",
+      "run": {
+        "id": "2c55be58c88b428ea7c0a115b42f952a",
+        "at": "2027-01-02T13:13:38.698404+00:00",
+        "revision": "tools-v1",
+        "scope": "properties",
+        "origin": "executed",
+        "observed": false,
+        "input_hash": "577c2b8fa150c11829c31b41c5d929c7fa37cf53a6d9fc522711f0efabac0d43",
+        "sources_hash": "c907ff97b3a43866796de0fd15949c5f9305a3a7325bf8c4909028f327f41b11",
+        "log_hash": "0689989232e67034d628591f596188dcb9fef4397c09ae4e1b088e0592659a9f",
+        "duration_ms": 16270.218,
+        "spawn_ms": 20.513,
+        "batch_id": "2c55be58c88b428ea7c0a115b42f952a",
+        "workload": {
+          "cases": 1000,
+          "rejected": 0,
+          "class_hits": {
+            "duplicate": 440,
+            "retry": 314
+          },
+          "sequence_limit": 4,
+          "max_sequence": 4,
+          "setup_ns": 1125500,
+          "judge_ns": 3856000,
+          "test_cases": {
+            "example.LedgerTest.acceptsEachKeyOnce": 1000
+          },
+          "test_class_hits": {
+            "example.LedgerTest.acceptsEachKeyOnce": {
+              "duplicate": 440,
+              "retry": 314
+            }
+          }
+        }
+      }
+    },
+    "ledger/rapid": {
+      "status": "passed",
+      "collected": 1,
+      "executed": 1,
+      "skipped": 0,
+      "test_ids": [
+        "example/ledger::TestAcceptsEachKeyOnce"
+      ],
+      "tool_observations": {
+        "go_test_cached": 0,
+        "go_test_ran": 1
+      },
+      "evidence": ".work/reports/formal/properties/2.log",
+      "run": {
+        "id": "2c55be58c88b428ea7c0a115b42f952a",
+        "at": "2027-01-02T13:13:55.000327+00:00",
+        "revision": "tools-v1",
+        "scope": "properties",
+        "origin": "executed",
+        "observed": false,
+        "input_hash": "3affbfa16b2cef33de507c4ab6c240eff2dc01cc5b9e815198ec3578f231aa2e",
+        "sources_hash": "c907ff97b3a43866796de0fd15949c5f9305a3a7325bf8c4909028f327f41b11",
+        "log_hash": "142542d617a18514b605bd63367821041851e9f14785208ecfca365955ec2caa",
+        "duration_ms": 3978.0,
+        "spawn_ms": 24.118,
+        "batch_id": "2c55be58c88b428ea7c0a115b42f952a",
+        "workload": {
+          "cases": 100,
+          "class_hits": {
+            "duplicate": 62,
+            "retry": 49
+          },
+          "generation_ns": 0,
+          "judge_ns": 0,
+          "max_sequence": 8,
+          "rejected": 0,
+          "sequence_limit": 8,
+          "setup_ns": 0,
+          "test_cases": {
+            "example/ledger::TestAcceptsEachKeyOnce": 100
+          },
+          "test_class_hits": {
+            "example/ledger::TestAcceptsEachKeyOnce": {
+              "duplicate": 62,
+              "retry": 49
+            }
+          }
+        }
+      }
+    },
+    "ledger/proptest": {
+      "status": "passed",
+      "collected": 1,
+      "executed": 1,
+      "skipped": 0,
+      "test_ids": [
+        "repeated_insert"
+      ],
+      "tool_observations": {
+        "cargo_fresh": 17,
+        "cargo_rebuilt": 10
+      },
+      "evidence": ".work/reports/formal/properties/3.log",
+      "run": {
+        "id": "2c55be58c88b428ea7c0a115b42f952a",
+        "at": "2027-01-02T13:13:59.000476+00:00",
+        "revision": "tools-v1",
+        "scope": "properties",
+        "origin": "executed",
+        "observed": false,
+        "input_hash": "b38ef51284f33a9ccb8b72ba3c960ba9a8e15add4ee290238b4cfa735a870fb7",
+        "sources_hash": "c907ff97b3a43866796de0fd15949c5f9305a3a7325bf8c4909028f327f41b11",
+        "log_hash": "99f09a9dac4a40b66fb341020370ea3a73b2bdb3231ef54ed4c0fba111208cd7",
+        "duration_ms": 8485.065,
+        "spawn_ms": 22.104,
+        "batch_id": "2c55be58c88b428ea7c0a115b42f952a",
+        "workload": {
+          "cases": 100,
+          "class_hits": {
+            "duplicate": 70,
+            "retry": 55
+          },
+          "judge_ns": 202500,
+          "max_sequence": 8,
+          "rejected": 0,
+          "sequence_limit": 8,
+          "setup_ns": 16700,
+          "test_cases": {
+            "repeated_insert": 100
+          },
+          "test_class_hits": {
+            "repeated_insert": {
+              "duplicate": 70,
+              "retry": 55
+            }
+          }
+        }
+      }
+    }
+  },
+  "selection": {
+    "mode": "all",
+    "groups": [
+      "properties"
+    ]
+  },
+  "metrics": {
+    "collect_ms": 274.578,
+    "plan_ms": 72.571,
+    "execute_ms": 28830.736,
+    "recheck_ms": 180.809,
+    "files": 24,
+    "hashed_files": 23,
+    "hashed_bytes": 209133,
+    "shared_snapshot": false,
+    "recheck_collect_ms": 127.892,
+    "recheck_hashed_files": 23,
+    "recheck_hashed_bytes": 209133,
+    "executed": 3,
+    "reused": 0,
+    "excluded": 0,
+    "reuse_percent": null,
+    "target": null,
+    "selection_percent": 100.0,
+    "elapsed_ms": 29371.725,
+    "jobs": 1,
+    "serial": [],
+    "timeline": {
+      "ledger/kotest": {
+        "start_ms": 14.303,
+        "end_ms": 16315.615
+      },
+      "ledger/rapid": {
+        "start_ms": 16315.622,
+        "end_ms": 20315.605
+      },
+      "ledger/proptest": {
+        "start_ms": 20315.615,
+        "end_ms": 28830.724
+      }
+    },
+    "reasons": {
+      "properties": "구현 속성 테스트"
+    },
+    "unclassified_changes": [],
+    "input_cost": {
+      "collect": {
+        "list_ms": 144.91,
+        "read_wall_ms": 129.668,
+        "unclassified": {
+          "files": 4,
+          "bytes": 84908,
+          "work_ms": 11.854
+        },
+        "other": {
+          "files": 19,
+          "bytes": 124225,
+          "work_ms": 117.814
+        }
+      },
+      "recheck": {
+        "list_ms": 123.832,
+        "read_wall_ms": 4.06,
+        "unclassified": {
+          "files": 4,
+          "bytes": 84908,
+          "work_ms": 0.951
+        },
+        "other": {
+          "files": 19,
+          "bytes": 124225,
+          "work_ms": 3.109
+        }
+      },
+      "unclassified": {
+        "files": 4,
+        "bytes": 84908,
+        "changed": null,
+        "rerun": null,
+        "paths": [
+          {
+            "path": "scripts",
+            "files": 3,
+            "bytes": 84904,
+            "changed": null,
+            "registered": 2,
+            "collect_work_ms": 11.596,
+            "recheck_work_ms": 0.745
+          },
+          {
+            "path": "tests/native/jvm/kotlin/.mvn",
+            "files": 1,
+            "bytes": 4,
+            "changed": null,
+            "registered": 0,
+            "collect_work_ms": 0.258,
+            "recheck_work_ms": 0.205
+          }
+        ],
+        "omitted": {
+          "paths": 0,
+          "files": 0,
+          "bytes": 0,
+          "changed": null
+        }
+      }
+    },
+    "plan_hash": "4541c567a0bce92a666aa13ea257a9b2c89b57f0e3c2be1ae53927f3014dec94"
+  }
+}

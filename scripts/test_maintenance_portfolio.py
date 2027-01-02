@@ -52,6 +52,15 @@ def conditions(**tests):
     return {key: dict(tests=names) for key, names in tests.items()}
 
 
+def watched(tests, protected=(), regressions=()):
+    """One condition as continuity.condition_map records it."""
+    return dict(tests=list(tests), protected=list(protected), regressions=list(regressions))
+
+
+def duplicate(test):
+    return dict(kind='duplicate', test=test, evidence='same cap and the same total')
+
+
 def covered(layer, status, *tests):
     return dict(scenario='refund', layer=layer, status=status, tests=list(tests))
 
@@ -119,6 +128,85 @@ class PortfolioTest(unittest.TestCase):
         ]), [run(1, defects=[repaired(test='unit::limit')])])
         self.assertEqual([row['id'] for row in result['candidates']], ['slower', 'proven', 'a-plain', 'uncosted'])
         self.assertIsNone(result['candidates'][-1]['daily_ms_per_defect'])
+
+    def advise(self, *candidates, history=(), **changes):
+        result = analyze(run(9, candidates=list(candidates), **changes), list(history))
+        return {row['id']: row['recommendation'] for row in result['candidates']}, result
+
+    def test_a_merge_needs_recorded_absence_of_every_reason_to_keep_the_check(self):
+        """Each missing or contrary record alone turns the merge into a comparison or keeps the check."""
+        shared = {'cap': watched(['e2e::cap', 'unit::cap'])}
+        passed = observed(('suite', 'passed'), test='unit::cap')
+        replayed = [run(1, defects=[repaired(test='e2e::cap')])]
+        clean = dict(history=[run(1)], conditions=shared, observations=passed)
+        for changes, action, missing in [
+            ({}, 'merge', ''),
+            (dict(history=[]), 'compare', '결함 검출'),
+            (dict(history=[run(1, complete=False)]), 'compare', '결함 검출'),
+            (dict(conditions=conditions(cap=['e2e::cap', 'unit::cap'])), 'compare', '보호·회귀'),
+            (dict(conditions={}), 'compare', '고유 관찰: e2e::cap'),
+            (dict(observations=[]), 'compare', '남길 시험'),
+            (dict(observations=observed(('suite', 'failed'), test='unit::cap')), 'compare', '남길 시험'),
+            (dict(conditions=shared | {'shown': watched(['e2e::cap', 'e2e::other'])}), 'compare', '남길 시험'),
+            (dict(conditions=shared | {'shown': watched(['e2e::cap'])}), 'speed', '남길 시험'),
+            (dict(conditions={'cap': watched(['e2e::cap', 'unit::cap'], protected=['e2e::cap'])}), 'speed', ''),
+            (dict(history=replayed), 'speed', ''),
+        ]:
+            with self.subTest(changes=changes):
+                advice, _ = self.advise(candidate('cap', tests=['e2e::cap'], signals=[duplicate('unit::cap')]),
+                                        **clean | changes)
+                self.assertEqual(advice['cap']['action'], action)
+                if missing:
+                    self.assertIn(missing, ' '.join(advice['cap']['missing']))
+                else:
+                    self.assertEqual(advice['cap']['missing'], [])
+
+    def test_a_check_that_may_not_detect_is_repaired_before_any_saving(self):
+        weak = dict(kind='weak_oracle', evidence='expected value comes from the product')
+        uncosted = dict(id='blind', kind='cost', fingerprint='v1', status='open', reason='slow', tests=['unit::a'],
+                        signals=[weak])
+        advice, result = self.advise(
+            candidate('slow', frequency=900), uncosted, candidate('gap', 'gap'),
+            candidate('misses', tests=['unit::b'], signals=[dict(kind='low_detection', evidence='1 of 3 faults')]))
+        self.assertEqual([row['id'] for row in result['candidates']], ['gap', 'misses', 'blind', 'slow'])
+        self.assertEqual([advice[name]['action'] for name in ('gap', 'misses', 'blind')], ['cover', 'oracle', 'oracle'])
+        report = markdown(result)
+        self.assertIn('| 3 | 반복 비용 | blind |', report)
+        self.assertIn('권장: 판정부터 보강 · 부실한 판정 근거: expected value comes from the product', report)
+
+    def test_parallel_work_unmeasured_cost_and_measured_zero_lead_to_different_steps(self):
+        advice, result = self.advise(
+            candidate('blocking', setup_ms=40), candidate('parallel', frequency=50, critical_ms=0),
+            candidate('never', frequency=0), dict(id='unmeasured', kind='cost', fingerprint='v1', status='open', reason='?'))
+        self.assertEqual({name: row['action'] for name, row in advice.items()},
+                         {'blocking': 'speed', 'parallel': 'parallel', 'never': 'none', 'unmeasured': 'measure'})
+        # A whole day of parallel work delays nobody, so the smaller blocking cost comes first.
+        self.assertEqual([row['id'] for row in result['candidates']], ['blocking', 'parallel', 'never', 'unmeasured'])
+        self.assertIn('준비 40 ms', advice['blocking']['reason'])
+        self.assertIn('완료 시간은 줄지 않음', advice['parallel']['reason'])
+        self.assertEqual(advice['unmeasured']['missing'], ['연결된 시험', '실행 비용과 빈도'])
+
+    def test_one_case_run_by_two_steps_is_a_repeated_path_not_a_proven_duplicate(self):
+        seen = observed(('suite', 'passed'), test='unit::Cart.cap') + observed(('suite', 'passed'), test='release::Cart.cap')
+        advice, result = self.advise(candidate('cap', tests=['unit::Cart.cap']), observations=seen, history=[run(1)],
+                                     conditions={'cap': watched(['unit::Cart.cap', 'api::Cart.total'])})
+        self.assertEqual(advice['cap']['action'], 'compare')
+        self.assertIn('unit::Cart.cap = release::Cart.cap', advice['cap']['reason'])
+        advice, result = self.advise(candidate('cap', tests=['unit::Cart.cap']))
+        self.assertIsNone(result['candidates'][0]['repeated_tests'])
+        self.assertEqual(advice['cap']['action'], 'speed')
+
+    def test_a_defect_missed_in_operation_points_at_the_checks_that_shared_its_condition(self):
+        history = [run(1, defects=[repaired(test='api::limit')])]
+        linked = dict(history=history, conditions={'limit': watched(['api::limit', 'api::range'])})
+        rows = candidate('range', tests=['api::range']), candidate('limit', tests=['api::limit'])
+        for outcome, missed in [('missed', ['D-1']), ('detected', None)]:
+            with self.subTest(outcome=outcome):
+                _, result = self.advise(*rows, **linked, operations=dict(
+                    incidents=[dict(id='D-1', outcome=outcome, evidence='incident 7')]))
+                found = {row['id']: row['missed_defects'] for row in result['candidates']}
+                # The regression test of the defect itself already closed that hole.
+                self.assertEqual(found, {'range': missed, 'limit': None})
 
     def test_only_defects_reproduced_in_completed_earlier_runs_count_once(self):
         history = [
@@ -429,6 +517,13 @@ class PortfolioTest(unittest.TestCase):
             dict(measurements=[measured(10, 5, operating_ms=dict(copy_ms=float('nan')))]),
             dict(candidates=[candidate('db', tests='unit::db')]), dict(candidates=[candidate('db', tests=[1])]),
             dict(conditions=[]), dict(conditions={'limit': ['unit::limit']}), dict(conditions={'limit': {}}),
+            *(dict(candidates=[candidate('db', **fields)]) for fields in (
+                dict(signals=[duplicate('unit::b')]), dict(tests=['unit::a'], signals=[]),
+                dict(tests=['unit::a'], signals=[duplicate('unit::a')]),
+                dict(tests=['unit::a'], signals=[dict(kind='duplicate', evidence='same')]),
+                dict(tests=['unit::a'], signals=[dict(kind='weak_oracle', evidence=' ')]),
+                dict(tests=['unit::a'], signals=[dict(kind='slow', evidence='9 s')]),
+                dict(tests=['unit::a'], signals=[dict(kind='weak_oracle', evidence='x', test='unit::b')]))),
         ]:
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 analyze(run(2, **changes), [])

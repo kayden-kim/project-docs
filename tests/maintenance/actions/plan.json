@@ -1,0 +1,15 @@
+{
+  "scope": "장바구니 할인",
+  "conditions": "fixed cart cases / one worker / no cache",
+  "permissions": {"tests": ["tests/checks.py"]},
+  "suites": {
+    "unit": {"layer": "unit", "format": "junit", "command": ["@PYTHON@", "-B", "tests/run.py", "{result}"]}
+  },
+  "required": {},
+  "protected": ["unit::Cart.over_limit", "unit::Cart.exact_limit", "unit::Cart.partial"],
+  "coverage": {
+    "over": {"scenario": "docs/specs/cart.md:CART-1", "layer": "unit", "observe": "할인 초과 시 결제액 정확히 0원", "tests": ["unit::Cart.over_limit", "unit::Cart.over_limit_copy"], "regressions": ["unit::Cart.over_limit"]},
+    "equal": {"scenario": "docs/specs/cart.md:CART-2", "layer": "unit", "observe": "할인과 주문액이 같으면 0원", "tests": ["unit::Cart.exact_limit"]},
+    "partial": {"scenario": "docs/specs/cart.md:CART-3", "layer": "unit", "observe": "할인 후 차액 결제", "tests": ["unit::Cart.partial"]}
+  }
+}

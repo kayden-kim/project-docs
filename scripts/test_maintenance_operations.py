@@ -11,6 +11,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / '.agents/skills/verification-maintenance/scripts'))
@@ -30,14 +31,25 @@ def change(name, decision, **fields):
     return dict(change=dict(id=name, **fields), candidate=dict(id=name), decision=decision, runs=[])
 
 
+def spent(name, decision, goal, number, begin, end, command=0):
+    """A change of run `number` that took from `begin` to `end`, in milliseconds after the run started."""
+    started, decided = ((START + timedelta(days=number, milliseconds=at)).isoformat() for at in (begin, end))
+    return change(name, decision, goal=goal) | dict(started=started, decided=decided,
+                                                    runs=[[dict(sequence=1, path='raw/unit-1', files={}, elapsed_ms=command)]])
+
+
 def incident(name, outcome):
     return dict(id=name, outcome=outcome, evidence=f'ticket {name}')
 
 
 def saving(saved, first, last, evidence='CI log'):
-    """Savings measured from `first` to `last`, in days after START. Run N starts on day N."""
-    start, end = (START + timedelta(days=day) for day in (first, last))
+    """Savings measured from the close of a run on day `first` until day `last`. Run N starts on day N for 900 ms."""
+    start, end = START + timedelta(days=first, milliseconds=900), START + timedelta(days=last)
     return dict(saved_ms=saved, evidence=evidence, start=start.isoformat(), end=end.isoformat())
+
+
+def purpose(name, **fields):
+    return dict(scope=SCOPE, purpose=name, **fields)
 
 
 def link_folder(link, target):
@@ -131,6 +143,19 @@ class OperationsTest(unittest.TestCase):
     def test_metrics_accept_a_state_without_a_deadline(self):
         facts = metrics(dict(changes=[]))
         self.assertEqual((facts['remaining_ms'], facts['realized'], facts['incidents']), (None, None, []))
+
+    def test_the_cost_of_a_change_includes_every_command_it_caused(self):
+        def run(cost, second):
+            return dict(elapsed_ms=cost, ended=(START + timedelta(seconds=second)).isoformat())
+
+        row = change('a', 'keep', goal='speed') | dict(
+            started=START.isoformat(), runs=[[run(1, 1)], [run(2, 2)]], red_runs=[run(4, 3)], replays=[dict(run=run(8, 4))],
+            rechecks=[dict(runs=[run(16, 5)], replays=[dict(run=run(32, 6))])])
+        # An older journal has no decision time, so the last command ends the change.
+        for decided, wall in ((None, 6000), ((START + timedelta(seconds=9)).isoformat(), 9000)):
+            with self.subTest(decided):
+                found = metrics(dict(changes=[row | (dict(decided=decided) if decided else {})]))['changes'][0]
+                self.assertEqual((found['command_ms'], found['wall_ms']), (63, wall))
 
     def test_a_regression_lists_only_reductions_deployed_before_it(self):
         reductions = {'unit::copy': dict(to='unit::pay', reason='same input')}
@@ -372,6 +397,166 @@ class OperationsTest(unittest.TestCase):
         self.close(8, realized=saving(300, 2, 4, 'week 1 and 2'))
         found = self.inspect()['indicators']
         self.assertEqual((found['realized_ms'], found['realized_overlaps'], found['net']['net_ms']), (None, ['week 1 and 2'], None))
+
+    def test_time_before_the_deployment_never_counts_as_saved(self):
+        self.close(1, complete=True, changes=[change('a', 'keep')])
+        early = saving(5000, 1, 3, 'week 1') | dict(start=(START + timedelta(days=1)).isoformat())
+        self.close(5, realized=early)
+        net = self.inspect()['indicators']['net']
+        self.assertEqual((net['net_ms'], [row['items'] for row in net['gaps']]), (None, [['week 1']]))
+        self.assertEqual(net['deployed'], (START + timedelta(days=1, milliseconds=900)).isoformat())
+
+        # A later documented deployment explains a later start, but not one before the final check.
+        for day, known in ((2, True), (.5, False)):
+            with self.subTest(day):
+                moment = (START + timedelta(days=day)).isoformat()
+                self.close(5, realized=saving(5000, 1, 3) | dict(
+                    start=(START + timedelta(days=2)).isoformat(), deployed=moment))
+                self.assertEqual(self.inspect()['indicators']['net']['net_ms'] is not None, known)
+
+    def test_the_optimization_balance_leaves_out_repairs_and_shared_time_but_the_whole_one_does_not(self):
+        self.close(1, complete=True, changes=[spent('fix', 'keep', 'repair', 1, 0, 300, 50),
+                                              spent('fast', 'keep', 'speed', 1, 300, 500, 100),
+                                              spent('worse', 'revert', 'simplify', 1, 500, 600, 40)])
+        period = saving(2000, 1, 3)
+        self.close(4, realized=period | dict(changes=['fast']))
+        data = self.inspect()
+        net, goals = data['indicators']['net'], data['indicators']['cost']['by_goal']
+        self.assertEqual((net['net_ms'], net['optimization']['net_ms']), (1100, 1700))
+        self.assertEqual((net['optimization']['cost_ms'], net['optimization']['shared_ms']), (300, 300))
+        self.assertEqual(goals['repair'], dict(changes=1, wall_ms=300, command_ms=50, rejected_wall_ms=0))
+        self.assertEqual(goals['optimization'], dict(changes=2, wall_ms=300, command_ms=140, rejected_wall_ms=100))
+        # Nothing is lost: the second run has no change, so all of it is shared.
+        self.assertEqual(goals['shared'], dict(wall_ms=300 + 900, command_ms=210 + 400))
+        self.assertIn('최적화 작업만의 수지 1,700 ms', '\n'.join(lines(data)))
+
+        # The repair may have changed the same total, and only an adopted optimization can be credited.
+        for names in (None, ['fix'], ['worse']):
+            with self.subTest(names):
+                self.close(4, realized=period | (dict(changes=names) if names else {}))
+                net = self.inspect()['indicators']['net']
+                self.assertIsNone(net['optimization']['net_ms'])
+                self.assertEqual(net['net_ms'], None if names == ['worse'] else 1100)
+
+    def test_time_without_a_recorded_purpose_is_reported_apart_instead_of_shared(self):
+        self.close(1, complete=True, changes=[spent('fast', 'keep', 'speed', 1, 0, 500)])
+        self.close(2, changes=[change('old', 'revert', goal='speed')])
+        self.close(4, realized=saving(2000, 1, 3))
+        found = self.inspect()['indicators']
+        self.assertEqual(found['cost']['by_goal']['unclassified'], dict(runs=['run-002'], elapsed_ms=900, command_ms=400))
+        self.assertEqual((found['net']['net_ms'], found['net']['optimization']['net_ms']), (200, None))
+
+    def test_exercises_cost_time_but_prove_no_saving_deployment_or_detection(self):
+        self.close(1, complete=True, plan=purpose('exercise'), changes=[change('a', 'keep')],
+                   incidents=[incident('I-1', 'detected')])
+        self.close(4, plan=purpose('exercise'), realized=saving(9000, 1, 3))
+        found = self.inspect()['indicators']
+        self.assertEqual((found['realized_ms'], found['net']['start'], found['defects']['detected']), (None, None, None))
+        self.assertEqual([row['purpose'] for row in found['defects']['exercised']], ['exercise'])
+
+        self.close(5, complete=True, plan=purpose('operation'), changes=[change('b', 'keep')])
+        self.close(7, plan=purpose('exercise'))
+        self.close(9, plan=purpose('operation'), realized=saving(9000, 5, 8, 'week 2'))
+        net = self.inspect()['indicators']['net']
+        self.assertEqual((net['net_ms'], net['exercises']), (9000 - 4 * 900, ['run-001', 'run-004', 'run-007']))
+
+    def test_samples_keep_cohorts_apart_and_count_attempts_that_never_closed(self):
+        self.close(1, complete=True, plan=purpose('operation'), incidents=[incident('I-1', 'missed')])
+        self.close(2, plan=purpose('exercise'))
+        self.close(9, plan=purpose('operation'), interruptions=2,
+                   probes=[dict(sequence=1, path='raw/unit-1', files={}, code=1, elapsed_ms=5),
+                           dict(sequence=2, path='raw/unit-1', files={}, code=None, interruption='timeout', elapsed_ms=5)])
+        self.close(10, recorded=False)
+        self.run_files(11, plan=purpose('operation'))
+        write(self.reports / 'run-011/interrupted.md', 'damaged')
+        data = self.inspect()
+        found = data['samples']['operation']
+        self.assertEqual([found[key] for key in ('closed', 'complete', 'incomplete', 'unfinished_streak', 'days')], [2, 1, 1, 2, 3])
+        self.assertEqual(found['unclosed'], [dict(id='run-011', status='abandoned')])
+        self.assertEqual(found['longest_gap'], dict(after='run-001', before='run-009', days=8.0))
+        self.assertEqual(found['commands'], dict(interrupted=1, nonzero=1, total=3, unusable=0))
+        self.assertEqual((found['incidents'], found['interruptions']), (dict(missed=1), 2))
+        self.assertEqual((data['samples']['exercise']['closed'], data['samples']['unknown']['commands']), (1, None))
+        text = '\n'.join(lines(data))
+        self.assertIn('| 실제 정기 운영 | 3 | 1 / 1 | 1 |', text)
+        self.assertIn('| 목적 미기록 | 1 |', text)
+        self.assertIn('변경 판정 1회 · 사건 1회 · 명령 결과 1회', text)
+        # Nobody looked for unclosed runs in a quick view, which is not the same as none.
+        self.assertIsNone(self.inspect(quick=True)['samples']['operation']['unclosed'])
+
+    def test_bounded_views_follow_every_run_while_opening_only_the_latest(self):
+        self.close(1, complete=True, plan=purpose('operation'), summary=dict(defects=[DEFECT], candidates=[HELD]))
+        for number in range(2, RECENT + 9):
+            self.close(number, plan=purpose('operation'))
+        full = self.inspect()
+        for options, opened in ((dict(limit=2), dict(index=1, history=2, journal=2, report=4)),
+                                (dict(quick=True), dict(index=1, history=0, journal=0, report=0))):
+            with self.subTest(options):
+                data = self.inspect(**options)
+                self.assertEqual({kind: row['files'] for kind, row in data['reads']['kinds'].items()}, opened)
+                self.assertEqual(data['samples']['operation'] | dict(unclosed=[]), full['samples']['operation'])
+                self.assertEqual(data['indicators']['defects']['unresolved'], ['D-1'])
+                self.assertIsNone(data['selection']['recovery'])
+                self.assertIn('읽은 자료: 파일', '\n'.join(lines(data)))
+        self.assertEqual(full['reads']['kinds']['history']['files'], RECENT + 8)
+        self.assertEqual(full['reads']['bytes'], sum(row['bytes'] for row in full['reads']['kinds'].values()))
+
+        # A seal that no longer matches still shows within the limit, and the index keeps its open work.
+        source = self.store / 'history' / digest(SCOPE) / f'run-{RECENT + 8:03}.json'
+        source.write_text(source.read_text(encoding='utf-8').replace('900', '901'), encoding='utf-8')
+        data = self.inspect(limit=1)
+        self.assertEqual(data['runs'][0]['evidence']['history'], 'corrupt')
+
+    def test_bounded_views_read_every_summary_when_the_index_cannot_answer(self):
+        for number in (1, 2, 3):
+            self.close(number, summary=dict(candidates=[dict(HELD, status='done')] if number == 2 else []))
+        folder = self.store / 'history' / digest(SCOPE)
+        index = folder.with_suffix('.json')
+        current = json.loads(index.read_text(encoding='utf-8'))
+        old = {key: value for key, value in current.items() if key != 'digest'} | dict(
+            version=2, runs={name: row['seal'] for name, row in current['runs'].items()})
+        for reason, content in (('outdated', dict(old, digest=digest(old))), ('unusable', 'damaged'), ('missing', None),
+                                ('late', current)):
+            index.unlink(missing_ok=True)
+            if content is not None:
+                write(index, content)
+            if reason == 'late':
+                # The index already dropped the settled candidate. Alone, the older deferral would look open again.
+                self.run_files(0, summary=dict(candidates=[HELD]))
+                item = json.loads((folder / 'run-001.json').read_text(encoding='utf-8'))
+                state = json.loads((self.store / 'run-000.json').read_text(encoding='utf-8'))
+                item.pop('digest')
+                item.update(id='run-000', summary=state['summary'])
+                write(folder / 'run-000.json', dict(item, digest=digest(item)))
+            for options in (dict(limit=1), dict(quick=True)):
+                with self.subTest(reason, **options):
+                    data = self.inspect(**options)
+                    self.assertEqual(data['selection']['recovery'], reason)
+                    self.assertEqual(data['reads']['kinds']['history']['files'], 4 if reason == 'late' else 3)
+                    self.assertEqual(data['samples']['unknown']['closed'], 4 if reason == 'late' else 3)
+                    self.assertIn('종료 요약을 모두 읽었다', '\n'.join(lines(data)))
+        self.assertTrue(self.runs()['run-000']['compressible'])
+
+    def test_a_run_sealed_before_the_upgrade_still_matches_its_originals(self):
+        with mock.patch('ledger.VERSION', 3):
+            self.close(1, version=3)
+        self.assertEqual(self.runs()['run-001']['evidence'], dict(history='verified', journal='verified', report='verified'))
+
+    def test_a_guard_keeps_the_run_that_proved_it_even_from_another_scope(self):
+        guards = {'unit::refund': dict(run='run-001')}
+        self.close(1)
+        self.close(2, complete=True)
+        self.assertTrue(self.runs()['run-001']['compressible'])
+        self.close(3, scope='renamed', complete=True, summary=dict(regression_guards=guards))
+        found = self.runs()['run-001']
+        self.assertEqual((found['preserve'], found['compressible']), (dict(guard=['renamed: unit::refund']), False))
+        warnings = inspect_runs(self.project, 'renamed')['warnings']
+        self.assertTrue(any('다른 범위' in row and 'run-001' in row for row in warnings))
+        self.assertFalse(any('유효한 종료 요약이 없음' in row for row in warnings))
+
+        # Without its index the other scope may rely on anything.
+        (self.store / 'history' / (digest('renamed') + '.json')).unlink()
+        self.assertIsNone(self.runs()['run-001']['compressible'])
 
     def test_savings_without_a_deployment_have_no_net_value(self):
         self.close(1, changes=[change('a', 'keep')])

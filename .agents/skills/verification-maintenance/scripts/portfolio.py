@@ -14,6 +14,11 @@ OUTCOMES = {'passed': '통과', 'failed': '실패', 'error': '실행 오류', 'e
             'skipped': '건너뜀', 'flaky': '불안정'}
 DEFECTS = {'open': '미해결', 'verified_in_trial': '미해결: 격리 사본에서만 수정 확인', 'fixed': '수정 완료',
            'reopened': '미해결: 수정 뒤 재발'}
+# What a note may claim about the checks of a candidate, each with evidence that a reviewer can open.
+SIGNALS = {'duplicate': '중복 근거', 'low_detection': '낮은 검출력 근거', 'weak_oracle': '부실한 판정 근거'}
+ACTIONS = {'repair': '원인 수정', 'cover': '누락 보강', 'oracle': '판정부터 보강', 'merge': '중복 통합 검토',
+           'compare': '중복 여부 대조', 'speed': '검사를 유지하고 완료 지연 단축',
+           'parallel': '검사를 유지하고 자원 비용만 절감', 'measure': '비용부터 측정', 'none': '진행하지 않음'}
 FAILURES = ('failed', 'flaky')
 # An infrastructure error says nothing about the product, but a test that could not be judged is not cleared either.
 PROBLEMS = (*FAILURES, 'error')
@@ -67,11 +72,29 @@ def check_fields(name, spec, row):
             raise ValueError(f'{name}.{key}: {wanted} 값이 필요합니다.')
 
 
+def check_signals(name, row):
+    if not isinstance(row['signals'], list) or not row['signals'] or not row.get('tests'):
+        raise ValueError(f'{name}.signals: 대상 시험(tests)과 근거 배열이 필요합니다.')
+    for index, signal in enumerate(row['signals']):
+        where = f'{name}.signals[{index}]'
+        check_fields(where, dict(kind=SIGNALS, evidence=str), signal)
+        spec = {'kind', 'evidence'}
+        if signal['kind'] == 'duplicate':
+            check_fields(where, dict(test=str), signal)
+            spec.add('test')
+            if signal['test'] in row['tests']:
+                raise ValueError(f'{where}.test: 이 후보에 속하지 않는, 남길 시험이 필요합니다.')
+        if signal.keys() != spec:
+            raise ValueError(f'{where}: 지원하지 않는 항목: {sorted(signal.keys() - spec)}')
+
+
 def check_meaning(name, group, row):
     if group == 'candidates' and COSTS.keys() & row.keys():
         check_fields(name, COSTS, row)
         if max(row['setup_ms'], row['critical_ms']) > row['wall_ms']:
             raise ValueError(f'{name}: setup_ms와 critical_ms는 wall_ms의 일부여야 합니다.')
+    if group == 'candidates' and 'signals' in row:
+        check_signals(name, row)
     if group == 'coverage' and row['status'] != 'unknown' and bool(row['tests']) != (row['status'] != 'missing'):
         raise ValueError(f'{name}: direct·partial에는 시험 ID가 필요하고 missing에는 쓸 수 없습니다.')
     if group == 'measurements' and not (row['before_ms'] and row['after_ms']):
@@ -138,36 +161,131 @@ def check_records(current, history):
 
 
 def link_evidence(records):
-    """Return a function that lists what the tests of a candidate have proven; None means that it is unknown."""
+    """Return a function that says what the tests of a candidate have proven; None means that it is unknown."""
+    current = records[-1]
     completed = [record for record in records[:-1] if record.get('complete')]
-    detectors = {}
+    detectors, rules, incidents = {}, {}, {}
     for record in completed:
         for row in record['defects']:
             # Only a counterexample that failed before the fix and passed after it shows that the test detects a defect.
             if row['status'] == 'fixed' and row.get('replay'):
                 detectors.setdefault(row['id'], set()).update((row['test'], row['replay']['regression']))
-    conditions = records[-1].get('conditions')
+                rules[row['id']] = row['replay']['rule']
+    for record in records:
+        for row in (record.get('operations') or {}).get('incidents', ()):
+            incidents[row['id']] = row['outcome']
+    conditions = current.get('conditions')
+    verdicts = {test: judge(rows) for test, rows in group_observations(current).items()}
+    places = {}
+    for test in verdicts:
+        places.setdefault(test.partition('::')[2], []).append(test)
 
     def evidence(candidate):
         tests = set(candidate.get('tests', ()))
-        defects = unique = None
-        if tests and completed:
-            defects = sorted(name for name, linked in detectors.items() if linked & tests)
-        if tests and conditions is not None:
-            unique = sorted(key for key, row in conditions.items() if row['tests'] and tests.issuperset(row['tests']))
-        return dict(confirmed_defects=defects, unique_conditions=unique)
+        found = dict(confirmed_defects=None, unique_conditions=None, shared_conditions=None, unlinked_tests=None,
+                     guarded_tests=None, missed_defects=None, repeated_tests=None, replacement=None)
+        if not tests:
+            return found
+        if completed:
+            found['confirmed_defects'] = sorted(name for name, linked in detectors.items() if linked & tests)
+        if conditions is not None:
+            touched = {key: row for key, row in conditions.items() if tests.intersection(row['tests'])}
+            found['unique_conditions'] = sorted(key for key, row in touched.items() if tests.issuperset(row['tests']))
+            found['shared_conditions'] = {key: sorted(set(row['tests']) - tests) for key, row in sorted(touched.items())
+                                          if not tests.issuperset(row['tests'])}
+            found['unlinked_tests'] = sorted(tests.difference(*(row['tests'] for row in touched.values())))
+            if all('protected' in row and 'regressions' in row for row in touched.values()):
+                found['guarded_tests'] = sorted(tests.intersection(
+                    test for row in touched.values() for test in (*row['protected'], *row['regressions'])))
+            # Operation found a defect that the other checks of this condition let through. None means that no such
+            # record exists, not that they would have detected one.
+            found['missed_defects'] = sorted(
+                name for name, outcome in incidents.items() if outcome == 'missed' and name in rules
+                and tests.intersection(conditions.get(rules[name], {'tests': ()})['tests']) - detectors[name]) or None
+            kept = {row['test'] for row in candidate.get('signals', ()) if row['kind'] == 'duplicate'}
+            if kept:
+                # The remaining tests must watch every condition of this candidate, and must have passed here.
+                found['replacement'] = bool(touched) and all(kept.intersection(row['tests']) for row in touched.values()) \
+                    and all(verdicts.get(test) == 'passed' for test in kept)
+        if tests & verdicts.keys():
+            found['repeated_tests'] = {
+                test: others for test in sorted(tests & verdicts.keys()) if (case := test.partition('::')[2])
+                and (others := [other for other in places[case] if other != test])}
+        return found
 
     return evidence
 
 
+def names(values):
+    return ', '.join(values[:3]) + (f' 외 {len(values) - 3}개' if len(values) > 3 else '')
+
+
+def recommend(row):
+    """Name the next step that the evidence supports. Missing evidence asks for itself; it never counts as zero."""
+    if row['kind'] == 'failure':
+        return dict(action='repair', reason='비용과 관계없이 먼저 재현하고 원인 확인', missing=[])
+    if row['kind'] == 'gap':
+        return dict(action='cover', reason='조건을 관찰할 수 있는 가장 작은 범위에서 보강', missing=[])
+    defects, unique, guarded = row['confirmed_defects'], row['unique_conditions'], row['guarded_tests']
+    wall, critical = row['daily_wall_ms'], row['daily_critical_ms']
+    signals = {kind: [item for item in row['signals'] or () if item['kind'] == kind] for kind in SIGNALS}
+    missing = [label for label, value in (
+        ('완료한 이전 실행의 결함 검출', defects), ('조건별 시험 연결', unique), ('보호·회귀 지정', guarded))
+        if value is None] if row['tests'] else ['연결된 시험']
+    if row['unlinked_tests']:
+        missing.append('조건에 연결하지 않은 시험의 고유 관찰: ' + names(row['unlinked_tests']))
+    if wall is None:
+        missing.append('실행 비용과 빈도')
+    notes = []
+    if row['repeated_tests']:
+        notes.append('다른 묶음·단계에서도 실행: ' + names(
+            [f"{test} = {', '.join(others)}" for test, others in row['repeated_tests'].items()])
+            + ' (환경과 목적이 같을 때만 호출 축소)')
+    if row['shared_conditions']:
+        notes.append('다른 시험도 연결된 조건: ' + names(list(row['shared_conditions']))
+                     + ' (입력·단언·실행 경계가 다르면 중복이 아님)')
+    if row['missed_defects']:
+        notes.append(f"운영에서 놓친 결함 {names(row['missed_defects'])}과 같은 조건에 연결됨: 당시 실행 여부와 단언 확인")
+
+    def answer(action, *reasons):
+        return dict(action=action, reason=' · '.join(filter(None, (*reasons, *notes))), missing=missing)
+
+    if weak := [f"{SIGNALS[kind]}: {item['evidence']}" for kind in ('weak_oracle', 'low_detection') for item in signals[kind]]:
+        # A check that cannot fail is not worth speeding up, and its pass is no reason to drop another one.
+        return answer('oracle', *weak, '통과를 보존 근거로 쓰기 전에 알려진 위반을 검출하는지 확인')
+    if wall == 0:
+        return answer('none', '하루 실행 시간이 0으로 측정되어 줄일 비용이 없음')
+
+    keep = [f'{label} {names(values)}' for label, values in (
+        ('검출 이력이 있는 결함', defects), ('이 후보만 확인하는 조건', unique), ('보호·회귀 시험', guarded)) if values]
+    duplicate = [f"{SIGNALS['duplicate']}: {item['test']} · {item['evidence']}" for item in signals['duplicate']]
+    if duplicate and not row['replacement']:
+        missing.append('남길 시험의 조건별 연결과 이번 통과')
+    if not keep and (duplicate or row['repeated_tests']):
+        # Unknown evidence is None, so only a recorded absence of every reason to keep the checks allows a merge.
+        known = defects == unique == guarded == row['unlinked_tests'] == []
+        if duplicate and row['replacement'] and known:
+            return answer('merge', *duplicate, '남길 시험이 같은 입력과 단언을 확인하는지 직접 대조한 뒤 축소')
+        return answer('compare', *duplicate)
+    preserved = keep and '유지할 근거: ' + ' / '.join(keep)
+    replaced = duplicate and '중복 근거가 있어도 남길 시험이 같은 반례와 조건을 검출하기 전에는 줄이지 않음'
+    if wall is None:
+        return answer('measure', preserved, replaced, '비용을 모르면 순위와 절감 효과를 정할 수 없음')
+    setup = row['setup_ms'] * row['frequency']
+    setup = setup and f'이 중 준비 {setup:,} ms는 단언을 바꾸지 않고 줄일 수 있는지 먼저 확인'
+    if critical:
+        return answer('speed', preserved, replaced, f'하루 완료 지연 {critical:,} ms, 실행 {wall:,} ms', setup)
+    return answer('parallel', preserved, replaced,
+                  f'완료를 늦추지 않는 병렬 작업이라 완료 시간은 줄지 않음: 하루 실행 {wall:,} ms만 대상', setup)
+
+
 def explain_rank(row):
-    def proven(label, names, cost, unknown):
-        if names is None:
+    def proven(label, values, cost, unknown):
+        if values is None:
             return f'{label} 미확인: {unknown}'
-        if not names:
+        if not values:
             return f'{label} 없음'
-        listed = ', '.join(names[:3]) + (f' 외 {len(names) - 3}개' if len(names) > 3 else '')
-        return f'{label} {len(names)}개({listed})' + (f', 1개당 하루 실행 {cost:,} ms' if cost is not None else '')
+        return f'{label} {len(values)}개({names(values)})' + (f', 1개당 하루 실행 {cost:,} ms' if cost is not None else '')
 
     wall = row['daily_wall_ms']
     spent = '하루 실행 비용 미확인' if wall is None else f'하루 실행 {wall:,} ms'
@@ -208,23 +326,25 @@ def rank_candidates(records):
             wall = row['frequency'] * row['wall_ms'] if known else None
             proven = evidence(row)
             defects, unique = proven['confirmed_defects'], proven['unique_conditions']
-            item = {key: row.get(key) for key in ROWS['candidates'] | COSTS | OPTIONAL['candidates']} | proven | dict(
+            item = {key: row.get(key) for key in (*ROWS['candidates'], *COSTS, 'tests', 'signals')} | proven | dict(
                 daily_critical_ms=row['frequency'] * row['critical_ms'] if known else None, daily_wall_ms=wall,
                 daily_ms_per_defect=round(wall / len(defects)) if wall and defects else None,
                 daily_ms_per_condition=round(wall / len(unique)) if wall and unique else None,
                 reopened=row['id'] in reopened)
-            ranked.append(item | dict(rationale=explain_rank(item)))
+            ranked.append(item | dict(rationale=explain_rank(item), recommendation=recommend(item)))
     order = list(KINDS)
 
     def priority(row):
-        # Unknown cost or evidence never outranks a known one of the same kind.
+        # Unknown cost or evidence never outranks a known one of the same kind and step.
         costs = (0, 0, 0, 0) if row['frequency'] is None else (
             -row['daily_critical_ms'], -row['daily_wall_ms'], -(row['setup_ms'] * row['frequency']), -row['frequency'])
         costs = row['frequency'] is None, *costs
-        proven = [value for names in (row['confirmed_defects'], row['unique_conditions'])
-                  for value in (names is None, -len(names or ()))]
-        # Risk decides which failure or gap comes first; a cost candidate exists only to save time.
-        keys = (*costs, *proven) if row['kind'] == 'cost' else (*proven, *costs)
+        proven = [value for known in (row['confirmed_defects'], row['unique_conditions'])
+                  for value in (known is None, -len(known or ()))]
+        # Risk decides which failure or gap comes first; a cost candidate exists only to save time. A check shown not
+        # to detect is a risk as well, so it precedes the savings.
+        keys = ((row['recommendation']['action'] != 'oracle', *costs, *proven) if row['kind'] == 'cost'
+                else (*proven, *costs))
         return order.index(row['kind']), *keys, row['id']
 
     return sorted(ranked, key=priority), deferrals

@@ -103,10 +103,15 @@ CLAIMED = re.compile(r'(?:Uncaught )?[\w.$]*Assert\w*(?: \[\w+\])?:|assert |asse
                      r'|Failed: (?!async def )|note: test did not panic as expected')
 GTEST = re.compile(r'(?:[A-Za-z]:)?[^\s:]+\.\w+:\d+')  # GoogleTest starts with the bare position of the expectation.
 NODE_CAUSE = re.compile(r'\bcause: \[?(?:\w*AssertionError\b|Error: expect\()')
+PROPERTY_CAUSE = re.compile(r'\[cause\]: (\w*AssertionError\b|Error: expect\()')
+NO_INPUTS = re.compile(r'(?:Error: )?Failed to run property, too many pre-condition failures'
+                       r'|hypothesis\.errors\.(?:FailedHealthCheck|Unsatisfiable):')
 # The type that node:test gives to a failure outside the test body.
 NODE_OUTSIDE = {'hookFailed', 'cancelledByParent', 'testTimeoutFailure', 'testAborted', 'parentAlreadyFinished'}
 # Gradle names the setup or teardown of a whole class like a test. Surefire leaves that name empty.
 CLASS_LEVEL = {'initializationError', 'executionError', 'classMethod'}
+# Rapid sends failures and generator errors through t.Error. Trial counts change on replay.
+RAPID = re.compile(r'\[rapid\] (?:failed(?: after \d+ tests?)?: |(?P<error>panic(?: after \d+ tests?)?: |only generated )|(?P<flaky>flaky test))')
 VIOLATED = re.compile(r'\b(?:is|are|was|were) violated\b|\bDeadlock reached\b')
 
 
@@ -257,6 +262,8 @@ def junit_violation(failure):
     if UNPROVEN.fullmatch(message) or UNPROVEN.fullmatch(kind):
         return None
     if PROPERTY.match(message):  # fast-check, whose own error says only that some input failed.
+        if found := PROPERTY_CAUSE.search(text):  # node:test retains the actual assertion in the nested cause.
+            return identity(text[found.start(1):])
         return thrown([message])[1]
     violation = identity(message) or identity(text)
     # An exception type alone cannot distinguish two assertions in the same test.
@@ -278,7 +285,8 @@ def junit_case(case):
         status = 'error'
     elif failures and not todo:  # node:test runs a todo, but its failure does not fail the run.
         outside = (not case.get('name') or case.get('name') in CLASS_LEVEL
-                   or all(failure.get('type') in NODE_OUTSIDE for failure in failures))
+                   or all(failure.get('type') in NODE_OUTSIDE or NO_INPUTS.match(failure.get('message') or '')
+                          for failure in failures))
         status = 'error' if outside else 'failed'
     elif tags & RETRIED:
         status = 'flaky'
@@ -489,7 +497,14 @@ class GoAttempt:
             return self.status or 'error', None  # A crash or os.Exit ends the package before its test can report.
         if self.crashed and not (self.declared or self.errors):
             return 'error', None
-        return 'failed', self.declared or identity(''.join(self.text))
+        if self.declared:
+            return 'failed', self.declared
+        violation = identity(''.join(self.text)) or ''
+        if rapid := RAPID.match(violation):
+            if rapid['error']:
+                return 'error', None
+            violation = '' if rapid['flaky'] else violation[rapid.end():]
+        return 'failed', violation or None
 
 
 def go(path, root):

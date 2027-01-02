@@ -78,6 +78,12 @@ class HistoryTest(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 update_notes(state, dict(realized=saved, agent_cost=cost | change))
             self.assertNotIn('realized', state)
+        undated = {key: saved[key] for key in ('saved_ms', 'evidence')}
+        for note in (undated | dict(deployed=START.isoformat()), undated | dict(changes=['fast']), saved | dict(changes=[]),
+                     saved | dict(deployed=state['started']), saved | dict(deployed='2027-01-01')):
+            with self.subTest(note=note), self.assertRaises(ValueError):
+                update_notes(record(3), dict(realized=note))
+        update_notes(record(3), dict(realized=saved | dict(deployed=START.isoformat(), changes=['fast'])))
         update_notes(state, dict(realized=saved, agent_cost=cost))
         self.assertEqual(state['realized']['saved_ms'], -3)
         self.assertEqual(state['agent_cost']['currency'], 'USD')
@@ -182,6 +188,67 @@ class HistoryTest(unittest.TestCase):
         records = self.read()
         self.assertEqual([row['id'] for row in records], ['run-001', 'run-002'])
         self.assertEqual(records[-1]['candidates'][0]['reason'], 'database busy')
+
+    def downgrade_index(self):
+        """Replace the index by the one that the previous version would have written."""
+        index = json.loads(self.index.read_text(encoding='utf-8'))
+        del index['digest']
+        index.update(version=2, runs={name: row['seal'] for name, row in index['runs'].items()})
+        self.index.write_text(json.dumps(dict(index, digest=digest(index))), encoding='utf-8')
+
+    def test_an_older_index_gains_headers_without_forgetting_a_lost_archive(self):
+        operations = dict(purpose='exercise', changes=[dict(decision='keep'), dict(decision='revert')])
+        self.close(1, defects=[DEFECT])
+        self.close(2, True, operations=operations)
+        self.close(3)
+        expected = self.read()
+        self.source(1).unlink()
+        self.downgrade_index()
+        self.assertEqual(self.read(), expected)
+        index = json.loads(self.index.read_text(encoding='utf-8'))
+        self.assertEqual(index['version'], ledger.INDEX)
+        self.assertEqual((index['runs']['run-001']['started'], index['runs']['run-001']['purpose']), (record(1)['started'], None))
+        row = index['runs']['run-002']
+        self.assertEqual((row['purpose'], row['decisions'], row['complete']), ('exercise', dict(keep=1, revert=1), True))
+        with mock.patch.object(ledger, 'read', wraps=ledger.read) as reads:
+            self.read()
+        self.assertEqual([call.args[0] for call in reads.call_args_list], [self.index])
+
+    def test_an_altered_archive_is_rejected_while_an_older_index_is_upgraded(self):
+        self.close(1, defects=[DEFECT])
+        self.close(2)
+        self.downgrade_index()
+        before = self.index.read_bytes()
+        item = json.loads(self.source(1).read_text(encoding='utf-8'))
+        del item['digest']
+        item['summary']['defects'] = []
+        self.source(1).write_text(json.dumps(dict(item, digest=digest(item))), encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'run-001'):
+            self.read()
+        self.assertEqual(self.index.read_bytes(), before)
+
+    def test_version_3_archives_keep_their_observations_and_open_journals_stay_strict(self):
+        with mock.patch.object(ledger, 'VERSION', 3):
+            self.close(1, observations=[seen('unit::pay', 'failed')])
+        self.assertEqual([row['status'] for row in self.read()[0]['observations']], ['failed'])
+        journal = self.store / 'run-004.json'
+        for version in (3, 5):
+            journal.write_text(json.dumps(dict(version=version, id='run-004')), encoding='utf-8')
+            with self.assertRaises(ValueError):
+                ledger.load(journal)
+
+    def test_the_scope_of_a_run_comes_from_its_archive_or_its_open_journal(self):
+        self.close(1)
+        self.assertEqual(ledger.run_scope(self.store, 'run-001'), SCOPE)
+        open_run = dict(version=ledger.VERSION, id='run-002', plan=dict(scope='search'))
+        (self.store / 'run-002.json').write_text(json.dumps(open_run), encoding='utf-8')
+        self.assertEqual(ledger.run_scope(self.store, 'run-002'), 'search')
+        # A damaged archive must not hide the scope whose inspection reports it.
+        self.source(1).write_text('{', encoding='utf-8')
+        (self.store / 'run-001.json').write_text(json.dumps(open_run | dict(id='run-001', plan=dict(scope=SCOPE))), encoding='utf-8')
+        self.assertEqual(ledger.run_scope(self.store, 'run-001'), SCOPE)
+        with self.assertRaises(FileNotFoundError):
+            ledger.run_scope(self.store, 'run-003')
 
     def test_restored_older_archive_takes_its_place_before_later_results(self):
         self.close(1, candidates=[HELD])

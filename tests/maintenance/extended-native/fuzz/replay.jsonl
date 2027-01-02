@@ -1,0 +1,43 @@
+{"Time":"2027-01-02T22:12:53.4897911+09:00","Action":"start","Package":"label"}
+{"Time":"2027-01-02T22:12:54.5307609+09:00","Action":"run","Package":"label","Test":"FuzzPasses"}
+{"Time":"2027-01-02T22:12:54.5307609+09:00","Action":"output","Package":"label","Test":"FuzzPasses","Output":"=== RUN   FuzzPasses\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:54.5307609+09:00","Action":"run","Package":"label","Test":"FuzzPasses/seed#0"}
+{"Time":"2027-01-02T22:12:54.5307609+09:00","Action":"output","Package":"label","Test":"FuzzPasses/seed#0","Output":"=== RUN   FuzzPasses/seed#0\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:54.5307609+09:00","Action":"output","Package":"label","Test":"FuzzPasses/seed#0","Output":"--- PASS: FuzzPasses/seed#0 (0.00s)\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:54.5307609+09:00","Action":"pass","Package":"label","Test":"FuzzPasses/seed#0","Elapsed":0}
+{"Time":"2027-01-02T22:12:54.5307609+09:00","Action":"output","Package":"label","Test":"FuzzPasses","Output":"--- PASS: FuzzPasses (0.00s)\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:54.5307609+09:00","Action":"pass","Package":"label","Test":"FuzzPasses","Elapsed":0}
+{"Time":"2027-01-02T22:12:54.5307609+09:00","Action":"run","Package":"label","Test":"FuzzViolated"}
+{"Time":"2027-01-02T22:12:54.5307609+09:00","Action":"output","Package":"label","Test":"FuzzViolated","Output":"=== RUN   FuzzViolated\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:54.5313194+09:00","Action":"run","Package":"label","Test":"FuzzViolated/seed#0"}
+{"Time":"2027-01-02T22:12:54.5313194+09:00","Action":"output","Package":"label","Test":"FuzzViolated/seed#0","Output":"=== RUN   FuzzViolated/seed#0\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:54.5313194+09:00","Action":"output","Package":"label","Test":"FuzzViolated/seed#0","Output":"--- PASS: FuzzViolated/seed#0 (0.00s)\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:54.5313194+09:00","Action":"pass","Package":"label","Test":"FuzzViolated/seed#0","Elapsed":0}
+{"Time":"2027-01-02T22:12:54.5313194+09:00","Action":"run","Package":"label","Test":"FuzzViolated/d29f270a982e6001"}
+{"Time":"2027-01-02T22:12:54.5313194+09:00","Action":"output","Package":"label","Test":"FuzzViolated/d29f270a982e6001","Output":"=== RUN   FuzzViolated/d29f270a982e6001\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:54.5313194+09:00","Action":"output","Package":"label","Test":"FuzzViolated/d29f270a982e6001","Output":"    label_test.go:23: label \"000000\" is longer than 5\n","OutputType":"error"}
+{"Time":"2027-01-02T22:12:54.5318481+09:00","Action":"output","Package":"label","Test":"FuzzViolated/d29f270a982e6001","Output":"--- FAIL: FuzzViolated/d29f270a982e6001 (0.00s)\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:54.5318481+09:00","Action":"fail","Package":"label","Test":"FuzzViolated/d29f270a982e6001","Elapsed":0}
+{"Time":"2027-01-02T22:12:54.5318481+09:00","Action":"output","Package":"label","Test":"FuzzViolated","Output":"--- FAIL: FuzzViolated (0.00s)\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:54.5318481+09:00","Action":"fail","Package":"label","Test":"FuzzViolated","Elapsed":0}
+{"Time":"2027-01-02T22:12:54.5318481+09:00","Action":"run","Package":"label","Test":"FuzzCrashes"}
+{"Time":"2027-01-02T22:12:54.5318481+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"=== RUN   FuzzCrashes\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:54.5318481+09:00","Action":"run","Package":"label","Test":"FuzzCrashes/seed#0"}
+{"Time":"2027-01-02T22:12:54.5318481+09:00","Action":"output","Package":"label","Test":"FuzzCrashes/seed#0","Output":"=== RUN   FuzzCrashes/seed#0\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:54.5318481+09:00","Action":"output","Package":"label","Test":"FuzzCrashes/seed#0","Output":"--- PASS: FuzzCrashes/seed#0 (0.00s)\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:54.5318481+09:00","Action":"pass","Package":"label","Test":"FuzzCrashes/seed#0","Elapsed":0}
+{"Time":"2027-01-02T22:12:54.5318481+09:00","Action":"run","Package":"label","Test":"FuzzCrashes/d29f270a982e6001"}
+{"Time":"2027-01-02T22:12:54.5318481+09:00","Action":"output","Package":"label","Test":"FuzzCrashes/d29f270a982e6001","Output":"=== RUN   FuzzCrashes/d29f270a982e6001\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:54.5318481+09:00","Action":"output","Package":"label","Test":"FuzzCrashes/d29f270a982e6001","Output":"--- FAIL: FuzzCrashes/d29f270a982e6001 (0.00s)\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:54.5318481+09:00","Action":"fail","Package":"label","Test":"FuzzCrashes/d29f270a982e6001","Elapsed":0}
+{"Time":"2027-01-02T22:12:54.5318481+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"--- FAIL: FuzzCrashes (0.00s)\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:54.5345326+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"panic: runtime error: index out of range [6] with length 6 [recovered, repanicked]\n"}
+{"Time":"2027-01-02T22:12:54.5345326+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"\n"}
+{"Time":"2027-01-02T22:12:54.5345326+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"goroutine 14 [running]:\n"}
+{"Time":"2027-01-02T22:12:54.5345326+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"testing.tRunner.func1.2({0x7ff7f0987b20, 0x607cd34c408})\n"}
+{"Time":"2027-01-02T22:12:54.5345326+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"\t/go/src/testing/testing.go:2125 +0x239\n"}
+{"Time":"2027-01-02T22:12:54.5345326+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"testing.tRunner.func1()\n"}
+{"Time":"2027-01-02T22:12:54.5345326+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"\t/go/src/testing/testing.go:2128 +0x329\n"}
+{"Time":"2027-01-02T22:12:54.5432484+09:00","Action":"fail","Package":"label","Test":"FuzzCrashes","Elapsed":0}
+{"Time":"2027-01-02T22:12:54.5432484+09:00","Action":"output","Package":"label","Output":"FAIL\tlabel\t1.053s\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:54.5432484+09:00","Action":"fail","Package":"label","Elapsed":1.053}

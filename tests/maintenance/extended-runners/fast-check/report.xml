@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="discards" time="0.006495" classname="test" file="/work/tests/maintenance/extended-runners/fast-check/discards.test.mjs"/>
+	<testcase name="exhausts" time="0.075277" classname="test" file="/work/tests/maintenance/extended-runners/fast-check/exhausts.test.mjs" failure="Failed to run property, too many pre-condition failures encountered&#10;{ seed: 41 }&#10;&#10;Ran 0 time(s)&#10;Skipped 5001 time(s)&#10;&#10;Hint (1): Try to reduce the number of rejected values by combining map, chain and built-in arbitraries&#10;Hint (2): Increase failure tolerance by setting maxSkipsPerRun to an higher value&#10;Hint (3): Increase the verbosity level to see more details about the run">
+		<failure type="testCodeFailure" message="Failed to run property, too many pre-condition failures encountered&#10;{ seed: 41 }&#10;&#10;Ran 0 time(s)&#10;Skipped 5001 time(s)&#10;&#10;Hint (1): Try to reduce the number of rejected values by combining map, chain and built-in arbitraries&#10;Hint (2): Increase failure tolerance by setting maxSkipsPerRun to an higher value&#10;Hint (3): Increase the verbosity level to see more details about the run">
+[Error [ERR_TEST_FAILURE]: Failed to run property, too many pre-condition failures encountered
+{ seed: 41 }
+
+Ran 0 time(s)
+Skipped 5001 time(s)
+
+Hint (1): Try to reduce the number of rejected values by combining map, chain and built-in arbitraries
+Hint (2): Increase failure tolerance by setting maxSkipsPerRun to an higher value
+Hint (3): Increase the verbosity level to see more details about the run] {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: Error: Failed to run property, too many pre-condition failures encountered
+  { seed: 41 }
+  
+  Ran 0 time(s)
+  Skipped 5001 time(s)
+  
+  Hint (1): Try to reduce the number of rejected values by combining map, chain and built-in arbitraries
+  Hint (2): Increase failure tolerance by setting maxSkipsPerRun to an higher value
+  Hint (3): Increase the verbosity level to see more details about the run
+      at throwError (/work/node_modules/fast-check/lib/fast-check.js:1055:9)
+      at reportRunDetails (/work/node_modules/fast-check/lib/fast-check.js:1057:44)
+      at TestContext.&lt;anonymous> (/work/tests/maintenance/extended-runners/fast-check/exhausts.test.mjs:4:25) {
+    [cause]: null
+  }
+}
+		</failure>
+	</testcase>
+	<testcase name="replays" time="0.007328" classname="test" file="/work/tests/maintenance/extended-runners/fast-check/replays.test.mjs" failure="Property failed after 1 tests&#10;{ seed: 41, path: &amp;quot;0:1&amp;quot;, endOnFailure: true }&#10;Counterexample: [[1,10]]&#10;Shrunk 0 time(s)&#10;&#10;Hint: Increase the verbosity level to see more details about the run">
+		<failure type="testCodeFailure" message="Property failed after 1 tests&#10;{ seed: 41, path: &amp;quot;0:1&amp;quot;, endOnFailure: true }&#10;Counterexample: [[1,10]]&#10;Shrunk 0 time(s)&#10;&#10;Hint: Increase the verbosity level to see more details about the run">
+[Error [ERR_TEST_FAILURE]: Property failed after 1 tests
+{ seed: 41, path: "0:1", endOnFailure: true }
+Counterexample: [[1,10]]
+Shrunk 0 time(s)
+
+Hint: Increase the verbosity level to see more details about the run] {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: Error: Property failed after 1 tests
+  { seed: 41, path: "0:1", endOnFailure: true }
+  Counterexample: [[1,10]]
+  Shrunk 0 time(s)
+  
+  Hint: Increase the verbosity level to see more details about the run
+      at throwError (/work/node_modules/fast-check/lib/fast-check.js:1055:9)
+      at reportRunDetails (/work/node_modules/fast-check/lib/fast-check.js:1057:44)
+      at TestContext.&lt;anonymous> (/work/tests/maintenance/extended-runners/fast-check/replays.test.mjs:5:24) {
+    [cause]: AssertionError [ERR_ASSERTION]: balance is negative
+        at /work/tests/maintenance/extended-runners/fast-check/wallet.mjs:26:14
+        at PropertyImplem.predicate (/work/node_modules/fast-check/lib/fast-check.js:387:118)
+        at Test.runInAsyncScope (node:async_hooks:226:14) {
+      generatedMessage: false,
+      code: 'ERR_ASSERTION',
+      actual: false,
+      expected: true,
+      operator: '==',
+      diff: 'simple'
+    }
+  }
+}
+		</failure>
+	</testcase>
+	<testcase name="shrinks" time="0.007681" classname="test" file="/work/tests/maintenance/extended-runners/fast-check/shrinks.test.mjs" failure="Property failed after 1 tests&#10;{ seed: 41, path: &amp;quot;0:1&amp;quot;, endOnFailure: true }&#10;Counterexample: [[1,10]]&#10;Shrunk 1 time(s)&#10;&#10;Hint: Increase the verbosity level to see more details about the run">
+		<failure type="testCodeFailure" message="Property failed after 1 tests&#10;{ seed: 41, path: &amp;quot;0:1&amp;quot;, endOnFailure: true }&#10;Counterexample: [[1,10]]&#10;Shrunk 1 time(s)&#10;&#10;Hint: Increase the verbosity level to see more details about the run">
+[Error [ERR_TEST_FAILURE]: Property failed after 1 tests
+{ seed: 41, path: "0:1", endOnFailure: true }
+Counterexample: [[1,10]]
+Shrunk 1 time(s)
+
+Hint: Increase the verbosity level to see more details about the run] {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: Error: Property failed after 1 tests
+  { seed: 41, path: "0:1", endOnFailure: true }
+  Counterexample: [[1,10]]
+  Shrunk 1 time(s)
+  
+  Hint: Increase the verbosity level to see more details about the run
+      at throwError (/work/node_modules/fast-check/lib/fast-check.js:1055:9)
+      at reportRunDetails (/work/node_modules/fast-check/lib/fast-check.js:1057:44)
+      at TestContext.&lt;anonymous> (/work/tests/maintenance/extended-runners/fast-check/shrinks.test.mjs:4:24) {
+    [cause]: AssertionError [ERR_ASSERTION]: balance is negative
+        at /work/tests/maintenance/extended-runners/fast-check/wallet.mjs:26:14
+        at PropertyImplem.predicate (/work/node_modules/fast-check/lib/fast-check.js:387:118)
+        at Test.runInAsyncScope (node:async_hooks:226:14) {
+      generatedMessage: false,
+      code: 'ERR_ASSERTION',
+      actual: false,
+      expected: true,
+      operator: '==',
+      diff: 'simple'
+    }
+  }
+}
+		</failure>
+	</testcase>
+	<!-- tests 4 -->
+	<!-- suites 0 -->
+	<!-- pass 1 -->
+	<!-- fail 3 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 342.5091 -->
+</testsuites>

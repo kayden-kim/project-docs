@@ -3,18 +3,20 @@
 Outcomes come only from sealed archives. Journals and report folders add their size and whether they still match the
 hashes pinned when the run closed. None means that something was never recorded or measured; 0 means measured as zero.
 
-Only the full inspection compares every original, so only it offers anything for offline storage. A limited one reads
-every closing summary but checks the originals of the latest runs. A quick one trusts the index and opens no original.
+Only the full inspection compares every original, so only it offers anything for offline storage. A limited one opens the
+summaries and originals of the latest runs, and a quick one opens no original. Both trust the index for everything else,
+and read every closing summary when the index cannot be trusted. `reads` in the result tells what was opened.
 """
 
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import stat
+import time
 
 from continuity import records
 from evidence import checksum, digest, now, read
-from ledger import RECENT, VERSION, _archived, _paths, _read_index
+from ledger import RECENT, VERSION, _archived, _header, _headers, _paths, _read_index
 from portfolio import PROBLEMS, estimate_savings, rank_candidates
 from runtime import _linked
 
@@ -24,18 +26,74 @@ REPORTS = '.work/reports/verification-maintenance'
 UNREADABLE = (OSError, ValueError, KeyError, TypeError, AttributeError)
 PARTS = {'history': '종료 요약', 'journal': '저널', 'report': '보고서'}
 DECISIONS = ('deployed', 'unconfirmed', 'rejected', 'deferred')
+# A run that did not declare its purpose is never assumed to be regular maintenance.
+PURPOSES = ('operation', 'exercise', 'unknown')
+GOALS = {'repair': 'repair', 'coverage': 'coverage', 'speed': 'optimization', 'simplify': 'optimization'}
+# Version 3 journals have the same layout, so runs sealed before the upgrade can still be compared with their originals.
+JOURNALS = (3, VERSION)
+READS = ('index', *PARTS)
+
+
+class _Reads:
+    """Count the files that one inspection opened. Listing folders costs time but opens nothing."""
+
+    def __init__(self):
+        self.start = time.perf_counter()
+        self.kinds = {kind: dict(files=0, bytes=0, ms=0.0) for kind in READS}
+
+    def call(self, kind, size, function, *args):
+        start = time.perf_counter()
+        try:
+            return function(*args)
+        finally:
+            row = self.kinds[kind]
+            row.update(files=row['files'] + 1, bytes=row['bytes'] + size,
+                       ms=row['ms'] + (time.perf_counter() - start) * 1000)
+
+    def result(self):
+        kinds = {kind: dict(row, ms=round(row['ms'], 3)) for kind, row in self.kinds.items()}
+        return dict(files=sum(row['files'] for row in kinds.values()), bytes=sum(row['bytes'] for row in kinds.values()),
+                    elapsed_ms=round((time.perf_counter() - self.start) * 1000, 3), kinds=kinds)
+
+
+def _spent(row):
+    """Return the wall and command time of one change. The wall time is None when nothing recorded its end.
+
+    A change is decided before the next one starts, so these wall times can be added. Without the time of the decision,
+    the last command ends the change, and the review after it stays with the shared costs.
+    """
+    # Proving again that an adopted regression guard still detects its defect is a cost of the change that touched it.
+    receipts = [*(run for batch in row['runs'] for run in batch), *row.get('red_runs', ()),
+                *(item['run'] for proof in [row, *row.get('rechecks', ())] for item in proof.get('replays', ())),
+                *(run for proof in row.get('rechecks', ()) for run in proof['runs'])]
+    ends = [row['decided']] if 'decided' in row else [run['ended'] for run in receipts if 'ended' in run]
+    wall = None
+    if ends and 'started' in row:
+        spent = max(map(datetime.fromisoformat, ends)) - datetime.fromisoformat(row['started'])
+        wall = max(0, round(spent / timedelta(milliseconds=1)))
+    return dict(wall_ms=wall, command_ms=sum(run['elapsed_ms'] for run in receipts))
+
+
+def _commands(state):
+    rows = records(state)
+    return dict(total=len(rows), nonzero=sum(bool(row.get('code')) for row in rows),
+                interrupted=sum(bool(row.get('interruption')) for row in rows),
+                unusable=sum(bool(row.get('error')) and not row.get('interruption') for row in rows))
 
 
 def metrics(state):
     """Facts for the sealed summary that it holds nowhere else. Rates are derived on reading, not stored."""
+    plan = state.get('plan', {})
     limits = dict(remaining_ms=None, reserve_ms=None)
     if 'deadline' in state:
         remaining = state['deadline'] - datetime.fromisoformat(state['updated']).timestamp()
         limits = dict(remaining_ms=round(remaining * 1000), reserve_ms=state['reserve'] * 1000)
     return dict(
-        limits,
+        limits, purpose=plan.get('purpose'), scope_name=plan.get('scope_name'), scope_sources=plan.get('scope_sources', []),
         changes=[dict(id=row['change']['id'], candidate=row['candidate']['id'], decision=row['decision'],
-                      reductions=sorted(row['change'].get('reductions', {}))) for row in state['changes']],
+                      goal=row['change'].get('goal'), reductions=sorted(row['change'].get('reductions', {})), **_spent(row))
+                 for row in state['changes']],
+        commands=_commands(state) if 'probes' in state else None,
         resumes=state.get('resumes', 0), interruptions=state.get('interruptions', 0),
         incidents=state.get('incidents', []), realized=state.get('realized'), agent_cost=state.get('agent_cost'))
 
@@ -83,7 +141,7 @@ def _explain(error):
     return str(error) if isinstance(error, (OSError, ValueError)) else f'기록 구조 불일치: {error!r}'
 
 
-def _read_journal(path, info):
+def _read_journal(path, info, reads):
     """Return the journal's scope as far as it can be read, its state, pinned hashes and status."""
     result = dict(scope=None, state=None, pins=None, status='missing', issue=None)
     if info is None:
@@ -91,9 +149,9 @@ def _read_journal(path, info):
     if _linked(info):
         return result | dict(status='corrupt', issue='저널이 링크여서 읽지 않음')
     try:
-        state = read(path)
+        state = reads.call('journal', info.st_size, read, path)
         result['scope'] = state['plan']['scope']
-        if state['version'] != VERSION:
+        if state['version'] not in JOURNALS:
             return result | dict(status='unsupported', issue=f"저널 버전 {state['version']}: 작성한 버전의 도구로 확인")
         if state['id'] != path.stem:
             raise ValueError('저널의 실행 ID 불일치')
@@ -112,7 +170,7 @@ def _sealed_by(seal, state, scope):
                                summary=state['summary']))
 
 
-def _check_report(folder, pins):
+def _check_report(folder, pins, reads):
     """Compare the folder with the pinned hashes. Return its status and every difference."""
     missing, corrupt = [], []
     for name, sha in pins.items():
@@ -123,7 +181,7 @@ def _check_report(folder, pins):
             missing.append(name)
         else:
             try:
-                if checksum(path) != sha:
+                if reads.call('report', path.stat().st_size, checksum, path) != sha:
                     corrupt.append(name)
             except (OSError, ValueError):
                 corrupt.append(name)
@@ -131,7 +189,37 @@ def _check_report(folder, pins):
     return 'corrupt' if corrupt else 'missing' if missing else 'verified', issues
 
 
-def _dependencies(history):
+def _cited(history):
+    """Yield (run, reason, item) for the runs whose originals back what the latest records still rely on."""
+    confirmed = {record['environment']: record for record in history if record['complete']}
+    guarded = [record for record in history if 'regression_guards' in record][-1:]
+    for record in confirmed.values():
+        for key, proof in record['attestations'].items():
+            yield proof['run'], 'attestation', key
+    for record in [*confirmed.values(), *guarded]:
+        for key, guard in record.get('regression_guards', {}).items():
+            yield guard['run'], 'guard', key
+
+
+def _cited_elsewhere(store, index, names, reads):
+    """Return what other scopes still rely on among these runs, and the scopes whose index cannot tell."""
+    found, unknown, indexes = [], [], _json_files(store / 'history')
+    folders = {path.name for path, info in _entries(store / 'history') if stat.S_ISDIR(info.st_mode)}
+    for name in sorted((indexes.keys() | folders) - {index.stem}):
+        path, info = index.with_name(name + '.json'), indexes.get(name)
+        try:
+            other = reads.call('index', info.st_size, _read_index, path) if info and not _linked(info) else None
+        except UNREADABLE:
+            other = None
+        if not other or not other['runs'] or _json_files(path.with_suffix('')).keys() - other['runs'].keys():
+            unknown.append(name)
+            continue
+        found += [(run, reason, f"{other['scope']}: {item}") for run, reason, item in _cited(_indexed(other))
+                  if run in names]
+    return found, unknown
+
+
+def _dependencies(history, cited=()):
     """Map each run to the open work and confirmations of later runs that still rest on its evidence."""
     held = {}
 
@@ -151,8 +239,8 @@ def _dependencies(history):
     deferred = {(row['id'], row['fingerprint']) for row in rank_candidates(history)[1]} if history else set()
     for record in confirmed.values():
         keep(record['id'], 'reference', record['environment'])
-        for key, proof in record['attestations'].items():
-            keep(proof['run'], 'attestation', key)
+    for run, reason, item in [*_cited(history), *cited]:
+        keep(run, reason, item)
     for (_, test), (run, status) in tested.items():
         if status in PROBLEMS:
             keep(run, 'failure', test)
@@ -198,6 +286,14 @@ def _repeated(history):
             if len(item['runs']) > 1 or (item['attempts'] or 0) > 1]
 
 
+def _indexed(index):
+    return [*index['records'], *([index['last']] if index['last'] else [])]
+
+
+def _purpose(record):
+    return (record.get('operations') or {}).get('purpose') or 'unknown'
+
+
 def _closed(record):
     return datetime.fromisoformat(record['started']) + timedelta(milliseconds=record['elapsed_ms'])
 
@@ -228,16 +324,68 @@ def _periods(proofs):
     return spans, overlaps
 
 
-def _net_savings(history, proofs, conflicts, omitted, unpriced):
-    """Set the savings measured up to one moment against the whole elapsed time of every run before that moment.
+def _spending(history):
+    """Divide the elapsed time of these runs by purpose. What no single change caused stays shared, never spread."""
+    goals = {goal: dict(changes=0, wall_ms=0, command_ms=0, rejected_wall_ms=0) for goal in dict.fromkeys(GOALS.values())}
+    shared = dict(wall_ms=0, command_ms=0)
+    unclassified = dict(runs=[], elapsed_ms=0, command_ms=0)
+    for record in history:
+        changes = record.get('operations', {}).get('changes')
+        if changes is None or any(row.get('goal') not in GOALS or row.get('wall_ms') is None for row in changes):
+            unclassified['runs'].append(record['id'])
+            unclassified['elapsed_ms'] += record['elapsed_ms']
+            unclassified['command_ms'] += record['command_ms']
+            continue
+        for row in changes:
+            goal = goals[GOALS[row['goal']]]
+            goal['changes'] += 1
+            goal['wall_ms'] += row['wall_ms']
+            goal['command_ms'] += row['command_ms']
+            goal['rejected_wall_ms'] += row['wall_ms'] if row['decision'] in ('revert', 'defer') else 0
+        # Every time is rounded to a millisecond, so the parts may exceed the whole by a few.
+        shared['wall_ms'] += max(0, record['elapsed_ms'] - sum(row['wall_ms'] for row in changes))
+        shared['command_ms'] += record['command_ms'] - sum(row['command_ms'] for row in changes)
+    return dict(goals, shared=shared, unclassified=unclassified)
 
-    `unpriced` maps runs without a trusted closing summary to their start, or to None. Every gap leaves the balance
+
+def _gap(reason, items=()):
+    return dict(reason=reason, items=list(items))
+
+
+def _uncovered(spans, proofs, moments):
+    """Yield why the periods do not run on from the first of these deployments. A period is never split pro rata."""
+    if not moments:
+        yield _gap('측정 종료 전에 최종 반영한 변경이 없음')
+        return
+    confirmed = reached = min(moments)
+    claimed = {source: datetime.fromisoformat(row['deployed']) for source, row in proofs.items() if 'deployed' in row}
+    if early := [source for source, moment in claimed.items() if moment < confirmed]:
+        yield _gap('최종 확인보다 앞선 반영 시각을 적은 실측', early)
+    # Nothing can be saved between the confirmation and a documented later deployment.
+    reached = max(reached, claimed.get(spans[0][2], reached))
+    if mixed := [source for start, _, source in spans if start < reached]:
+        yield _gap(f'반영 시각 {reached.isoformat()} 전의 기간이 섞인 실측', mixed)
+    for start, stop, _ in spans:
+        if start > reached:
+            yield _gap('반영 뒤 절감을 재지 않은 구간', [f'{reached.isoformat()} ~ {start.isoformat()}'])
+        reached = max(reached, stop)
+
+
+def _net_savings(history, proofs, conflicts, omitted, unpriced):
+    """Set the savings measured up to one moment against the elapsed time of every run before that moment.
+
+    `net_ms` pays for the whole maintenance. `optimization` pays only for the speed and simplify changes, adopted or not,
+    and shows the shared time that it leaves out. Exercises add to the cost but never count as a deployment.
+    `unpriced` maps runs without a trusted closing summary to their start, or to None. Every gap leaves a balance
     unknown, because the missing part could turn its sign.
     """
-    result = dict(start=None, end=None, saved_ms=None, elapsed_ms=None, net_ms=None, runs=[], later=[], gaps=[])
+    own = dict(cost_ms=None, shared_ms=None, net_ms=None, gaps=[])
+    result = dict(start=None, end=None, deployed=None, saved_ms=None, elapsed_ms=None, net_ms=None, runs=[], later=[],
+                  exercises=[], unclassified=[], gaps=[], optimization=own)
 
     def gap(reason, items=()):
-        result['gaps'].append(dict(reason=reason, items=list(items)))
+        for found in (result, own):
+            found['gaps'].append(_gap(reason, items))
 
     if not proofs:
         gap('실측한 절감 기록이 없음')
@@ -249,7 +397,9 @@ def _net_savings(history, proofs, conflicts, omitted, unpriced):
     end = max(stop for _, stop, _ in spans)
     included = [record for record in history if datetime.fromisoformat(record['started']) < end]
     result.update(start=spans[0][0].isoformat(), end=end.isoformat(), runs=[record['id'] for record in included],
-                  later=[record['id'] for record in history[len(included):]])
+                  later=[record['id'] for record in history[len(included):]],
+                  exercises=[record['id'] for record in included if _purpose(record) == 'exercise'],
+                  unclassified=[record['id'] for record in included if _purpose(record) == 'unknown'])
     if conflicts:
         gap('같은 근거에 서로 다른 값이나 기간', conflicts)
     if overlaps:
@@ -266,19 +416,36 @@ def _net_savings(history, proofs, conflicts, omitted, unpriced):
     if shared := [after['id'] for before, after in zip(included, included[1:])
                   if _closed(before) - datetime.fromisoformat(after['started']) > timedelta(milliseconds=1)]:
         gap('앞 실행과 경과 시간이 겹치는 실행', shared)
-    deployed = [_closed(record) for record in included if record['complete'] and any(
-        row['decision'] == 'keep' for row in record.get('operations', {}).get('changes', ()))]
-    if deployed:
-        reached = min(deployed)
-        for start, stop, source in spans:
-            if start > reached:
-                gap('첫 반영 뒤 절감을 재지 않은 구간', [f'{reached.isoformat()} ~ {start.isoformat()}'])
-            reached = max(reached, stop)
+    kept = [(_closed(record), row) for record in included if record['complete'] and _purpose(record) != 'exercise'
+            for row in record.get('operations', {}).get('changes', ()) if row['decision'] == 'keep']
+    first = {}
+    for moment, row in kept:
+        first.setdefault(row['id'], moment)
+    if unproven := [source for start, _, source in spans
+                    if any(name not in first or first[name] > start for name in proofs[source].get('changes', ()))]:
+        gap('귀속한 변경의 최종 반영이 없거나 그 전의 기간이 섞인 실측', unproven)
+    if kept:
+        result['deployed'] = min(moment for moment, _ in kept).isoformat()
+    result['gaps'] += _uncovered(spans, proofs, [moment for moment, _ in kept])
+
+    tuned = {row['id'] for _, row in kept if GOALS.get(row.get('goal')) == 'optimization'}
+    own['gaps'] += _uncovered(spans, proofs, [moment for moment, row in kept if row['id'] in tuned])
+    spending = _spending(included)
+    if spending['unclassified']['runs']:
+        own['gaps'].append(_gap('목적별 경과가 없는 실행', spending['unclassified']['runs']))
     else:
-        gap('측정 종료 전에 최종 반영한 변경이 없음')
+        own.update(cost_ms=spending['optimization']['wall_ms'], shared_ms=spending['shared']['wall_ms'])
+    # A repair or an added check also changes how long the suite takes.
+    if first.keys() - tuned and (mixed := [source for source, row in proofs.items()
+                                           if not row.get('changes') or set(row['changes']) - tuned]):
+        own['gaps'].append(_gap('수정·보강의 영향과 나누지 않은 실측', mixed))
+
+    saved = sum(row['saved_ms'] for row in proofs.values())
     if not result['gaps']:
-        saved, elapsed = sum(row['saved_ms'] for row in proofs.values()), sum(row['elapsed_ms'] for row in included)
+        elapsed = sum(row['elapsed_ms'] for row in included)
         result.update(saved_ms=saved, elapsed_ms=elapsed, net_ms=saved - elapsed)
+    if not own['gaps']:
+        own['net_ms'] = saved - own['cost_ms']
     return result
 
 
@@ -296,6 +463,46 @@ def _agent_costs(history, unpriced):
                 missing=missing, complete=bool(rows) and not missing and not conflicts)
 
 
+def _samples(headers, unclosed):
+    """Follow the scope over time, one group per declared purpose. This counts what happened and derives no effect.
+
+    `headers` covers every closed run. `unclosed` lists the runs that never closed, or is None when nobody looked.
+    No schedule is known here, so a gap is only time in which no run was recorded.
+    """
+    result = {}
+    for purpose in PURPOSES:
+        rows = [dict(row, id=name) for name, row in headers.items() if (row['purpose'] or 'unknown') == purpose]
+        open_runs = None if unclosed is None else [row for row in unclosed if row['purpose'] == purpose]
+        attempts = sorted((row for row in [*rows, *(open_runs or ())] if row['started']),
+                          key=lambda row: (row['started'], row['id']))
+        starts = [datetime.fromisoformat(row['started']) for row in attempts]
+        gaps = [dict(after=before['id'], before=after['id'], days=round(max(
+                    timedelta(0), start - begun - timedelta(milliseconds=before.get('elapsed_ms') or 0)) / timedelta(days=1), 3))
+                for before, after, begun, start in zip(attempts, attempts[1:], starts, starts[1:])]
+        finished = [row.get('complete') is True for row in attempts if row.get('status') != 'active']
+
+        def total(key):
+            values = [row[key] for row in rows if row[key] is not None]
+            if not values or not isinstance(values[0], dict):
+                return sum(values) if values else None
+            return {name: sum(value.get(name, 0) for value in values) for name in sorted(set().union(*values))}
+
+        sums = {key: total(key) for key in ('elapsed_ms', 'command_ms', 'decisions', 'incidents', 'commands',
+                                            'interruptions', 'resumes')}
+        result[purpose] = dict(
+            sums, closed=len(rows), complete=sum(row['complete'] is True for row in rows),
+            incomplete=sum(row['complete'] is False for row in rows),
+            unclosed=None if open_runs is None else [dict(id=row['id'], status=row['status']) for row in open_runs],
+            first=starts[0].isoformat() if starts else None, last=starts[-1].isoformat() if starts else None,
+            days=len({start.astimezone(timezone.utc).date() for start in starts}),
+            longest_gap=max(gaps, key=lambda row: row['days'], default=None),
+            # Attempts since the latest complete one; the series shows whether recent nights still finish.
+            unfinished_streak=finished[::-1].index(True) if True in finished else len(finished),
+            # A sum covers only the runs that recorded it. This tells how many did not.
+            unrecorded={key: missing for key in sums if (missing := sum(row[key] is None for row in rows))})
+    return result
+
+
 def _indicators(history, known, *, omitted=(), unpriced=None, abandoned=None, compacted=False):
     """Describe the runs in `history`. Defects follow every run in `known`, since an old one may still be open.
 
@@ -305,17 +512,19 @@ def _indicators(history, known, *, omitted=(), unpriced=None, abandoned=None, co
     operations = [(record, record['operations']) for record in history if 'operations' in record]
     incidents, reduced, tests = {}, [], 0
     for record, facts in operations:
+        purpose = _purpose(record)
         for row in facts['incidents']:
-            first = incidents.get(row['id'], dict(run=record['id'], earlier_reductions=list(reduced)))
-            incidents[row['id']] = row | {key: first[key] for key in ('run', 'earlier_reductions')}
+            key = purpose == 'exercise', row['id']
+            first = incidents.get(key, dict(run=record['id'], earlier_reductions=list(reduced)))
+            incidents[key] = row | dict(run=first['run'], earlier_reductions=first['earlier_reductions'], purpose=purpose)
         removed = [test for row in facts['changes'] if row['decision'] == 'keep' for test in row['reductions']]
         if record['complete'] and removed:
             reduced.append(record['id'])
             tests += len(removed)
 
     def reported(outcome):
-        # Silence is not evidence that nothing was detected or missed.
-        return [row for row in incidents.values() if row['outcome'] == outcome] or None
+        # Silence is not evidence that nothing was detected or missed. An exercise shows neither about real use.
+        return [row for (exercise, _), row in incidents.items() if row['outcome'] == outcome and not exercise] or None
 
     def count(test):
         return sum(1 for record, facts in operations if test(record, facts)) if operations else None
@@ -327,12 +536,12 @@ def _indicators(history, known, *, omitted=(), unpriced=None, abandoned=None, co
                      for row in estimate_savings(record)]
         realized = record.get('operations', {}).get('realized')
         if estimated or realized:
-            savings.append(dict(run=record['id'], estimated=estimated, realized=realized))
+            savings.append(dict(run=record['id'], purpose=_purpose(record), estimated=estimated, realized=realized))
     defects = {row['id']: row['status'] for record in known for row in record['defects']}
     detected, missed, regressions = map(reported, ('detected', 'missed', 'reduction_regression'))
     attempts = [item['candidate'] for _, facts in operations for item in facts['changes']]
     repeats = len(attempts) - len(set(attempts))
-    realized, conflicts = _distinct(row['realized'] for row in savings if row['realized'])
+    realized, conflicts = _distinct(row['realized'] for row in savings if row['realized'] and row['purpose'] != 'exercise')
     overlaps = _periods(realized)[1]
     resumed = [record for record, facts in operations if facts['resumes']]
     recovered = sum(record['complete'] for record in resumed)
@@ -358,6 +567,7 @@ def _indicators(history, known, *, omitted=(), unpriced=None, abandoned=None, co
         overdue=count(lambda _, facts: facts['remaining_ms'] < 0) if timed else None,
         defects=dict(registered=len(defects), unresolved=sorted(key for key, status in defects.items() if status != 'fixed'),
                      detected=detected, missed=missed,
+                     exercised=[row for (exercise, _), row in incidents.items() if exercise],
                      # Without a report of each kind, the other kind may simply have gone unreported.
                      detection_rate=len(detected) / (len(detected) + len(missed)) if detected and missed else None),
         reductions=dict(runs=reduced if operations else None, tests=tests if operations else None,
@@ -366,18 +576,19 @@ def _indicators(history, known, *, omitted=(), unpriced=None, abandoned=None, co
                   command_ms=sum(record['command_ms'] for record in history),
                   rejected_ms=sum(record['cost']['commands'].get(bucket, 0) for record in history
                                   for bucket in ('revert', 'defer'))
-                  if all('commands' in record.get('cost', {}) for record in history) else None) if history else None,
+                  if all('commands' in record.get('cost', {}) for record in history) else None,
+                  by_goal=_spending(history)) if history else None,
         savings=savings)
 
 
-def _read_archives(folder, files, listed, scope):
-    """Return the trusted records from oldest to newest, their seals, and why each other archive is not trusted."""
+def _read_archives(folder, files, listed, scope, reads):
+    """Return the trusted records, their seals, and why each other archive is not trusted."""
     found, seals, damaged = [], {}, {}
     for name, info in files.items():
         try:
             if _linked(info):
                 raise ValueError('종료 요약이 링크여서 읽지 않음')
-            record, seal = _archived(folder / (name + '.json'), scope)
+            record, seal = reads.call('history', info.st_size, _archived, folder / (name + '.json'), scope)
             if listed.get(name, seal) != seal:
                 raise ValueError('색인에 집계한 뒤 종료 요약이 바뀜')
         except UNREADABLE as error:
@@ -385,7 +596,7 @@ def _read_archives(folder, files, listed, scope):
         else:
             found.append(record)
             seals[name] = seal
-    return sorted(found, key=lambda record: (record['started'], record['id'])), seals, damaged
+    return found, seals, damaged
 
 
 def _active_run(path):
@@ -421,54 +632,58 @@ def _month(started):
     return datetime.fromisoformat(started).astimezone(timezone.utc).strftime('%Y-%m') if started else '미확인'
 
 
-def _index_state(size, listed, archives, seals, damaged, lost):
-    return dict(bytes=size, unlisted=sorted(seals.keys() - listed.keys()), lost=lost, status=(
-        'missing' if size is None else 'unusable' if not listed and archives
-        else 'stale' if lost or damaged.keys() & listed.keys() or seals.keys() - listed.keys() else 'current'))
+def _index_state(size, rows, archives, seals, damaged, lost):
+    return dict(bytes=size, unlisted=sorted(seals.keys() - rows.keys()), lost=lost, status=(
+        'missing' if size is None else 'unusable' if not rows and archives
+        else 'stale' if lost or damaged.keys() & rows.keys() or seals.keys() - rows.keys()
+        else 'outdated' if _outdated(rows) else 'current'))
 
 
-def _selection(mode, limit, history, closed, included, omitted, undated=()):
-    latest = history[-1] if history else None
+def _outdated(rows):
+    return any('started' not in row for row in rows.values())
+
+
+def _selection(mode, limit, known, closed, included, omitted, recovery, undated=()):
+    latest = known[-1] if known else None
     return dict(mode=mode, limit=limit, closed=closed, included=included, omitted=sorted(omitted), undated=sorted(undated),
-                latest=latest and dict(run=latest['id'], closed=_closed(latest).isoformat()))
+                recovery=recovery, latest=latest and dict(run=latest['id'], closed=_closed(latest).isoformat()))
 
 
-def _inspect_index(scope, store, folder, index, size, archives, journals, bundles, active):
-    """Summarize the index and the archives it does not list. Archives it lists, journals and reports stay closed."""
-    listed = index['runs']
-    indexed = [*index['records'], *([index['last']] if index['last'] else [])]
-    fresh, seals, damaged = _read_archives(
-        folder, {name: info for name, info in archives.items() if name not in listed}, {}, scope)
-    known = sorted([*indexed, *fresh], key=lambda record: (record['started'], record['id']))
+def _ordered(rows):
+    return sorted(rows, key=lambda record: (record['started'], record['id']))
+
+
+def _inspect_index(index, known, found, headers, seals, damaged, lost, size, archives, journals, bundles, elsewhere,
+                   active, recovery):
+    """Summarize the index and the summaries just read. Every other summary, journal and report stays closed."""
     # The index keeps the latest RECENT runs and the last one whole; older rows no longer hold their outcomes.
-    whole = {record['id'] for record in [*indexed[-RECENT - bool(index['last']):], *fresh]}
+    whole = {record['id'] for record in [*_indexed(index)[-RECENT - bool(index['last']):], *found]}
     window = [record for record in known if record['id'] in whole]
-    lost = sorted(listed.keys() - archives.keys())
-    closed = listed.keys() | archives.keys()
+    closed = headers.keys() | archives.keys()
     unidentified = []
-    for name in sorted((journals.keys() | bundles.keys()) - closed - _sealed_elsewhere(store, folder)):
+    for name in sorted((journals.keys() | bundles.keys()) - closed - elsewhere):
         size_known = journals[name].st_size if name in journals else None
         unidentified.append(dict(id=name, active=name == active, reason='종료 이력에 없고 저널을 읽지 않아 범위를 확인하지 않음',
                                  bytes=dict(history=None, journal=size_known, report=None, total=None)))
-    omitted = listed.keys() - whole
+    omitted = headers.keys() - whole
     unpriced = dict.fromkeys([*damaged, *(row['id'] for row in unidentified if not row['active'])])
     warnings = []
     if damaged:
         warnings.append(f"색인에 없는 종료 요약이 손상됨: {', '.join(sorted(damaged))}. 집계에서 빠져 있다.")
     if lost:
         warnings.append(f"색인에는 있으나 종료 요약 파일이 없음: {', '.join(lost)}. 색인에 남은 값만 사용했다.")
-    if not listed and archives:
+    if not index['runs'] and archives:
         warnings.append('색인을 읽을 수 없어 종료 요약만으로 집계했다. 삭제된 종료 요약이 있었는지는 확인할 수 없다. '
                         '색인은 여기서 다시 만들지 않는다.')
-    warnings += ['색인에 있는 종료 요약의 현재 내용, 저널, 보고서와 실행 원본은 이번에 대조하지 않았다. '
+    warnings += [('' if recovery else '색인에 있는 종료 요약의 현재 내용, ') + '저널, 보고서와 실행 원본은 이번에 대조하지 않았다. '
                  '종료 이후의 손상·누락은 미확인이다.', *_partial_warnings()]
     return dict(
-        scope=scope, selection=_selection('quick', None, known, len(closed), len(window), omitted),
-        runs=None, monthly=None, growth=None, unidentified=unidentified,
+        selection=_selection('quick', None, known, len(closed), len(window), omitted, recovery),
+        runs=None, monthly=None, growth=None, unidentified=unidentified, samples=_samples(headers, None),
         totals=dict(history=sum(info.st_size for info in archives.values()),
                     journal=sum(journals[name].st_size for name in closed if name in journals),
                     report=None, index=size or 0, total=None),
-        index=_index_state(size, listed, archives, seals, damaged, lost),
+        index=_index_state(size, index['runs'], archives, seals, damaged, lost),
         indicators=_indicators(window, known, omitted=sorted(omitted), unpriced=unpriced, compacted=True),
         warnings=warnings)
 
@@ -478,60 +693,100 @@ def _partial_warnings():
             '이 보고는 읽기 전용이며 아무것도 변경하지 않았다.']
 
 
+def _named(known):
+    """The display name and the replaced scopes that the latest run declared."""
+    facts = next((record['operations'] for record in reversed(known) if 'operations' in record), {})
+    return dict(scope_name=facts.get('scope_name'), scope_sources=facts.get('scope_sources', []))
+
+
 def inspect_runs(project, scope, *, quick=False, limit=None):
     """Describe the runs of `scope` in this project as JSON-serializable data.
 
     By default every original is compared. `limit` compares those of the latest runs only and reports their outcomes.
     `quick` reports what the index holds, with `runs` set to None because no run was examined.
+    `samples` always covers every closed run, whatever the selection.
     The caller needs no lock: taking it would create a file. A run that is active meanwhile is listed, not judged.
     """
     if limit is not None and (quick or type(limit) is not int or limit < 1):
         raise ValueError('빠른 조회와 최근 실행 수 중 하나만 지정하고, 실행 수는 1 이상이어야 합니다.')
-    as_of = now()
+    as_of, reads = now(), _Reads()
     project = Path(project).resolve()
     store, reports = project / STORE, project / REPORTS
     folder, index_path = _paths(store, scope)
     if reports.resolve() != reports:
         raise ValueError('보고서 경로는 프로젝트 안에 있어야 합니다.')
     index_bytes = index_path.stat().st_size if index_path.exists() else None
-    try:
-        index = _read_index(index_path, scope)
-    except UNREADABLE:
-        index = dict(runs={}, records=[], last=None)
-    listed = index['runs']
+    index = dict(runs={}, records=[], last=None)
+    if index_bytes is not None:
+        try:
+            index = reads.call('index', index_bytes, _read_index, index_path, scope)
+        except UNREADABLE:
+            pass
+    rows = index['runs']
+    listed = {name: row['seal'] for name, row in rows.items()}
     archives, journals = _json_files(folder), _json_files(store)
     bundles = {path.name: info for path, info in _entries(reports) if _linked(info) or stat.S_ISDIR(info.st_mode)}
     active = _active_run(store / 'active')
+    retained = {record['id']: record for record in _indexed(index)}
+    headers, lost = _headers(index), sorted(listed.keys() - archives.keys())
+    history, seals, damaged = [], {}, {}
+
+    def open_archives(names):
+        chosen = {name: archives[name] for name in sorted(names)}
+        found, sealed, broken = _read_archives(folder, chosen, listed, scope, reads)
+        history.extend(found)
+        seals.update(sealed)
+        damaged.update(broken)
+        headers.update((record['id'], _header(record, sealed[record['id']])) for record in found)
+
+    open_archives(archives.keys() - listed.keys())
+    recovery = None
+    if quick or limit is not None:
+        # An older run that turned up late may change what the index dropped. See ledger._fold.
+        late = history and retained and (min(record['started'] for record in history)
+                                         < max(record['started'] for record in retained.values()))
+        recovery = ('missing' if index_bytes is None else 'unusable') if archives and not rows else (
+            'outdated' if _outdated(rows) else 'late' if late else None)
+    if recovery or not quick and limit is None:
+        open_archives(archives.keys() & listed.keys())
+
+    def combined():
+        # The index still holds the open work of a run whose summary is not open, or can no longer be trusted.
+        return _ordered([*history, *(record for name, record in retained.items() if name not in seals)])
+
+    elsewhere = _sealed_elsewhere(store, folder) - archives.keys() - set(lost)
     if quick:
-        return dict(as_of=as_of, **_inspect_index(scope, store, folder, index, index_bytes, archives, journals,
-                                                  bundles, active))
-    history, seals, damaged = _read_archives(folder, archives, listed, scope)
-    lost = sorted(listed.keys() - archives.keys())
-    complete = {record['id']: record['complete'] for record in history}
-    started = {record['id']: record['started'] for record in history}
-    held = _dependencies(history)
-    # An archive that cannot be read may hold a defect, a deferral or a confirmation that rests on any other run.
-    certain = not damaged and not lost and limit is None
-    names = archives.keys() | journals.keys() | bundles.keys() | set(lost)
-    opened, skipped, undated = {}, set(), set()
+        known = combined()
+        found = _inspect_index(index, known, history, headers, seals, damaged, lost, index_bytes, archives, journals,
+                               bundles, elsewhere, active, recovery)
+        return dict(as_of=as_of, scope=scope, **_named(known), **found, reads=reads.result())
+
+    names = (archives.keys() | journals.keys() | bundles.keys() | set(lost)) - elsewhere
+    # Only a run without a header needs its journal opened to learn its scope and start.
+    opened = {name: _read_journal(store / (name + '.json'), journals.get(name), reads)
+              for name in sorted(names - headers.keys())}
+    skipped, undated = set(), set()
     if limit is not None:
-        # Only a run without a trusted summary needs its journal opened to learn its scope and start.
-        names -= _sealed_elsewhere(store, folder) - archives.keys() - set(lost)
-        opened = {name: _read_journal(store / (name + '.json'), journals.get(name)) for name in names - seals.keys()}
-        dates = dict(started)
-        for name, journal in opened.items():
-            if journal['scope'] == scope or name in archives or name in lost:
-                if date := (journal['state'] or {}).get('started'):
-                    dates[name] = date
-                else:
-                    undated.add(name)
-        recent = sorted(dates, key=lambda name: (dates[name], name))[-limit:]
-        skipped = (dates.keys() | undated) - set(recent)
+        dates = {name: row['started'] for name, row in headers.items()}
+        dates.update((name, (journal['state'] or {}).get('started')) for name, journal in opened.items()
+                     if journal['scope'] == scope or name in archives)
+        undated = {name for name, date in dates.items() if not date}
+        recent = sorted(dates.keys() - undated, key=lambda name: (dates[name], name))[-limit:]
+        skipped = dates.keys() - set(recent)
+        open_archives((set(recent) & archives.keys()) - seals.keys() - damaged.keys())
+    history = _ordered(history)
+    known_runs = combined()
+    complete = {record['id']: record['complete'] for record in history}
+    started = {name: row['started'] for name, row in headers.items()}
+    cited, unknown_scopes = ([], []) if limit is not None else _cited_elsewhere(store, index_path, archives.keys(), reads)
+    held = _dependencies(known_runs, cited)
+    # An archive that cannot be read may hold a defect, a deferral or a confirmation that rests on any other run.
+    certain = not damaged and not lost and not unknown_scopes and limit is None
 
     runs, unidentified = [], []
     for name in sorted(names - skipped):
         known = name in archives or name in lost
-        journal = opened.get(name) or _read_journal(store / (name + '.json'), journals.get(name))
+        journal = opened.get(name) or _read_journal(store / (name + '.json'), journals.get(name), reads)
         if journal['scope'] != scope and not known and journal['scope'] is not None:
             continue
         info = bundles.get(name)
@@ -566,7 +821,7 @@ def inspect_runs(project, scope, *, quick=False, limit=None):
             elif links:
                 evidence['report'] = 'corrupt'
             elif state and evidence['journal'] != 'corrupt':
-                evidence['report'], differences = _check_report(reports / name, journal['pins'])
+                evidence['report'], differences = _check_report(reports / name, journal['pins'], reads)
                 issues += differences
         if name in damaged:
             issues.append(damaged[name])
@@ -591,11 +846,17 @@ def inspect_runs(project, scope, *, quick=False, limit=None):
                          bytes=sizes | dict(total=total), evidence=evidence, issues=issues, preserve=preserve,
                          compressible=False if preserve or not intact else True if certain else None))
     runs.sort(key=lambda row: (row['started'] or '', row['id']))
+    unclosed = [dict(id=name, started=(journal['state'] or {}).get('started'),
+                     purpose=((journal['state'] or {}).get('plan') or {}).get('purpose') or 'unknown',
+                     status='active' if name == active else
+                     'abandoned' if os.path.lexists(reports / name / 'interrupted.md') else 'unsealed')
+                for name, journal in opened.items() if journal['scope'] == scope and name not in archives]
 
-    index = _index_state(index_bytes, listed, archives, seals, damaged, lost)
+    index = _index_state(index_bytes, rows, archives, seals, damaged, lost)
     totals = {part: sum(row['bytes'][part] or 0 for row in runs) for part in PARTS}
     totals.update(index=index_bytes or 0, total=sum(totals.values()) + (index_bytes or 0))
-    unavailable = {run: reasons for run, reasons in held.items() if run not in seals}
+    trusted = headers.keys() - damaged.keys() - set(lost)
+    unavailable = {run: reasons for run, reasons in held.items() if run not in trusted | elsewhere}
     monthly = {}
     for row in runs:
         month = _month(row['started'])
@@ -604,6 +865,11 @@ def inspect_runs(project, scope, *, quick=False, limit=None):
     unpriced.update((row['id'], None) for row in unidentified if not row['active'])
     window = [record for record in history if record['id'] not in skipped]
     warnings = _warnings(runs, index, damaged, unidentified, unavailable)
+    if foreign := sorted(held.keys() & elsewhere):
+        warnings.append(f"다른 범위에서 종료한 실행을 근거로 씀: {', '.join(foreign)}. 그 저널과 보고서도 함께 보존한다.")
+    if unknown_scopes:
+        warnings.append(f"색인을 확인할 수 없는 다른 범위가 있음: {', '.join(unknown_scopes)}. 그 범위가 이 실행을 근거로 "
+                        '쓰는지 알 수 없어 압축 가능 여부를 확정하지 않는다.')
     if undated:
         warnings.append(f"시작 시각을 알 수 없어 최근 실행에서 제외함: {', '.join(sorted(undated))}. 이번에 대조하지 않았다.")
     if limit is None:
@@ -614,13 +880,14 @@ def inspect_runs(project, scope, *, quick=False, limit=None):
     else:
         warnings += _partial_warnings()
     return dict(
-        as_of=as_of, scope=scope,
-        selection=_selection('full' if limit is None else 'limit', limit, history, len(archives.keys() | set(lost)),
-                             len(window), skipped, undated),
+        as_of=as_of, scope=scope, **_named(known_runs),
+        selection=_selection('full' if limit is None else 'limit', limit, known_runs, len(archives.keys() | set(lost)),
+                             len(window), skipped, recovery, undated),
         runs=runs, totals=totals, monthly=monthly, growth=_growth(runs), index=index, unidentified=unidentified,
-        indicators=_indicators(window, history, omitted=sorted(skipped), unpriced=unpriced,
+        samples=_samples(headers, unclosed),
+        indicators=_indicators(window, known_runs, omitted=sorted(skipped), unpriced=unpriced,
                                abandoned=[row['id'] for row in runs if row['status'] == 'abandoned']),
-        warnings=warnings)
+        warnings=warnings, reads=reads.result())
 
 
 def _warnings(runs, index, damaged, unidentified, unavailable):

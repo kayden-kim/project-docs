@@ -3,8 +3,9 @@
     history/<scope digest>/<run>.json   one sealed archive per closed run; never deleted, the only source of truth
     history/<scope digest>.json         index derived from the archives; rebuilt whenever it is missing or damaged
 
-The index pins every archive it has folded in and keeps what later runs still need: the latest RECENT runs, the last
-complete run of each environment, every change of a defect, the deferrals in force and failures nobody has cleared.
+The index pins every archive it has folded in, with a header of when the run took place, why and how it went. It also
+keeps what later runs still need: the latest RECENT runs, the last complete run of each environment, every change of a
+defect, the deferrals in force and failures nobody has cleared.
 An archive is written before the index, so an interrupted close leaves an unlisted archive that the next read adds.
 """
 
@@ -18,8 +19,9 @@ from portfolio import PROBLEMS, group_observations, judge
 
 
 # Journals and archives. Version 1 archives stay readable, but they never recorded a coverage attestation.
-VERSION = 3
-INDEX = 2
+VERSION = 4
+# An index of version 2 pinned the seals without headers. The next close or read under the lock adds them.
+INDEX = 3
 RECENT = 30
 HEADER = ('id', 'environment', 'started', 'elapsed_ms', 'command_ms', 'complete')
 # `auto:` is reserved. Without the scheme it is a version 1 fingerprint of the whole tree, which cannot be compared.
@@ -33,6 +35,18 @@ def load(path):
     if record['id'] != path.stem:
         raise ValueError(f'{path}: 실행 ID 불일치')
     return record
+
+
+def run_scope(store, key):
+    """Return the scope of one run, from its sealed archive if it has one. An open run is known only to its journal."""
+    for source in sorted((store / 'history').glob(f'*/{key}.json')):
+        try:
+            scope = text(read(source)['scope'])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # The journal may still name the scope whose inspection then reports this damage.
+        if source.parent.name == digest(scope):
+            return scope
+    return load(store / (key + '.json'))['plan']['scope']
 
 
 def _paths(store, scope):
@@ -57,7 +71,7 @@ def _archived(path, scope):
     """Return (record, seal) of one verified archive."""
     item = read(path)
     version = item.get('version') if isinstance(item, dict) else None
-    if type(version) is not int or version not in (1, 2, VERSION):
+    if type(version) is not int or version not in (1, 2, 3, VERSION):
         raise ValueError(f'{path}: 이력 형식이 다릅니다. 작성한 버전의 도구로 확인하세요.')
     seal, summary = item.pop('digest'), item['summary']
     if (path.resolve() != path or item['id'] != path.stem or item['scope'] != scope or summary['id'] != item['id']
@@ -66,8 +80,30 @@ def _archived(path, scope):
     complete = item['complete'] is True
     attested = summary.get('attestations', {}) if complete and version > 1 else {}
     # Old journals pooled product and rejected trial observations. Do not carry a trial pass forward.
-    observations = _verdicts(summary) if version == VERSION else []
+    observations = _verdicts(summary) if version > 2 else []
     return dict(summary, complete=complete, attestations=attested, observations=observations), seal
+
+
+def _header(record, seal):
+    """What a view over every closed run needs without opening the archives. None was never recorded."""
+    facts = record.get('operations') or {}
+
+    def count(rows, key):
+        return None if rows is None else {value: [row[key] for row in rows].count(value)
+                                          for value in sorted({row[key] for row in rows})}
+
+    return dict(
+        seal=seal, **{key: record[key] for key in ('started', 'elapsed_ms', 'command_ms', 'complete')},
+        purpose=facts.get('purpose'), decisions=count(facts.get('changes'), 'decision'),
+        incidents=count(facts.get('incidents'), 'outcome'),
+        **{key: facts.get(key) for key in ('interruptions', 'resumes', 'commands')})
+
+
+def _headers(index):
+    """Map every listed run to its header. A run listed by an older index has only what its retained record tells."""
+    retained = {record['id']: record for record in [*index['records'], *([index['last']] if index['last'] else [])]}
+    return {name: row if 'started' in row else _header(retained.get(name) or dict.fromkeys(HEADER), row['seal'])
+            for name, row in index['runs'].items()}
 
 
 def _compact(records):
@@ -122,13 +158,16 @@ def _compact(records):
     return kept
 
 
-def _read_index(path, scope):
+def _read_index(path, scope=None):
+    """Return the index of this scope, or of whichever scope the file names. An unusable file gives an empty one."""
     try:
         index = read(path)
     except (FileNotFoundError, ValueError):
         index = None
     if (isinstance(index, dict) and index.pop('digest', None) == digest(index)
-            and index['version'] == INDEX and index['scope'] == scope):
+            and index['version'] in (2, INDEX) and scope in (None, index['scope'])):
+        if index['version'] == 2:
+            index.update(version=INDEX, runs={name: dict(seal=seal) for name, seal in index['runs'].items()})
         return index
     return dict(version=INDEX, scope=scope, runs={}, records=[], last=None)
 
@@ -138,7 +177,7 @@ def _save_index(path, index):
 
 
 def _fold(store, scope, current):
-    """Return (index, added) covering every closed run except `current`, reading only archives it does not list."""
+    """Return (index, changed) covering every closed run except `current`, reading only archives it does not list."""
     folder, path = _paths(store, scope)
     index = _read_index(path, scope)
     runs, last = index['runs'], index['last']
@@ -152,6 +191,16 @@ def _fold(store, scope, current):
         return sorted((_archived(folder / (name + '.json'), scope) for name in ids),
                       key=lambda item: (item[0]['started'], item[0]['id']))
 
+    def check(items):
+        if changed := [record['id'] for record, seal in items if runs.get(record['id'], dict(seal=seal))['seal'] != seal]:
+            raise ValueError(f'집계한 뒤 이력 원본이 바뀌었습니다: {changed}')
+
+    bare = {name for name, row in runs.items() if 'started' not in row}
+    if bare:
+        older = collect(bare & names)
+        check(older)
+        # A listed run whose archive is gone keeps its seal and its retained record; its loss stays visible.
+        index['runs'] = runs = _headers(index) | {record['id']: _header(record, seal) for record, seal in older}
     added = collect(names - runs.keys())
     known = [*index['records'], *([last] if last else [])]
     if current in runs or added and known and added[0][0]['started'] < known[-1]['started']:
@@ -159,20 +208,19 @@ def _fold(store, scope, current):
         if missing := sorted(runs.keys() - names - {current}):
             raise ValueError(f'이력을 다시 집계할 원본이 없습니다: {missing}')
         added, known = collect(names), []
-        if changed := [record['id'] for record, seal in added if runs.get(record['id'], seal) != seal]:
-            raise ValueError(f'집계한 뒤 이력 원본이 바뀌었습니다: {changed}')
+        check(added)
         runs.clear()
     if added:
         known += [record for record, _ in added]
-        runs.update((record['id'], seal) for record, seal in added)
+        runs.update((record['id'], _header(record, seal)) for record, seal in added)
         index.update(records=_compact(known[:-1]), last=known[-1])
-    return index, bool(added)
+    return index, bool(added or bare)
 
 
 def history(store, scope, current):
     """Return the retained records from oldest to newest. Caller holds the worktree lock."""
-    index, added = _fold(store, scope, current)
-    if added:
+    index, changed = _fold(store, scope, current)
+    if changed:
         _save_index(_paths(store, scope)[1], index)
     return [*index['records'], *([index['last']] if index['last'] else [])]
 
@@ -261,15 +309,24 @@ def update_notes(state, notes):
             changes[field] = rows
             continue
         if field == 'realized':
-            required = {'saved_ms', 'evidence'}
-            if (field in state or not isinstance(rows, dict) or rows.keys() not in (required, required | {'start', 'end'})
+            required, period = {'saved_ms', 'evidence'}, {'start', 'end'}
+            if (field in state or not isinstance(rows, dict)
+                    or not (rows.keys() == required
+                            or required | period <= rows.keys() <= required | period | {'deployed', 'changes'})
                     or type(rows['saved_ms']) is not int):
-                raise ValueError('실제 절감량은 독립된 근거와 함께 한 번만 기록합니다.')
+                raise ValueError('실제 절감량은 독립된 근거와 함께 한 번만 기록합니다. '
+                                 'deployed와 changes는 start·end가 있을 때만 붙입니다.')
             text(rows['evidence'])
             if 'start' in rows:
                 start, end = (datetime.fromisoformat(text(rows[key])) for key in ('start', 'end'))
                 if not (start.tzinfo and end.tzinfo and start < end <= datetime.fromisoformat(state['started'])):
                     raise ValueError('절감 기간은 시간대가 있고 이번 실행 전에 끝난 구간이어야 합니다.')
+                if 'deployed' in rows:
+                    deployed = datetime.fromisoformat(text(rows['deployed']))
+                    if not deployed.tzinfo or deployed > start:
+                        raise ValueError('실제 반영 시각은 시간대가 있고 절감 기간의 시작보다 늦지 않아야 합니다.')
+                if 'changes' in rows and not ids(rows['changes']):
+                    raise ValueError('절감을 귀속할 채택 변경 ID를 지정하세요.')
             changes[field] = rows
             continue
         if field == 'incidents':

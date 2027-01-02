@@ -4,7 +4,7 @@ from itertools import groupby
 import re
 
 from comparison import cell as text
-from portfolio import COVERAGE, DEFECTS, KINDS, LAYERS, MIN_SAMPLES, MODES, OPERATING, OUTCOMES, PROBLEMS
+from portfolio import ACTIONS, COVERAGE, DEFECTS, KINDS, LAYERS, MIN_SAMPLES, MODES, OPERATING, OUTCOMES, PROBLEMS
 
 
 VERDICTS = OUTCOMES | {'expected_failure': '예상된 실패 (통과 아님)', 'skipped': '건너뜀 포함',
@@ -27,20 +27,32 @@ def sequence(observations):
     return ('첫 결과 누락 → ' if observations[0]['mode'] == 'retry' else '') + ' → '.join(steps)
 
 
+def advice(row):
+    step = row['recommendation']
+    missing = f" · 미확인: {', '.join(step['missing'])}" if step['missing'] else ''
+    return f"  - 권장: {ACTIONS[step['action']]} · {text(step['reason'])}{missing}"
+
+
+def unranked(row):
+    return row['kind'] == 'cost' and row['frequency'] is None and row['recommendation']['action'] != 'oracle'
+
+
 def candidate_lines(data):
     lines = ['## 다음 후보', '']
     if data['candidates']:
-        rows = [['순위 없음' if row['kind'] == 'cost' and row['frequency'] is None else str(index),
+        rows = [['순위 없음' if unranked(row) else str(index),
                  KINDS[row['kind']], text(row['id']),
                  text(row['reason']) + (' (보류 뒤 조건 변경)' if row['reopened'] else ''),
                  *('미확인' if row[key] is None else f'{row[key]:,}'
                    for key in ('frequency', 'daily_critical_ms', 'daily_wall_ms', 'setup_ms'))]
                 for index, row in enumerate(data['candidates'], 1)]
         lines += table(['순서', '종류', 'ID', '이유', '하루 횟수', '하루 완료 지연 ms', '하루 실행 ms', '회당 준비 ms'], rows)
-        lines += ['', '완료 지연과 준비 시간은 실행 시간에 포함된 값이다. 서로 더하지 않는다.', '', '### 순서의 근거', '',
-                  *(f"- **{text(row['id'])}**: {text(' · '.join(row['rationale']))}" for row in data['candidates']), '',
+        lines += ['', '완료 지연과 준비 시간은 실행 시간에 포함된 값이다. 서로 더하지 않는다.', '', '### 순서와 권장 조치의 근거', '',
+                  *(line for row in data['candidates'] for line in (
+                      f"- **{text(row['id'])}**: {text(' · '.join(row['rationale']))}", advice(row))), '',
                   '실패·반례와 검증 누락은 확인한 결함, 고유 조건, 반복 비용 순으로 비교한다. '
-                  '반복 비용 후보는 비용부터 비교하고, 비용이 같을 때만 결함과 조건을 본다. 미확인은 0으로 보지 않고 뒤에 둔다. '
+                  '반복 비용 후보는 검출력이나 판정이 부실하다는 근거가 있으면 앞에 두고, 나머지는 비용부터 비교한다. '
+                  '비용이 같을 때만 결함과 조건을 본다. 미확인은 0으로 보지 않고 뒤에 둔다. '
                   '시험 수는 효과의 근거로 쓰지 않는다. 1개당 비용은 후보끼리 비교하는 값이며 앞으로 결함을 찾을 확률이 아니다.']
     else:
         lines.append('새로 진행할 후보가 없다.')

@@ -1,0 +1,256 @@
+{
+  "revision": "tools-v1",
+  "inventory_hash": "6ff071a7e3af6e4d6cf3badaa61c7979a9b20a8683c802ca05eee24fbc53002d",
+  "results": {},
+  "properties": {
+    "ledger/kotest": {
+      "status": "failed",
+      "collected": 1,
+      "executed": 1,
+      "skipped": 0,
+      "tool_observations": {
+        "java_version": "19.0.2"
+      },
+      "reason": "테스트 1개 실패; JUnit 요약에 실패 또는 제외된 테스트가 있습니다",
+      "replay": "python tests/native/jvm/maven_junit.py tests/native/jvm/kotlin/pom.xml {report}\nkeys=[1, 1] seed=20270101",
+      "evidence": ".work/reports/formal/properties/1.log",
+      "run": {
+        "id": "18d6310419b54f54aace7ac871ba2fe3",
+        "at": "2027-01-02T13:14:08.544039+00:00",
+        "revision": "tools-v1",
+        "scope": "properties",
+        "origin": "executed",
+        "observed": false,
+        "input_hash": "0a28058eb0c8950331d883a14567fda2aa864af7acef42f8eb9acd174de9c452",
+        "sources_hash": "8398948c619f2d3b24f1ba41a942b2530e3756ae5af52eadef23bbfc5faa3056",
+        "log_hash": "e38ee96ceb54710d3934693a3e485608ac9a5963f98f0481aa1fc80d28444d3a",
+        "duration_ms": 13726.132,
+        "spawn_ms": 22.835,
+        "batch_id": "18d6310419b54f54aace7ac871ba2fe3",
+        "workload": {
+          "cases": 1,
+          "rejected": 0,
+          "class_hits": {
+            "duplicate": 1,
+            "retry": 1
+          },
+          "sequence_limit": 4,
+          "max_sequence": 2,
+          "setup_ns": 545300,
+          "judge_ns": 362600,
+          "test_cases": {
+            "example.LedgerTest.acceptsEachKeyOnce": 1
+          },
+          "test_class_hits": {
+            "example.LedgerTest.acceptsEachKeyOnce": {
+              "duplicate": 1,
+              "retry": 1
+            }
+          }
+        }
+      }
+    },
+    "ledger/rapid": {
+      "status": "failed",
+      "collected": 1,
+      "executed": 1,
+      "skipped": 0,
+      "reason": "테스트 1개 실패",
+      "replay": "go test ./...\nexample/ledger::TestAcceptsEachKeyOnce: seed=41 minimal=[1 1]",
+      "evidence": ".work/reports/formal/properties/2.log",
+      "run": {
+        "id": "18d6310419b54f54aace7ac871ba2fe3",
+        "at": "2027-01-02T13:14:22.303140+00:00",
+        "revision": "tools-v1",
+        "scope": "properties",
+        "origin": "executed",
+        "observed": false,
+        "input_hash": "0a7f7ba278e7338fb3929e50a3a26602bfc9b89185cddc2e0a5596e4aa0cd954",
+        "sources_hash": "8398948c619f2d3b24f1ba41a942b2530e3756ae5af52eadef23bbfc5faa3056",
+        "log_hash": "ec4f4be43d3c4b8636c20cd05321df1817a1645387161e2e1090b9ff03870c69",
+        "duration_ms": 3061.071,
+        "spawn_ms": 21.022,
+        "batch_id": "18d6310419b54f54aace7ac871ba2fe3",
+        "workload": {
+          "cases": 2,
+          "class_hits": {
+            "duplicate": 1,
+            "retry": 1
+          },
+          "generation_ns": 0,
+          "judge_ns": 0,
+          "max_sequence": 2,
+          "rejected": 0,
+          "sequence_limit": 8,
+          "setup_ns": 0,
+          "test_cases": {
+            "example/ledger::TestAcceptsEachKeyOnce": 2
+          },
+          "test_class_hits": {
+            "example/ledger::TestAcceptsEachKeyOnce": {
+              "duplicate": 1,
+              "retry": 1
+            }
+          }
+        }
+      }
+    },
+    "ledger/proptest": {
+      "status": "failed",
+      "collected": 1,
+      "executed": 1,
+      "skipped": 0,
+      "tool_observations": {
+        "cargo_fresh": 26,
+        "cargo_rebuilt": 1
+      },
+      "reason": "테스트 1개 실패",
+      "replay": "cargo test --offline --test sequence\nrepeated_insert seed=41 minimal=[2, 2]",
+      "evidence": ".work/reports/formal/properties/3.log",
+      "run": {
+        "id": "18d6310419b54f54aace7ac871ba2fe3",
+        "at": "2027-01-02T13:14:25.386368+00:00",
+        "revision": "tools-v1",
+        "scope": "properties",
+        "origin": "executed",
+        "observed": false,
+        "input_hash": "0dd7cb4dd25258bb15bb4912c1d00113cf983c4a6eeae6a140ff1dabc12f2561",
+        "sources_hash": "8398948c619f2d3b24f1ba41a942b2530e3756ae5af52eadef23bbfc5faa3056",
+        "log_hash": "6b86dc41fdcb47f859467d73c67b34cd70e2c9bb003e2180ba6ffb5bd8626e4f",
+        "duration_ms": 1884.152,
+        "spawn_ms": 18.609,
+        "batch_id": "18d6310419b54f54aace7ac871ba2fe3",
+        "workload": {
+          "cases": 1,
+          "class_hits": {
+            "duplicate": 1,
+            "retry": 0
+          },
+          "judge_ns": 30300,
+          "max_sequence": 4,
+          "rejected": 0,
+          "sequence_limit": 8,
+          "setup_ns": 10500,
+          "test_cases": {
+            "repeated_insert": 1
+          },
+          "test_class_hits": {
+            "repeated_insert": {
+              "duplicate": 1,
+              "retry": 0
+            }
+          }
+        }
+      }
+    }
+  },
+  "selection": {
+    "mode": "all",
+    "groups": [
+      "properties"
+    ]
+  },
+  "metrics": {
+    "collect_ms": 163.429,
+    "plan_ms": 53.241,
+    "execute_ms": 18750.221,
+    "recheck_ms": 172.08,
+    "files": 24,
+    "hashed_files": 23,
+    "hashed_bytes": 209152,
+    "shared_snapshot": false,
+    "recheck_collect_ms": 123.894,
+    "recheck_hashed_files": 23,
+    "recheck_hashed_bytes": 209152,
+    "executed": 3,
+    "reused": 0,
+    "excluded": 0,
+    "reuse_percent": null,
+    "target": null,
+    "selection_percent": 100.0,
+    "elapsed_ms": 19141.545,
+    "jobs": 1,
+    "serial": [],
+    "timeline": {
+      "ledger/kotest": {
+        "start_ms": 0.91,
+        "end_ms": 13759.47
+      },
+      "ledger/rapid": {
+        "start_ms": 13759.477,
+        "end_ms": 16842.574
+      },
+      "ledger/proptest": {
+        "start_ms": 16842.585,
+        "end_ms": 18750.211
+      }
+    },
+    "reasons": {
+      "properties": "구현 속성 테스트"
+    },
+    "unclassified_changes": [],
+    "input_cost": {
+      "collect": {
+        "list_ms": 134.722,
+        "read_wall_ms": 28.707,
+        "unclassified": {
+          "files": 4,
+          "bytes": 84908,
+          "work_ms": 1.131
+        },
+        "other": {
+          "files": 19,
+          "bytes": 124244,
+          "work_ms": 27.576
+        }
+      },
+      "recheck": {
+        "list_ms": 119.842,
+        "read_wall_ms": 4.053,
+        "unclassified": {
+          "files": 4,
+          "bytes": 84908,
+          "work_ms": 0.88
+        },
+        "other": {
+          "files": 19,
+          "bytes": 124244,
+          "work_ms": 3.172
+        }
+      },
+      "unclassified": {
+        "files": 4,
+        "bytes": 84908,
+        "changed": null,
+        "rerun": null,
+        "paths": [
+          {
+            "path": "scripts",
+            "files": 3,
+            "bytes": 84904,
+            "changed": null,
+            "registered": 2,
+            "collect_work_ms": 0.836,
+            "recheck_work_ms": 0.649
+          },
+          {
+            "path": "tests/native/jvm/kotlin/.mvn",
+            "files": 1,
+            "bytes": 4,
+            "changed": null,
+            "registered": 0,
+            "collect_work_ms": 0.295,
+            "recheck_work_ms": 0.231
+          }
+        ],
+        "omitted": {
+          "paths": 0,
+          "files": 0,
+          "bytes": 0,
+          "changed": null
+        }
+      }
+    },
+    "plan_hash": "8e7bc2818bd2400a4722cb2e02ec6ccae67f14959175136b622c389d7fb0ff42"
+  }
+}

@@ -1,0 +1,120 @@
+{
+  "captured": "2027-01-02",
+  "about": "Reports that real property and fuzz runners wrote for the small defects beside them, and what the JUnit Platform lists for dynamic tests. Commands ran on Windows 11 in a fresh copy of each folder that held the sources only, without network access, unless a note names another folder. test_maintenance_extended_native.py names the expected verdicts.",
+  "edits": [
+    "The folder of a run became /work, the Go module cache /mod and the Go installation /go.",
+    "The contents of <properties> were removed, because Surefire lists the whole environment there.",
+    "The <system-out> of the Kotest reports was removed. It repeats the failure and lists every shrink step.",
+    "Only the first two frames of a longer stack trace were kept. In go test -json, where each line is an event, the events of the other frames were removed.",
+    "Line endings became LF. Nothing else was changed."
+  ],
+  "captures": [
+    {
+      "tool": "Kotest Property 6.3.0, JUnit 5.13.4, Maven Surefire 3.5.6",
+      "environment": "Kotlin 2.4.21, Maven 3.9.16, JDK 19.0.2",
+      "sources": ["kotest/DiscountPropertyTest.kt"],
+      "runs": [
+        {
+          "command": "python tests/native/jvm/maven_junit.py kotest/pom.xml kotest/report.xml",
+          "reports": ["kotest/report.xml"]
+        },
+        {
+          "command": "DISCOUNT_SEED=2211845163272129494 python tests/native/jvm/maven_junit.py kotest/pom.xml kotest/replay.xml",
+          "reports": ["kotest/replay.xml"]
+        }
+      ],
+      "note": "pom.xml is a copy of tests/native/jvm/kotlin/pom.xml, the test is below src/test/kotlin/example, and .mvn/maven.config holds -o. MAVEN_HOME and MAVEN_REPO named an existing local Maven and repository. JAVA_TOOL_OPTIONS moved user.home to an empty folder. The commands run from the repository root. The seed is the one that the first report prints."
+    },
+    {
+      "tool": "pgregory.net/rapid 1.3.0",
+      "environment": "Go 1.27.4",
+      "sources": ["rapid/go.mod", "rapid/go.sum", "rapid/discount_test.go"],
+      "runs": [
+        {
+          "command": "go test -json ./... > report.jsonl",
+          "reports": [
+            "rapid/report.jsonl",
+            "rapid/testdata/rapid/TestViolated/TestViolated-20270102221203-16540.fail"
+          ]
+        },
+        {
+          "command": "go test -json -run=^TestViolated$ -rapid.failfile=testdata/rapid/TestViolated/TestViolated-20270102221203-16540.fail > replay.jsonl",
+          "reports": ["rapid/replay.jsonl"]
+        }
+      ],
+      "note": "Rapid wrote the fail file in the first run. The one of TestCrashes is not kept."
+    },
+    {
+      "tool": "go test -fuzz",
+      "environment": "Go 1.27.4",
+      "sources": ["fuzz/go.mod", "fuzz/label_test.go"],
+      "runs": [
+        {
+          "command": "go test -json -fuzz=^FuzzPasses$ -run=^$ -fuzztime=500x -parallel=1 > passes.jsonl",
+          "reports": ["fuzz/passes.jsonl"]
+        },
+        {
+          "command": "go test -json -fuzz=^FuzzViolated$ -run=^$ -fuzztime=20s -parallel=1 > violated.jsonl",
+          "reports": ["fuzz/violated.jsonl", "fuzz/testdata/fuzz/FuzzViolated/d29f270a982e6001"]
+        },
+        {
+          "command": "go test -json -fuzz=^FuzzCrashes$ -run=^$ -fuzztime=20s -parallel=1 > crashes.jsonl",
+          "reports": ["fuzz/crashes.jsonl", "fuzz/testdata/fuzz/FuzzCrashes/d29f270a982e6001"]
+        },
+        {
+          "command": "go test -json ./... > replay.jsonl",
+          "reports": ["fuzz/replay.jsonl"]
+        }
+      ],
+      "note": "GOCACHE was a new folder, so no earlier fuzz corpus took part. scripts/formal_native.py refuses -fuzz, so no receipt counts these inputs."
+    },
+    {
+      "tool": "proptest 1.9.0, cargo-nextest 0.9.152",
+      "environment": "Rust 1.100.0, rand 0.9.5",
+      "sources": ["proptest/Cargo.toml", "proptest/nextest.toml", "proptest/src/lib.rs"],
+      "runs": [
+        {
+          "command": "cargo nextest run --offline --config-file nextest.toml --test-threads=1",
+          "reports": ["proptest/report.xml", "proptest/proptest-regressions/lib.txt"]
+        },
+        {
+          "command": "cargo nextest run --offline --config-file nextest.toml --test-threads=1",
+          "reports": ["proptest/replay.xml"]
+        }
+      ],
+      "note": "nextest writes target/nextest/default/junit.xml. All tests of a file share its regression file, so the later ones already failed on the input that crashes had saved, after 0 successes. The second run replays that file."
+    },
+    {
+      "tool": "JUnit Platform Launcher 1.13.4, JUnit 5.13.4, Maven Surefire 3.5.6",
+      "environment": "JDK 19.0.2, Maven 3.9.16",
+      "sources": ["factory/DiscountFactoryTest.java", "factory/PlatformListing.java"],
+      "runs": [
+        {
+          "command": "java -cp <classes and JUnit jars> PlatformListing example.DiscountFactoryTest > platform.jsonl",
+          "reports": ["factory/platform.jsonl"]
+        },
+        {
+          "command": "python tests/native/jvm/maven_junit.py factory/pom.xml factory/report.xml",
+          "reports": ["factory/report.xml"]
+        }
+      ],
+      "note": "pom.xml is a copy of tests/native/jvm/java/pom.xml, the test is below src/test/java/example, and .mvn/maven.config holds -o. Only the first command uses PlatformListing.java. The ConsoleLauncher was not in the local cache, so this program prints what the same Launcher API returns."
+    },
+    {
+      "tool": "scripts/formal.py with scripts/formal_native.py",
+      "environment": "Kotest Property 6.3.0 on JDK 19.0.2, Rapid 1.3.0 on Go 1.27.4, proptest 1.9.0 on Rust 1.100.0",
+      "sources": [],
+      "runs": [
+        {
+          "command": "python scripts/formal.py --scope properties",
+          "reports": ["receipts/passed.json"]
+        },
+        {
+          "command": "python scripts/formal.py --scope properties",
+          "reports": ["receipts/failed.json"]
+        }
+      ],
+      "note": "One project held tests/native/jvm/kotlin, tests/native/go and tests/native/sequence.rs with its support module, each registered as one generated check. Python had jsonschema 4.25.1, and .mvn/maven.config beside the Kotlin pom.xml held -o. The tests count their own cases through FORMAL_PARTS. Before the second run the product forgot the repeated key: `keys.add(key) || true` in Ledger.kt, `l.keys[key] = false` in ledger.go and `(seen.insert(*key) || true) == first` in sequence.rs."
+    }
+  ]
+}

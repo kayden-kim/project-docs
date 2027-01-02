@@ -1,0 +1,47 @@
+<?xml version='1.0' encoding='utf-8'?>
+<testsuites xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><testsuite xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report.xsd" version="3.0.2" name="example.DiscountPropertyTest" time="0.708" tests="4" errors="1" skipped="0" failures="2" flakes="0">
+  <properties />
+  <testcase name="starved" classname="example.DiscountPropertyTest" time="0.165">
+    <error message="Percentage of discarded inputs (100%) exceeds max (20%). Adjust your generators to increase the probability of an acceptable value, or increase the max discard percentage in property test config." type="io.kotest.property.MaxDiscardPercentageException">io.kotest.property.MaxDiscardPercentageException: Percentage of discarded inputs (100%) exceeds max (20%). Adjust your generators to increase the probability of an acceptable value, or increase the max discard percentage in property test config.
+	at io.kotest.property.AssumptionsKt.checkMaxDiscards(assumptions.kt:36)
+	at io.kotest.property.internal.Proptest_onSuccessKt.onSuccess(proptest.onSuccess.kt:20)
+</error>
+  </testcase>
+  <testcase name="passes" classname="example.DiscountPropertyTest" time="0.11" />
+  <testcase name="crashes" classname="example.DiscountPropertyTest" time="0.299">
+    <failure message="Property failed after 4 attempts&#10;&#10; Arg 0: 510 (shrunk from 552)&#10;&#10;Repeat this test by using seed 2211845163272129494&#10;Shrink paths: [[5, 5, 5, 5, 5, 5, 5, 5, 8]]&#10;&#10;Caused by IndexOutOfBoundsException: Index 51 out of bounds for length 51" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: 
+Property failed after 4 attempts
+
+	Arg 0: 510 (shrunk from 552)
+
+Repeat this test by using seed 2211845163272129494
+Shrink paths: [[5, 5, 5, 5, 5, 5, 5, 5, 8]]
+
+Caused by IndexOutOfBoundsException: Index 51 out of bounds for length 51
+	at io.kotest.property.internal.Errors_jvmKt.createPropertyAssertionError(errors.jvm.kt:14)
+	at io.kotest.property.internal.ErrorsKt.propertyAssertionError(errors.kt:70)
+Caused by: java.lang.IndexOutOfBoundsException: Index 51 out of bounds for length 51
+	at java.base/jdk.internal.util.Preconditions.outOfBounds(Preconditions.java:100)
+	at java.base/jdk.internal.util.Preconditions.outOfBoundsCheckIndex(Preconditions.java:106)
+	... 17 more
+</failure>
+  </testcase>
+  <testcase name="violated" classname="example.DiscountPropertyTest" time="0.06">
+    <failure message="Property failed after 4 attempts&#10;&#10; Arg 0: 510 (shrunk from 552)&#10;&#10;Repeat this test by using seed 2211845163272129494&#10;Shrink paths: [[5, 5, 5, 5, 5, 5, 5, 5, 8]]&#10;&#10;Caused by AssertionFailedError: 51 should be &lt;= 50" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: 
+Property failed after 4 attempts
+
+	Arg 0: 510 (shrunk from 552)
+
+Repeat this test by using seed 2211845163272129494
+Shrink paths: [[5, 5, 5, 5, 5, 5, 5, 5, 8]]
+
+Caused by AssertionFailedError: 51 should be &lt;= 50
+	at io.kotest.property.internal.Errors_jvmKt.createPropertyAssertionError(errors.jvm.kt:14)
+	at io.kotest.property.internal.ErrorsKt.propertyAssertionError(errors.kt:70)
+Caused by: org.opentest4j.AssertionFailedError: 51 should be &lt;= 50
+	at example.DiscountPropertyTest$violated$1$1.invokeSuspend(DiscountPropertyTest.kt:28)
+	at example.DiscountPropertyTest$violated$1$1.invoke(DiscountPropertyTest.kt)
+	... 17 more
+</failure>
+  </testcase>
+</testsuite></testsuites>

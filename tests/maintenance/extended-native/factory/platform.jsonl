@@ -1,0 +1,26 @@
+{"phase": "discovered", "type": "CONTAINER", "id": "[engine:junit-jupiter]", "name": "JUnit Jupiter"}
+{"phase": "discovered", "type": "CONTAINER", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]", "name": "DiscountFactoryTest"}
+{"phase": "discovered", "type": "TEST", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]/[method:fixed()]", "name": "fixed()"}
+{"phase": "discovered", "type": "CONTAINER", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]/[test-factory:grouped()]", "name": "grouped()"}
+{"phase": "discovered", "type": "CONTAINER", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]/[test-factory:prices()]", "name": "prices()"}
+{"phase": "registered", "type": "TEST", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]/[test-factory:prices()]/[dynamic-test:#1]", "name": "price 0"}
+{"phase": "finished", "type": "TEST", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]/[test-factory:prices()]/[dynamic-test:#1]", "name": "price 0", "status": "SUCCESSFUL"}
+{"phase": "registered", "type": "TEST", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]/[test-factory:prices()]/[dynamic-test:#2]", "name": "price 500"}
+{"phase": "finished", "type": "TEST", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]/[test-factory:prices()]/[dynamic-test:#2]", "name": "price 500", "status": "SUCCESSFUL"}
+{"phase": "registered", "type": "TEST", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]/[test-factory:prices()]/[dynamic-test:#3]", "name": "price 510"}
+{"phase": "finished", "type": "TEST", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]/[test-factory:prices()]/[dynamic-test:#3]", "name": "price 510", "status": "FAILED"}
+{"phase": "finished", "type": "CONTAINER", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]/[test-factory:prices()]", "name": "prices()", "status": "SUCCESSFUL"}
+{"phase": "finished", "type": "TEST", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]/[method:fixed()]", "name": "fixed()", "status": "SUCCESSFUL"}
+{"phase": "registered", "type": "CONTAINER", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]/[test-factory:grouped()]/[dynamic-container:#1]", "name": "low"}
+{"phase": "registered", "type": "TEST", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]/[test-factory:grouped()]/[dynamic-container:#1]/[dynamic-test:#1]", "name": "price 0"}
+{"phase": "finished", "type": "TEST", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]/[test-factory:grouped()]/[dynamic-container:#1]/[dynamic-test:#1]", "name": "price 0", "status": "SUCCESSFUL"}
+{"phase": "finished", "type": "CONTAINER", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]/[test-factory:grouped()]/[dynamic-container:#1]", "name": "low", "status": "SUCCESSFUL"}
+{"phase": "registered", "type": "CONTAINER", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]/[test-factory:grouped()]/[dynamic-container:#2]", "name": "high"}
+{"phase": "registered", "type": "TEST", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]/[test-factory:grouped()]/[dynamic-container:#2]/[dynamic-test:#1]", "name": "price 0"}
+{"phase": "finished", "type": "TEST", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]/[test-factory:grouped()]/[dynamic-container:#2]/[dynamic-test:#1]", "name": "price 0", "status": "SUCCESSFUL"}
+{"phase": "registered", "type": "TEST", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]/[test-factory:grouped()]/[dynamic-container:#2]/[dynamic-test:#2]", "name": "price 999"}
+{"phase": "finished", "type": "TEST", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]/[test-factory:grouped()]/[dynamic-container:#2]/[dynamic-test:#2]", "name": "price 999", "status": "FAILED"}
+{"phase": "finished", "type": "CONTAINER", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]/[test-factory:grouped()]/[dynamic-container:#2]", "name": "high", "status": "SUCCESSFUL"}
+{"phase": "finished", "type": "CONTAINER", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]/[test-factory:grouped()]", "name": "grouped()", "status": "SUCCESSFUL"}
+{"phase": "finished", "type": "CONTAINER", "id": "[engine:junit-jupiter]/[class:example.DiscountFactoryTest]", "name": "DiscountFactoryTest", "status": "SUCCESSFUL"}
+{"phase": "finished", "type": "CONTAINER", "id": "[engine:junit-jupiter]", "name": "JUnit Jupiter", "status": "SUCCESSFUL"}

@@ -1,0 +1,19 @@
+{"Time":"2027-01-02T22:12:48.5017922+09:00","Action":"start","Package":"label"}
+{"Time":"2027-01-02T22:12:49.2644889+09:00","Action":"run","Package":"label","Test":"FuzzViolated"}
+{"Time":"2027-01-02T22:12:49.2644889+09:00","Action":"output","Package":"label","Test":"FuzzViolated","Output":"=== RUN   FuzzViolated\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:49.2751307+09:00","Action":"output","Package":"label","Test":"FuzzViolated","Output":"fuzz: elapsed: 0s, gathering baseline coverage: 0/1 completed\n"}
+{"Time":"2027-01-02T22:12:49.6266864+09:00","Action":"output","Package":"label","Test":"FuzzViolated","Output":"fuzz: elapsed: 0s, gathering baseline coverage: 1/1 completed, now fuzzing with 1 workers\n"}
+{"Time":"2027-01-02T22:12:49.6287852+09:00","Action":"output","Package":"label","Test":"FuzzViolated","Output":"fuzz: minimizing 42-byte failing input file\n"}
+{"Time":"2027-01-02T22:12:49.6465841+09:00","Action":"output","Package":"label","Test":"FuzzViolated","Output":"fuzz: elapsed: 0s, minimizing\n"}
+{"Time":"2027-01-02T22:12:49.6465841+09:00","Action":"output","Package":"label","Test":"FuzzViolated","Output":"--- FAIL: FuzzViolated (0.38s)\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:49.6465841+09:00","Action":"output","Package":"label","Test":"FuzzViolated","Output":"    --- FAIL: FuzzViolated (0.00s)\n"}
+{"Time":"2027-01-02T22:12:49.6465841+09:00","Action":"output","Package":"label","Test":"FuzzViolated","Output":"        label_test.go:23: label \"000000\" is longer than 5\n"}
+{"Time":"2027-01-02T22:12:49.6465841+09:00","Action":"output","Package":"label","Test":"FuzzViolated","Output":"    \n"}
+{"Time":"2027-01-02T22:12:49.6465841+09:00","Action":"output","Package":"label","Test":"FuzzViolated","Output":"    Failing input written to testdata\\fuzz\\FuzzViolated\\d29f270a982e6001\n"}
+{"Time":"2027-01-02T22:12:49.6465841+09:00","Action":"output","Package":"label","Test":"FuzzViolated","Output":"    To re-run:\n"}
+{"Time":"2027-01-02T22:12:49.6465841+09:00","Action":"output","Package":"label","Test":"FuzzViolated","Output":"    go test -run=FuzzViolated/d29f270a982e6001\n"}
+{"Time":"2027-01-02T22:12:49.6465841+09:00","Action":"fail","Package":"label","Test":"FuzzViolated","Elapsed":0.38}
+{"Time":"2027-01-02T22:12:49.6465841+09:00","Action":"output","Package":"label","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:49.6595748+09:00","Action":"output","Package":"label","Output":"exit status 1\n"}
+{"Time":"2027-01-02T22:12:49.6595748+09:00","Action":"output","Package":"label","Output":"FAIL\tlabel\t1.157s\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:49.6595748+09:00","Action":"fail","Package":"label","Elapsed":1.158}

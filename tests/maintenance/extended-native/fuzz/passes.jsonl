@@ -1,0 +1,11 @@
+{"Time":"2027-01-02T22:12:45.7183163+09:00","Action":"start","Package":"label"}
+{"Time":"2027-01-02T22:12:46.739018+09:00","Action":"run","Package":"label","Test":"FuzzPasses"}
+{"Time":"2027-01-02T22:12:46.739018+09:00","Action":"output","Package":"label","Test":"FuzzPasses","Output":"=== RUN   FuzzPasses\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:46.7400704+09:00","Action":"output","Package":"label","Test":"FuzzPasses","Output":"fuzz: elapsed: 0s, gathering baseline coverage: 0/1 completed\n"}
+{"Time":"2027-01-02T22:12:47.0384824+09:00","Action":"output","Package":"label","Test":"FuzzPasses","Output":"fuzz: elapsed: 0s, gathering baseline coverage: 1/1 completed, now fuzzing with 1 workers\n"}
+{"Time":"2027-01-02T22:12:47.0593992+09:00","Action":"output","Package":"label","Test":"FuzzPasses","Output":"fuzz: elapsed: 0s, execs: 500 (1566/sec), new interesting: 0 (total: 1)\n"}
+{"Time":"2027-01-02T22:12:47.0593992+09:00","Action":"output","Package":"label","Test":"FuzzPasses","Output":"--- PASS: FuzzPasses (0.32s)\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:47.0593992+09:00","Action":"pass","Package":"label","Test":"FuzzPasses","Elapsed":0.32}
+{"Time":"2027-01-02T22:12:47.0593992+09:00","Action":"output","Package":"label","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:47.0668549+09:00","Action":"output","Package":"label","Output":"ok  \tlabel\t1.348s\n"}
+{"Time":"2027-01-02T22:12:47.0668549+09:00","Action":"pass","Package":"label","Elapsed":1.3479999999999999}

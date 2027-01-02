@@ -1,0 +1,9 @@
+[package]
+name = "discount"
+version = "0.0.0"
+edition = "2021"
+
+[dev-dependencies]
+proptest = { version = "=1.9.0", default-features = false, features = ["std"] }
+
+[workspace]

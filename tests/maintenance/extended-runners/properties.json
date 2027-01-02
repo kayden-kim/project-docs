@@ -1,0 +1,486 @@
+{
+  "revision": "extended-runners-v1",
+  "inventory_hash": "daa82d82d9b9c5f1cc66525041860545c4752208ad3d26ec22d87de1dea29037",
+  "results": {},
+  "properties": {
+    "hypothesis/shrinks": {
+      "status": "failed",
+      "collected": 1,
+      "executed": 1,
+      "skipped": 0,
+      "replay": "checks.py::WalletTest.test_shrinks\nAssertionError: -1 not greater than or equal to 0 : balance is negative",
+      "tool_observations": {
+        "python_version": "3.13.2"
+      },
+      "evidence": ".work/reports/formal/properties/1.log",
+      "run": {
+        "id": "5f4f2b1aaeb14739874341dab2d22d77",
+        "at": "2027-01-02T13:27:25.616951+00:00",
+        "revision": "extended-runners-v1",
+        "scope": "properties",
+        "origin": "executed",
+        "observed": false,
+        "input_hash": "d3d8733120b50525467c098c888b989ddb27faed13658d85e33ce069f545018b",
+        "sources_hash": "955f3dfbe2233eea93b783d14bbb97fd062ca0b4155782d2f8cd392f60e7367b",
+        "log_hash": "9107989a36c51429249973f6293c5857edce12d30f0061ba62a5eb295eaf6697",
+        "duration_ms": 1655.136,
+        "spawn_ms": 23.538,
+        "batch_id": "5f4f2b1aaeb14739874341dab2d22d77",
+        "workload": {
+          "cases": 7,
+          "rejected": 0,
+          "setup_ns": 5000,
+          "judge_ns": 9000,
+          "class_hits": {
+            "several": 3
+          },
+          "sequence_limit": 5,
+          "max_sequence": 5,
+          "test_cases": {
+            "WalletTest.test_shrinks": 7
+          },
+          "test_class_hits": {
+            "WalletTest.test_shrinks": {
+              "several": 3
+            }
+          }
+        }
+      }
+    },
+    "fast-check/shrinks": {
+      "status": "failed",
+      "collected": 1,
+      "executed": 1,
+      "skipped": 0,
+      "tool_observations": {
+        "node_version": "v26.7.0"
+      },
+      "reason": "테스트 1개 실패",
+      "replay": "node --test tests/maintenance/extended-runners/fast-check/shrinks.test.mjs\nseed=41 path=0:1 minimal=[1,10]",
+      "evidence": ".work/reports/formal/properties/2.log",
+      "run": {
+        "id": "5f4f2b1aaeb14739874341dab2d22d77",
+        "at": "2027-01-02T13:27:27.315982+00:00",
+        "revision": "extended-runners-v1",
+        "scope": "properties",
+        "origin": "executed",
+        "observed": false,
+        "input_hash": "831250545158090adaaf45f85eafbc9eb94ddf5e4cc8b22bce92863bd1854582",
+        "sources_hash": "955f3dfbe2233eea93b783d14bbb97fd062ca0b4155782d2f8cd392f60e7367b",
+        "log_hash": "c9437f52d6188ed97a13ba45645f92d45c91bc9ce809f623d3868eda6b562d5f",
+        "duration_ms": 1192.803,
+        "spawn_ms": 33.097,
+        "batch_id": "5f4f2b1aaeb14739874341dab2d22d77",
+        "workload": {
+          "cases": 1,
+          "rejected": 0,
+          "class_hits": {
+            "several": 1
+          },
+          "sequence_limit": 5,
+          "max_sequence": 2,
+          "setup_ns": 14400,
+          "judge_ns": 75100,
+          "test_cases": {
+            "tests/maintenance/extended-runners/fast-check/shrinks.test.mjs::shrinks": 1
+          },
+          "test_class_hits": {
+            "tests/maintenance/extended-runners/fast-check/shrinks.test.mjs::shrinks": {
+              "several": 1
+            }
+          }
+        }
+      }
+    },
+    "hypothesis/replays": {
+      "status": "failed",
+      "collected": 1,
+      "executed": 1,
+      "skipped": 0,
+      "replay": "checks.py::WalletTest.test_replays\nAssertionError: -1 not greater than or equal to 0 : balance is negative",
+      "tool_observations": {
+        "python_version": "3.13.2"
+      },
+      "evidence": ".work/reports/formal/properties/3.log",
+      "run": {
+        "id": "5f4f2b1aaeb14739874341dab2d22d77",
+        "at": "2027-01-02T13:27:28.544413+00:00",
+        "revision": "extended-runners-v1",
+        "scope": "properties",
+        "origin": "executed",
+        "observed": false,
+        "input_hash": "0f087c80c5c31409b2d58e6cb8212e03c9af7591d4aa1a11467959316c208b99",
+        "sources_hash": "955f3dfbe2233eea93b783d14bbb97fd062ca0b4155782d2f8cd392f60e7367b",
+        "log_hash": "8f0c0a04e49e4beb526d1b897d327faa2fcc807123332746306734240a81a031",
+        "duration_ms": 1803.968,
+        "spawn_ms": 31.331,
+        "batch_id": "5f4f2b1aaeb14739874341dab2d22d77",
+        "workload": {
+          "cases": 1,
+          "rejected": 0,
+          "setup_ns": 1900,
+          "judge_ns": 4100,
+          "class_hits": {
+            "several": 1
+          },
+          "sequence_limit": 5,
+          "max_sequence": 2,
+          "test_cases": {
+            "WalletTest.test_replays": 1
+          },
+          "test_class_hits": {
+            "WalletTest.test_replays": {
+              "several": 1
+            }
+          }
+        }
+      }
+    },
+    "fast-check/replays": {
+      "status": "failed",
+      "collected": 1,
+      "executed": 1,
+      "skipped": 0,
+      "tool_observations": {
+        "node_version": "v26.7.0"
+      },
+      "reason": "테스트 1개 실패",
+      "replay": "node --test tests/maintenance/extended-runners/fast-check/replays.test.mjs\nseed=41 path=0:1 minimal=[1,10]",
+      "evidence": ".work/reports/formal/properties/4.log",
+      "run": {
+        "id": "5f4f2b1aaeb14739874341dab2d22d77",
+        "at": "2027-01-02T13:27:30.370237+00:00",
+        "revision": "extended-runners-v1",
+        "scope": "properties",
+        "origin": "executed",
+        "observed": false,
+        "input_hash": "40084257a32363df82878cc2395c09f37b07235a1d12ae9e56b9f20d12ef2bae",
+        "sources_hash": "955f3dfbe2233eea93b783d14bbb97fd062ca0b4155782d2f8cd392f60e7367b",
+        "log_hash": "a5ae26c6915a88bc6dc1544290c48f810de81e4f0ccc94f7b84c1ce2ec8d29e8",
+        "duration_ms": 942.125,
+        "spawn_ms": 25.032,
+        "batch_id": "5f4f2b1aaeb14739874341dab2d22d77",
+        "workload": {
+          "cases": 1,
+          "rejected": 0,
+          "class_hits": {
+            "several": 1
+          },
+          "sequence_limit": 5,
+          "max_sequence": 2,
+          "setup_ns": 8600,
+          "judge_ns": 76100,
+          "test_cases": {
+            "tests/maintenance/extended-runners/fast-check/replays.test.mjs::replays": 1
+          },
+          "test_class_hits": {
+            "tests/maintenance/extended-runners/fast-check/replays.test.mjs::replays": {
+              "several": 1
+            }
+          }
+        }
+      }
+    },
+    "hypothesis/discards": {
+      "status": "passed",
+      "collected": 1,
+      "executed": 1,
+      "skipped": 0,
+      "test_ids": [
+        "WalletTest.test_discards"
+      ],
+      "tool_observations": {
+        "python_version": "3.13.2"
+      },
+      "evidence": ".work/reports/formal/properties/5.log",
+      "run": {
+        "id": "5f4f2b1aaeb14739874341dab2d22d77",
+        "at": "2027-01-02T13:27:31.336089+00:00",
+        "revision": "extended-runners-v1",
+        "scope": "properties",
+        "origin": "executed",
+        "observed": false,
+        "input_hash": "a2610e402597ccc18399eb7867b297402c15273049df848f023cc8b22f27282b",
+        "sources_hash": "955f3dfbe2233eea93b783d14bbb97fd062ca0b4155782d2f8cd392f60e7367b",
+        "log_hash": "f647b5c084b8208598fc171302bfc36c2b2a5a92e7d9917846707e571ac12d15",
+        "duration_ms": 1707.199,
+        "spawn_ms": 24.054,
+        "batch_id": "5f4f2b1aaeb14739874341dab2d22d77",
+        "workload": {
+          "cases": 50,
+          "rejected": 9,
+          "setup_ns": 35600,
+          "judge_ns": 67300,
+          "class_hits": {
+            "several": 50
+          },
+          "sequence_limit": 5,
+          "max_sequence": 5,
+          "test_cases": {
+            "WalletTest.test_discards": 50
+          },
+          "test_class_hits": {
+            "WalletTest.test_discards": {
+              "several": 50
+            }
+          }
+        }
+      }
+    },
+    "fast-check/discards": {
+      "status": "passed",
+      "collected": 1,
+      "executed": 1,
+      "skipped": 0,
+      "test_ids": [
+        "tests/maintenance/extended-runners/fast-check/discards.test.mjs::discards"
+      ],
+      "tool_observations": {
+        "node_version": "v26.7.0"
+      },
+      "evidence": ".work/reports/formal/properties/6.log",
+      "run": {
+        "id": "5f4f2b1aaeb14739874341dab2d22d77",
+        "at": "2027-01-02T13:27:33.086984+00:00",
+        "revision": "extended-runners-v1",
+        "scope": "properties",
+        "origin": "executed",
+        "observed": false,
+        "input_hash": "1bb6bb988c962c45533987a605532b817ae836e5c3757a702a66471c10e3bed2",
+        "sources_hash": "955f3dfbe2233eea93b783d14bbb97fd062ca0b4155782d2f8cd392f60e7367b",
+        "log_hash": "14d7b51e08e8a7900f2b610dc0f5b927378fd074c2505379dff952e4a7733c71",
+        "duration_ms": 990.485,
+        "spawn_ms": 23.89,
+        "batch_id": "5f4f2b1aaeb14739874341dab2d22d77",
+        "workload": {
+          "cases": 50,
+          "rejected": 10,
+          "class_hits": {
+            "several": 50
+          },
+          "sequence_limit": 5,
+          "max_sequence": 5,
+          "setup_ns": 21000,
+          "judge_ns": 99200,
+          "test_cases": {
+            "tests/maintenance/extended-runners/fast-check/discards.test.mjs::discards": 50
+          },
+          "test_class_hits": {
+            "tests/maintenance/extended-runners/fast-check/discards.test.mjs::discards": {
+              "several": 50
+            }
+          }
+        }
+      }
+    },
+    "hypothesis/exhausts": {
+      "status": "not_run",
+      "reason": "테스트 준비·실행 오류 또는 예상하지 않은 성공",
+      "collected": 1,
+      "executed": 0,
+      "skipped": 0,
+      "tool_observations": {
+        "python_version": "3.13.2"
+      },
+      "evidence": ".work/reports/formal/properties/7.log",
+      "run": {
+        "id": "5f4f2b1aaeb14739874341dab2d22d77",
+        "at": "2027-01-02T13:27:34.106689+00:00",
+        "revision": "extended-runners-v1",
+        "scope": "properties",
+        "origin": "executed",
+        "observed": false,
+        "input_hash": "7d4b164ce676611ccfb69e9045d0db18132131b062d8f90c5a04a0f854507a97",
+        "sources_hash": "955f3dfbe2233eea93b783d14bbb97fd062ca0b4155782d2f8cd392f60e7367b",
+        "log_hash": "5532e6f45e424e325532aabcc4e30cb467745c6ac5c470fe65b71b0183b40310",
+        "duration_ms": 1775.418,
+        "spawn_ms": 25.398,
+        "batch_id": "5f4f2b1aaeb14739874341dab2d22d77",
+        "workload": {
+          "cases": 0,
+          "rejected": 51,
+          "setup_ns": 0,
+          "judge_ns": 0,
+          "class_hits": {},
+          "sequence_limit": 5,
+          "max_sequence": 0,
+          "test_cases": {
+            "WalletTest.test_exhausts": 0
+          },
+          "test_class_hits": {
+            "WalletTest.test_exhausts": {}
+          }
+        }
+      }
+    },
+    "fast-check/exhausts": {
+      "status": "not_run",
+      "collected": 1,
+      "executed": 1,
+      "skipped": 0,
+      "tool_observations": {
+        "node_version": "v26.7.0"
+      },
+      "reason": "no verdict after 5001 skipped runs; 3ee57276-763e-40c8-8050-72817d83e2e9.json: 실제 판정 0건",
+      "evidence": ".work/reports/formal/properties/8.log",
+      "run": {
+        "id": "5f4f2b1aaeb14739874341dab2d22d77",
+        "at": "2027-01-02T13:27:35.927915+00:00",
+        "revision": "extended-runners-v1",
+        "scope": "properties",
+        "origin": "executed",
+        "observed": false,
+        "input_hash": "e528cbfe1c3c10019f37d13b2563339c6ea355d15bc2b95406941c4746464776",
+        "sources_hash": "955f3dfbe2233eea93b783d14bbb97fd062ca0b4155782d2f8cd392f60e7367b",
+        "log_hash": "2e98104bcbb2612228ff6eb0ee2d2b327962d285d5a17c0f3606c41737981ffd",
+        "duration_ms": 997.561,
+        "spawn_ms": 23.801,
+        "batch_id": "5f4f2b1aaeb14739874341dab2d22d77",
+        "workload": {
+          "cases": 0,
+          "rejected": 5001,
+          "class_hits": {},
+          "sequence_limit": 5,
+          "max_sequence": 0,
+          "setup_ns": 0,
+          "judge_ns": 0,
+          "test_cases": {
+            "tests/maintenance/extended-runners/fast-check/exhausts.test.mjs::exhausts": 0
+          },
+          "test_class_hits": {
+            "tests/maintenance/extended-runners/fast-check/exhausts.test.mjs::exhausts": {}
+          }
+        }
+      }
+    }
+  },
+  "selection": {
+    "mode": "all",
+    "groups": [
+      "properties"
+    ]
+  },
+  "metrics": {
+    "collect_ms": 198.243,
+    "plan_ms": 23.874,
+    "execute_ms": 11357.438,
+    "recheck_ms": 147.067,
+    "files": 26,
+    "hashed_files": 21,
+    "hashed_bytes": 208264,
+    "shared_snapshot": false,
+    "recheck_collect_ms": 137.746,
+    "recheck_hashed_files": 21,
+    "recheck_hashed_bytes": 208264,
+    "executed": 8,
+    "reused": 0,
+    "excluded": 0,
+    "reuse_percent": null,
+    "target": null,
+    "selection_percent": 100.0,
+    "elapsed_ms": 11739.943,
+    "jobs": 1,
+    "serial": [],
+    "timeline": {
+      "hypothesis/shrinks": {
+        "start_ms": 14.246,
+        "end_ms": 1713.206
+      },
+      "fast-check/shrinks": {
+        "start_ms": 1713.215,
+        "end_ms": 2941.59
+      },
+      "hypothesis/replays": {
+        "start_ms": 2941.604,
+        "end_ms": 4767.355
+      },
+      "fast-check/replays": {
+        "start_ms": 4767.363,
+        "end_ms": 5733.171
+      },
+      "hypothesis/discards": {
+        "start_ms": 5733.178,
+        "end_ms": 7483.987
+      },
+      "fast-check/discards": {
+        "start_ms": 7483.995,
+        "end_ms": 8503.665
+      },
+      "hypothesis/exhausts": {
+        "start_ms": 8503.671,
+        "end_ms": 10324.819
+      },
+      "fast-check/exhausts": {
+        "start_ms": 10324.826,
+        "end_ms": 11357.426
+      }
+    },
+    "reasons": {
+      "properties": "구현 속성 테스트"
+    },
+    "unclassified_changes": [],
+    "input_cost": {
+      "collect": {
+        "list_ms": 133.576,
+        "read_wall_ms": 64.666,
+        "unclassified": {
+          "files": 3,
+          "bytes": 767,
+          "work_ms": 8.365
+        },
+        "other": {
+          "files": 18,
+          "bytes": 207497,
+          "work_ms": 56.301
+        }
+      },
+      "recheck": {
+        "list_ms": 133.544,
+        "read_wall_ms": 4.202,
+        "unclassified": {
+          "files": 3,
+          "bytes": 767,
+          "work_ms": 0.719
+        },
+        "other": {
+          "files": 18,
+          "bytes": 207497,
+          "work_ms": 3.482
+        }
+      },
+      "unclassified": {
+        "files": 3,
+        "bytes": 767,
+        "changed": null,
+        "rerun": null,
+        "paths": [
+          {
+            "path": "tests/maintenance/extended-runners/playwright",
+            "files": 2,
+            "bytes": 746,
+            "changed": null,
+            "registered": 0,
+            "collect_work_ms": 7.352,
+            "recheck_work_ms": 0.504
+          },
+          {
+            "path": ".",
+            "files": 1,
+            "bytes": 21,
+            "changed": null,
+            "registered": 2,
+            "collect_work_ms": 1.013,
+            "recheck_work_ms": 0.215
+          }
+        ],
+        "omitted": {
+          "paths": 0,
+          "files": 0,
+          "bytes": 0,
+          "changed": null
+        }
+      }
+    },
+    "plan_hash": "d655b870c4476643d4ace70870190446d19d1e832493ce7f7f55912bb42ca5c4"
+  }
+}

@@ -2,6 +2,7 @@
 
 from statistics import median
 
+import policy
 from comparison import EXCEPTIONS, GOALS, cell, summarize
 from continuity import condition_lines, records
 from portfolio_view import markdown
@@ -34,6 +35,7 @@ def render(record, final=False, *, closed=False):
         lines.append(f'- {status} · {test} · {cell(violation)}')
     for run in record.get('red_runs', []):
         lines.append(f"- 결함 버전 회귀 확인 · {run['suite']} · {run['tree']} · {run['path']}")
+    lines.extend(recheck_lines(record))
     if selected:
         lines += [f"선택한 검증 묶음: {', '.join(selected)}", '']
     lines.extend(f'- {issue}' for issue in result['issues'])
@@ -67,14 +69,25 @@ def render(record, final=False, *, closed=False):
     return '\n'.join(lines) + '\n'
 
 
+def recheck_lines(owner):
+    for proof in owner.get('rechecks', ()):
+        yield f"- 결함 재확인 {proof['id']} · {', '.join(proof['fingerprints'])} · {proof['tree']}"
+        for run in [*(r['run'] for r in proof['replays']), *proof['runs']]:
+            yield f"  - {run['suite']} · 종료 {run['code']} · {run['path']}"
+
+
 def morning(state):
-    lines = ['# 검증 유지보수: ' + state['plan']['scope'], '',
+    lines = ['# 검증 유지보수: ' + state['plan'].get('scope_name', state['plan']['scope']), '',
              '**완료**' if state['complete'] else '**미완료 · 채택 보류**', '', state['status'], '',
              f"기준 버전: {state['revision']} · 시작 {state['started']} · 마지막 기록 {state['updated']}", '',
              markdown(state['analysis']), '', '## 변경 판정', '']
     cost = state['summary']['cost']
     lines.append('시작 시 관찰 조건 비교 기준: ' + (state['summary']['condition_base'] or '미측정'))
     lines += condition_lines(state['summary']['condition_changes'])
+    lines.extend(policy.lines(state))
+    lines.append(f"보존한 결함 버전 {len(state.get('regression_guards', {}))}개 · 이전 저널 기록 "
+                 f"{cost.get('journal_writes', 0)}회 {cost.get('journal_bytes', 0):,}바이트 · "
+                 f"보고서 지문 대조 {cost.get('report_checks', 0)}회")
     lines += [f"입력 파일 {cost.get('hashed_files', 0):,}회 · {cost.get('hashed_bytes', 0):,}바이트 · "
               f"Git {cost.get('git_calls', 0)}회 {cost.get('git_ms', 0):.1f} ms · "
               f"내용 지문 {cost.get('hash_ms', 0):.1f} ms (입력 대조에 포함)"]
@@ -120,6 +133,7 @@ def morning(state):
     if state['finals']:
         final = state['finals'][-1]
         lines += ['', '## 최초 기준과 최종 묶음', '', f"최종 입력 지문: {final['tree']}"]
+        lines.extend(recheck_lines(final))
         baseline = next((r for r in accepted(state) if r['base'] == state['initial']
                          and len(r['suites']) == len(state['plan']['suites'])), None)
         suite = [r for r in final['runs'] if r['side'] == 'final']

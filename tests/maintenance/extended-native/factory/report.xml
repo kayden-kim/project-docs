@@ -1,0 +1,21 @@
+<?xml version='1.0' encoding='utf-8'?>
+<testsuites xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><testsuite xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report.xsd" version="3.0.2" name="example.DiscountFactoryTest" time="0.1" tests="7" errors="0" skipped="0" failures="2" flakes="0">
+  <properties />
+  <testcase name="prices()[1]" classname="example.DiscountFactoryTest" time="0.019" />
+  <testcase name="prices()[2]" classname="example.DiscountFactoryTest" time="0.001" />
+  <testcase name="prices()[3]" classname="example.DiscountFactoryTest" time="0.006">
+    <failure message="discount 51 exceeds 50 ==&gt; expected: &lt;true&gt; but was: &lt;false&gt;" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: discount 51 exceeds 50 ==&gt; expected: &lt;true&gt; but was: &lt;false&gt;
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+</failure>
+  </testcase>
+  <testcase name="fixed" classname="example.DiscountFactoryTest" time="0.003" />
+  <testcase name="grouped()[1][1]" classname="example.DiscountFactoryTest" time="0.001" />
+  <testcase name="grouped()[2][1]" classname="example.DiscountFactoryTest" time="0.001" />
+  <testcase name="grouped()[2][2]" classname="example.DiscountFactoryTest" time="0.002">
+    <failure message="discount 99 exceeds 50 ==&gt; expected: &lt;true&gt; but was: &lt;false&gt;" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: discount 99 exceeds 50 ==&gt; expected: &lt;true&gt; but was: &lt;false&gt;
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+</failure>
+  </testcase>
+</testsuite></testsuites>

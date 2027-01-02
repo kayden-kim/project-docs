@@ -60,6 +60,10 @@ def records(state):
     rows.extend(item['run'] for change in state['changes'] for item in change.get('replays', ()))
     rows.extend(item['run'] for attempt in state['finals'] for item in attempt.get('replays', ()))
     rows.extend(r for attempt in state['finals'] for r in attempt['runs'])
+    for owner in (*state['changes'], *state['finals']):
+        for proof in owner.get('rechecks', ()):
+            rows.extend(proof['runs'])
+            rows.extend(item['run'] for item in proof['replays'])
     rows.sort(key=lambda r: r['sequence'])
     return rows
 

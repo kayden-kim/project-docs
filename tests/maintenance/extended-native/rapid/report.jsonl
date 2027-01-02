@@ -1,0 +1,34 @@
+{"Time":"2027-01-02T22:12:01.5788626+09:00","Action":"start","Package":"discount"}
+{"Time":"2027-01-02T22:12:03.3058939+09:00","Action":"run","Package":"discount","Test":"TestPasses"}
+{"Time":"2027-01-02T22:12:03.3058939+09:00","Action":"output","Package":"discount","Test":"TestPasses","Output":"=== RUN   TestPasses\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:03.3064144+09:00","Action":"output","Package":"discount","Test":"TestPasses","Output":"    discount_test.go:15: [rapid] OK, passed 100 tests (0s)\n"}
+{"Time":"2027-01-02T22:12:03.3064144+09:00","Action":"output","Package":"discount","Test":"TestPasses","Output":"--- PASS: TestPasses (0.00s)\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:03.3064144+09:00","Action":"pass","Package":"discount","Test":"TestPasses","Elapsed":0}
+{"Time":"2027-01-02T22:12:03.3064144+09:00","Action":"run","Package":"discount","Test":"TestViolated"}
+{"Time":"2027-01-02T22:12:03.3064144+09:00","Action":"output","Package":"discount","Test":"TestViolated","Output":"=== RUN   TestViolated\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:03.3680008+09:00","Action":"output","Package":"discount","Test":"TestViolated","Output":"    discount_test.go:23: [rapid] failed after 9 tests: discount 51 exceeds 50\n","OutputType":"error"}
+{"Time":"2027-01-02T22:12:03.3685347+09:00","Action":"output","Package":"discount","Test":"TestViolated","Output":"        To reproduce, specify -run=\"TestViolated\" -rapid.failfile=\"testdata\\\\rapid\\\\TestViolated\\\\TestViolated-20270102221203-16540.fail\" (or -rapid.seed=16475912834625206904)\n","OutputType":"error-continue"}
+{"Time":"2027-01-02T22:12:03.3685347+09:00","Action":"output","Package":"discount","Test":"TestViolated","Output":"        Failed test output:\n","OutputType":"error-continue"}
+{"Time":"2027-01-02T22:12:03.3685347+09:00","Action":"output","Package":"discount","Test":"TestViolated","Output":"    discount_test.go:24: [rapid] draw price: 510\n"}
+{"Time":"2027-01-02T22:12:03.3685347+09:00","Action":"output","Package":"discount","Test":"TestViolated","Output":"    discount_test.go:25: discount 51 exceeds 50\n"}
+{"Time":"2027-01-02T22:12:03.3685347+09:00","Action":"output","Package":"discount","Test":"TestViolated","Output":"--- FAIL: TestViolated (0.06s)\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:03.3685347+09:00","Action":"fail","Package":"discount","Test":"TestViolated","Elapsed":0.06}
+{"Time":"2027-01-02T22:12:03.3685347+09:00","Action":"run","Package":"discount","Test":"TestCrashes"}
+{"Time":"2027-01-02T22:12:03.3685347+09:00","Action":"output","Package":"discount","Test":"TestCrashes","Output":"=== RUN   TestCrashes\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:03.3776556+09:00","Action":"output","Package":"discount","Test":"TestCrashes","Output":"    discount_test.go:31: [rapid] panic after 5 tests: runtime error: index out of range [51] with length 51\n","OutputType":"error"}
+{"Time":"2027-01-02T22:12:03.3776556+09:00","Action":"output","Package":"discount","Test":"TestCrashes","Output":"        To reproduce, specify -run=\"TestCrashes\" -rapid.failfile=\"testdata\\\\rapid\\\\TestCrashes\\\\TestCrashes-20270102221203-16540.fail\" (or -rapid.seed=2369140258638670831)\n","OutputType":"error-continue"}
+{"Time":"2027-01-02T22:12:03.3776556+09:00","Action":"output","Package":"discount","Test":"TestCrashes","Output":"        Traceback:\n","OutputType":"error-continue"}
+{"Time":"2027-01-02T22:12:03.3776556+09:00","Action":"output","Package":"discount","Test":"TestCrashes","Output":"            /work/discount_test.go:32 in discount.TestCrashes.func1\n","OutputType":"error-continue"}
+{"Time":"2027-01-02T22:12:03.3776556+09:00","Action":"output","Package":"discount","Test":"TestCrashes","Output":"            /mod/pgregory.net/rapid@v1.3.0/engine.go:458 in pgregory.net/rapid.checkOnce\n","OutputType":"error-continue"}
+{"Time":"2027-01-02T22:12:03.3776556+09:00","Action":"output","Package":"discount","Test":"TestCrashes","Output":"        Failed test output:\n","OutputType":"error-continue"}
+{"Time":"2027-01-02T22:12:03.3776556+09:00","Action":"output","Package":"discount","Test":"TestCrashes","Output":"    discount_test.go:32: [rapid] draw price: 510\n"}
+{"Time":"2027-01-02T22:12:03.3776556+09:00","Action":"output","Package":"discount","Test":"TestCrashes","Output":"--- FAIL: TestCrashes (0.01s)\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:03.3776556+09:00","Action":"fail","Package":"discount","Test":"TestCrashes","Elapsed":0.01}
+{"Time":"2027-01-02T22:12:03.3776556+09:00","Action":"run","Package":"discount","Test":"TestStarved"}
+{"Time":"2027-01-02T22:12:03.3776556+09:00","Action":"output","Package":"discount","Test":"TestStarved","Output":"=== RUN   TestStarved\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:03.3851628+09:00","Action":"output","Package":"discount","Test":"TestStarved","Output":"    discount_test.go:37: [rapid] only generated 0 valid tests from 1000 total (7.5069ms)\n","OutputType":"error"}
+{"Time":"2027-01-02T22:12:03.3851628+09:00","Action":"output","Package":"discount","Test":"TestStarved","Output":"--- FAIL: TestStarved (0.01s)\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:03.3851628+09:00","Action":"fail","Package":"discount","Test":"TestStarved","Elapsed":0.01}
+{"Time":"2027-01-02T22:12:03.3851628+09:00","Action":"output","Package":"discount","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:03.3943188+09:00","Action":"output","Package":"discount","Output":"FAIL\tdiscount\t1.815s\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:03.3943188+09:00","Action":"fail","Package":"discount","Elapsed":1.8159999999999998}

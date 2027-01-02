@@ -480,13 +480,38 @@ def _command(argv, cwd, output):
     return command
 
 
+def busy(project):
+    """Probe an existing OS lock without creating a file or mistaking a stale file for an owner."""
+    path = project / LOCK
+    if path.resolve() != path:
+        raise ValueError('잠금 경로가 프로젝트 밖을 가리킵니다.')
+    try:
+        descriptor = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return False
+    try:
+        if not _try_lock(descriptor):
+            return True
+        _unlock(descriptor)
+        return False
+    finally:
+        os.close(descriptor)
+
+
+def running(marker):
+    if not marker.exists():
+        return False
+    pid = int(marker.read_text(encoding='ascii'))
+    if not 0 < pid <= 0x7fffffff:
+        raise ValueError(f'이전 검증 프로세스 종료를 확인할 수 없습니다: {pid}')
+    return _running(pid)
+
+
 def confirm_stopped(marker):
     """Called only under the worktree lock; a dead controller can leave a POSIX group."""
-    if marker.exists():
-        pid = int(marker.read_text(encoding='ascii'))
-        if not 0 < pid <= 0x7fffffff or _running(pid):
-            raise ValueError(f'이전 검증 프로세스 종료를 확인할 수 없습니다: {pid}')
-        marker.unlink()
+    if running(marker):
+        raise ValueError('이전 검증 프로세스 종료를 확인할 수 없습니다.')
+    marker.unlink(missing_ok=True)
 
 
 @contextmanager

@@ -1,0 +1,97 @@
+{
+  "captured": "2027-01-02",
+  "about": "Reports that real runners wrote for the small cases beside them. capture.py made this file and every report. Commands ran in a temporary copy of the project.",
+  "environment": "Windows 11, JDK 21.0.13.0.2",
+  "edits": [
+    "The project folder became /work, and those of the JDK, Node.js, Python and temporary files /java, /node, /python and /tmp.",
+    "These paths, and the paths below them, got forward slashes.",
+    "The host name became host.",
+    "Only the first two frames and the last one of a longer JavaScript stack trace were kept.",
+    "Line endings became LF, and trailing spaces were removed from logs. Nothing else was changed.",
+    "log_hash in a receipt is that of the log before these edits."
+  ],
+  "captures": [
+    {
+      "tool": "Hypothesis 6.179.0 on Python 3.13.2, fast-check 5.0.1 on Node.js v26.7.0",
+      "commands": [
+        "python scripts/formal.py --scope properties"
+      ],
+      "exit_codes": [
+        2
+      ],
+      "reports": [
+        "properties.json"
+      ],
+      "checks": {
+        "hypothesis/shrinks": "python scripts/formal_python.py tests/maintenance/extended-runners/hypothesis/checks.py test_shrinks",
+        "fast-check/shrinks": "python scripts/formal_native.py node -- node --test tests/maintenance/extended-runners/fast-check/shrinks.test.mjs",
+        "hypothesis/replays": "python scripts/formal_python.py tests/maintenance/extended-runners/hypothesis/checks.py test_replays",
+        "fast-check/replays": "python scripts/formal_native.py node -- node --test tests/maintenance/extended-runners/fast-check/replays.test.mjs",
+        "hypothesis/discards": "python scripts/formal_python.py tests/maintenance/extended-runners/hypothesis/checks.py test_discards",
+        "fast-check/discards": "python scripts/formal_native.py node -- node --test tests/maintenance/extended-runners/fast-check/discards.test.mjs",
+        "hypothesis/exhausts": "python scripts/formal_python.py tests/maintenance/extended-runners/hypothesis/checks.py test_exhausts",
+        "fast-check/exhausts": "python scripts/formal_native.py node -- node --test tests/maintenance/extended-runners/fast-check/exhausts.test.mjs"
+      }
+    },
+    {
+      "tool": "TLC 1.7.4",
+      "commands": [
+        "python scripts/formal.py --scope formal"
+      ],
+      "exit_codes": [
+        1
+      ],
+      "reports": [
+        "formal.json",
+        "tlc/AtMostOnce.log",
+        "tlc/Completes.log"
+      ],
+      "checks": {
+        "charge/AtMostOnce": "python tests/native/tlc_check.py tests/formal/charge/Charge.tla tests/formal/charge/Safety.cfg",
+        "charge/Completes": "python tests/native/tlc_check.py tests/formal/charge/Charge.tla tests/formal/charge/Progress.cfg --temporal Completes"
+      }
+    },
+    {
+      "tool": "pytest 9.2.0, Hypothesis 6.179.0 on Python 3.13.2",
+      "commands": [
+        "python -m pytest -p no:cacheprovider tests/maintenance/extended-runners/hypothesis/checks.py --junitxml=report.xml"
+      ],
+      "exit_codes": [
+        1
+      ],
+      "reports": [
+        "hypothesis/report.xml"
+      ]
+    },
+    {
+      "tool": "node:test on Node.js v26.7.0, fast-check 5.0.1",
+      "commands": [
+        "node --test --test-reporter=junit --test-reporter-destination=report.xml tests/maintenance/extended-runners/fast-check/shrinks.test.mjs tests/maintenance/extended-runners/fast-check/replays.test.mjs tests/maintenance/extended-runners/fast-check/discards.test.mjs tests/maintenance/extended-runners/fast-check/exhausts.test.mjs"
+      ],
+      "exit_codes": [
+        1
+      ],
+      "reports": [
+        "fast-check/report.xml"
+      ]
+    },
+    {
+      "tool": "Playwright 1.66.1 on Node.js v26.7.0, no browser",
+      "commands": [
+        "playwright test --config=tests/maintenance/extended-runners/playwright/playwright.config.mjs --shard=1/2",
+        "playwright test --config=tests/maintenance/extended-runners/playwright/playwright.config.mjs --shard=2/2",
+        "playwright merge-reports --reporter=json blobs"
+      ],
+      "exit_codes": [
+        0,
+        1,
+        0
+      ],
+      "reports": [
+        "playwright/shard-1.json",
+        "playwright/merged.json"
+      ],
+      "note": "shard-1.json is the JSON report of the first command, which passed. PLAYWRIGHT_BLOB_OUTPUT_FILE and PLAYWRIGHT_JSON_OUTPUT_FILE named the files of each command."
+    }
+  ]
+}

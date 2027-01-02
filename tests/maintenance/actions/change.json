@@ -1,0 +1,7 @@
+{
+  "id": "over-limit-copy",
+  "goal": "simplify",
+  "files": ["tests/checks.py"],
+  "change": "할인 초과의 중복 시험 하나 제거",
+  "reductions": {"unit::Cart.over_limit_copy": {"to": "unit::Cart.over_limit", "reason": "같은 입력 10과 12, 같은 결제액 0원 단언"}}
+}

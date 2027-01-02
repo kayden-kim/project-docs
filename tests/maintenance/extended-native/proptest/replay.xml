@@ -1,0 +1,153 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="5" skipped="0" failures="4" errors="0" uuid="7e500966-6b78-4fbc-9465-2f94dbe135bb" timestamp="2027-01-02T22:13:39.519+09:00" time="0.751">
+    <testsuite name="discount" tests="5" skipped="0" errors="0" failures="4">
+        <testcase name="tests::crashes" classname="discount" timestamp="2027-01-02T22:13:39.519+09:00" time="0.145">
+            <failure message="thread &apos;tests::crashes&apos; (55164) panicked at src\lib.rs:12:5" type="test failure with exit code 101">thread &apos;tests::crashes&apos; (55164) panicked at src\lib.rs:12:5:
+Test failed: index out of bounds: the len is 51 but the index is 51.
+minimal failing input: price = 510
+successes: 0
+local rejects: 0
+global rejects: 0</failure>
+            <system-out>
+running 1 test
+test tests::crashes ... FAILED
+
+failures:
+
+failures:
+    tests::crashes
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;tests::crashes&apos; (55164) panicked at src\lib.rs:32:29:
+index out of bounds: the len is 51 but the index is 87
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread &apos;tests::crashes&apos; (55164) panicked at src\lib.rs:32:29:
+index out of bounds: the len is 51 but the index is 65
+
+thread &apos;tests::crashes&apos; (55164) panicked at src\lib.rs:32:29:
+index out of bounds: the len is 51 but the index is 54
+
+thread &apos;tests::crashes&apos; (55164) panicked at src\lib.rs:32:29:
+index out of bounds: the len is 51 but the index is 52
+
+thread &apos;tests::crashes&apos; (55164) panicked at src\lib.rs:32:29:
+index out of bounds: the len is 51 but the index is 51
+
+thread &apos;tests::crashes&apos; (55164) panicked at src\lib.rs:32:29:
+index out of bounds: the len is 51 but the index is 51
+
+thread &apos;tests::crashes&apos; (55164) panicked at src\lib.rs:32:29:
+index out of bounds: the len is 51 but the index is 51
+
+thread &apos;tests::crashes&apos; (55164) panicked at src\lib.rs:12:5:
+Test failed: index out of bounds: the len is 51 but the index is 51.
+minimal failing input: price = 510
+successes: 0
+local rejects: 0
+global rejects: 0
+
+</system-err>
+        </testcase>
+        <testcase name="tests::passes" classname="discount" timestamp="2027-01-02T22:13:39.665+09:00" time="0.149"/>
+        <testcase name="tests::starved" classname="discount" timestamp="2027-01-02T22:13:39.814+09:00" time="0.148">
+            <failure message="thread &apos;tests::starved&apos; (39692) panicked at src\lib.rs:12:5" type="test failure with exit code 101">thread &apos;tests::starved&apos; (39692) panicked at src\lib.rs:12:5:
+Test aborted: Too many global rejects
+successes: 0
+local rejects: 0
+global rejects: 50
+50 times at src\lib.rs:37:13: price &gt; 999
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test tests::starved ... FAILED
+
+failures:
+
+failures:
+    tests::starved
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;tests::starved&apos; (39692) panicked at src\lib.rs:12:5:
+Test aborted: Too many global rejects
+successes: 0
+local rejects: 0
+global rejects: 50
+50 times at src\lib.rs:37:13: price &gt; 999
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+        <testcase name="tests::violated" classname="discount" timestamp="2027-01-02T22:13:39.963+09:00" time="0.154">
+            <failure message="thread &apos;tests::violated&apos; (78180) panicked at src\lib.rs:12:5" type="test failure with exit code 101">thread &apos;tests::violated&apos; (78180) panicked at src\lib.rs:12:5:
+Test failed: assertion failed: discount(price) &lt;= 50 at src\lib.rs:22.
+minimal failing input: price = 510
+successes: 0
+local rejects: 0
+global rejects: 0
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test tests::violated ... FAILED
+
+failures:
+
+failures:
+    tests::violated
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;tests::violated&apos; (78180) panicked at src\lib.rs:12:5:
+Test failed: assertion failed: discount(price) &lt;= 50 at src\lib.rs:22.
+minimal failing input: price = 510
+successes: 0
+local rejects: 0
+global rejects: 0
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+        <testcase name="tests::violated_with_message" classname="discount" timestamp="2027-01-02T22:13:40.117+09:00" time="0.153">
+            <failure message="thread &apos;tests::violated_with_message&apos; (37552) panicked at src\lib.rs:12:5" type="test failure with exit code 101">thread &apos;tests::violated_with_message&apos; (37552) panicked at src\lib.rs:12:5:
+Test failed: discount 51 exceeds 50 at src\lib.rs:27.
+minimal failing input: price = 510
+successes: 0
+local rejects: 0
+global rejects: 0
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test tests::violated_with_message ... FAILED
+
+failures:
+
+failures:
+    tests::violated_with_message
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;tests::violated_with_message&apos; (37552) panicked at src\lib.rs:12:5:
+Test failed: discount 51 exceeds 50 at src\lib.rs:27.
+minimal failing input: price = 510
+successes: 0
+local rejects: 0
+global rejects: 0
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+    </testsuite>
+</testsuites>

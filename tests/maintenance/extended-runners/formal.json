@@ -1,0 +1,156 @@
+{
+  "revision": "extended-runners-v1",
+  "inventory_hash": "daa82d82d9b9c5f1cc66525041860545c4752208ad3d26ec22d87de1dea29037",
+  "results": {
+    "charge/AtMostOnce": {
+      "collected": 1,
+      "executed": 1,
+      "skipped": 0,
+      "status": "failed",
+      "replay": "Invariant AtMostOnce is violated.\nThe behavior up to this point is:\n1: <Initial predicate>\n/\\ job = \"queued\"\n/\\ charges = 0\n2: <Start line 10, col 10 to line 10, col 64 of module Charge>\n/\\ job = \"running\"\n/\\ charges = 0\n3: <Charge line 14, col 5 to line 16, col 62 of module Charge>\n/\\ job = \"charged\"\n/\\ charges = 1\n4: <LoseConfirmation line 20, col 21 to line 20, col 75 of module Charge>\n/\\ job = \"queued\"\n/\\ charges = 1\n5: <Start line 10, col 10 to line 10, col 64 of module Charge>\n/\\ job = \"running\"\n/\\ charges = 1\n6: <Charge line 14, col 5 to line 16, col 62 of module Charge>\n/\\ job = \"charged\"\n/\\ charges = 2",
+      "evidence": ".work/reports/formal/verify-charge/1.log",
+      "run": {
+        "id": "98f31da80390486fab3042e53ed5dcf0",
+        "at": "2027-01-02T13:27:37.938001+00:00",
+        "revision": "extended-runners-v1",
+        "scope": "formal",
+        "origin": "executed",
+        "observed": false,
+        "input_hash": "81d9a61f928ade2bf63dc1253fdeed938f3739d949b4c8a77097a6cf8eed157e",
+        "sources_hash": "561147aa17545cf36533e103809f6908a24fab24443ec9258457908d78b1443d",
+        "log_hash": "027528ed496bb7d40612e851f07b9fd5e9efcd7bc48dd2ea6a5df7e6c7c43d60",
+        "duration_ms": 1756.377,
+        "spawn_ms": 20.775,
+        "workload": {
+          "states": 7,
+          "bounds": "SPECIFICATION Spec INVARIANT AtMostOnce",
+          "depth": 6
+        }
+      }
+    },
+    "charge/Completes": {
+      "collected": 1,
+      "executed": 1,
+      "skipped": 0,
+      "status": "failed",
+      "replay": "Temporal properties were violated.\n1: <Initial predicate>\n/\\ job = \"queued\"\n/\\ charges = 0\n2: <Start line 10, col 10 to line 10, col 64 of module Charge>\n/\\ job = \"running\"\n/\\ charges = 0\n3: <Charge line 14, col 5 to line 16, col 62 of module Charge>\n/\\ job = \"charged\"\n/\\ charges = 1\n4: <LoseConfirmation line 20, col 21 to line 20, col 75 of module Charge>\n/\\ job = \"queued\"\n/\\ charges = 1\n5: <Start line 10, col 10 to line 10, col 64 of module Charge>\n/\\ job = \"running\"\n/\\ charges = 1\n6: <Charge line 14, col 5 to line 16, col 62 of module Charge>\n/\\ job = \"charged\"\n/\\ charges = 2\n7: <LoseConfirmation line 20, col 21 to line 20, col 75 of module Charge>\n/\\ job = \"queued\"\n/\\ charges = 2\n8: <Start line 10, col 10 to line 10, col 64 of module Charge>\n/\\ job = \"running\"\n/\\ charges = 2\n6: Back to state: <Charge line 14, col 5 to line 16, col 62 of module Charge>",
+      "evidence": ".work/reports/formal/verify-charge/2.log",
+      "run": {
+        "id": "98f31da80390486fab3042e53ed5dcf0",
+        "at": "2027-01-02T13:27:39.722576+00:00",
+        "revision": "extended-runners-v1",
+        "scope": "formal",
+        "origin": "executed",
+        "observed": false,
+        "input_hash": "2dd4fc97c4ae9c3e076b227d1d38c436b32d5e434d233d13a1d629e6af7482e7",
+        "sources_hash": "561147aa17545cf36533e103809f6908a24fab24443ec9258457908d78b1443d",
+        "log_hash": "5ef48009a8bdf538f0bb6a5304b0417256bd45fd65116b5bcab226b67fb91ff2",
+        "duration_ms": 1622.392,
+        "spawn_ms": 26.913,
+        "workload": {
+          "states": 10,
+          "bounds": "SPECIFICATION Spec PROPERTY Completes"
+        }
+      }
+    }
+  },
+  "properties": {},
+  "metrics": {
+    "collect_ms": 127.13,
+    "plan_ms": 10.179,
+    "execute_ms": 3429.361,
+    "recheck_ms": 151.086,
+    "files": 26,
+    "hashed_files": 12,
+    "hashed_bytes": 135941,
+    "shared_snapshot": false,
+    "recheck_collect_ms": 140.285,
+    "recheck_hashed_files": 12,
+    "recheck_hashed_bytes": 135941,
+    "executed": 2,
+    "reused": 0,
+    "excluded": 0,
+    "reuse_percent": 0.0,
+    "target": null,
+    "selection_percent": 100.0,
+    "elapsed_ms": 3720.388,
+    "jobs": 1,
+    "serial": [],
+    "timeline": {
+      "charge/AtMostOnce": {
+        "start_ms": 1.031,
+        "end_ms": 1785.52
+      },
+      "charge/Completes": {
+        "start_ms": 1785.535,
+        "end_ms": 3429.336
+      }
+    },
+    "reasons": {
+      "verify-charge": "유효한 결과 없음"
+    },
+    "unclassified_changes": [],
+    "input_cost": {
+      "collect": {
+        "list_ms": 122.422,
+        "read_wall_ms": 4.708,
+        "unclassified": {
+          "files": 3,
+          "bytes": 767,
+          "work_ms": 0.489
+        },
+        "other": {
+          "files": 9,
+          "bytes": 135174,
+          "work_ms": 4.219
+        }
+      },
+      "recheck": {
+        "list_ms": 137.579,
+        "read_wall_ms": 2.706,
+        "unclassified": {
+          "files": 3,
+          "bytes": 767,
+          "work_ms": 0.608
+        },
+        "other": {
+          "files": 9,
+          "bytes": 135174,
+          "work_ms": 2.098
+        }
+      },
+      "unclassified": {
+        "files": 3,
+        "bytes": 767,
+        "changed": null,
+        "rerun": null,
+        "paths": [
+          {
+            "path": "tests/maintenance/extended-runners/playwright",
+            "files": 2,
+            "bytes": 746,
+            "changed": null,
+            "registered": 0,
+            "collect_work_ms": 0.322,
+            "recheck_work_ms": 0.419
+          },
+          {
+            "path": ".",
+            "files": 1,
+            "bytes": 21,
+            "changed": null,
+            "registered": 2,
+            "collect_work_ms": 0.168,
+            "recheck_work_ms": 0.189
+          }
+        ],
+        "omitted": {
+          "paths": 0,
+          "files": 0,
+          "bytes": 0,
+          "changed": null
+        }
+      }
+    }
+  }
+}

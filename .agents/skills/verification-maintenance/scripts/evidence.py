@@ -32,22 +32,27 @@ def checksum(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def write(path, value):
+def write(path, value, *, compact=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_symlink() or (path.exists() and path.stat().st_nlink > 1):
         raise ValueError(f'공유 파일을 덮어쓸 수 없습니다: {path}')
     if not isinstance(value, str):
-        value = json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2) + '\n'
+        options = {'separators': (',', ':')} if compact else {'indent': 2}
+        value = json.dumps(value, ensure_ascii=False, allow_nan=False, **options) + '\n'
     with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', encoding='utf-8', newline='\n', delete=False) as fp:
         fp.write(value)
+        size = fp.tell()
     os.replace(fp.name, path)
+    return size
 
 
 def validate_plan(plan):
     text(plan['scope'])
     text(plan['conditions'])
     if plan.keys() - {'scope', 'conditions', 'suites', 'required', 'protected', 'coverage', 'minimums',
-                      'permissions', 'impact', 'exceptions', 'known_failures', 'condition_approvals'}:
+                      'permissions', 'impact', 'exceptions', 'known_failures', 'condition_approvals',
+                      'scope_name', 'scope_sources', 'scope_approval', 'purpose', 'verification',
+                      'required_approvals', 'required_replacements'}:
         raise ValueError('초안과 미확인 항목을 검토하고 실행 계획의 필드만 제출하세요.')
     if not plan['suites'] or not isinstance(plan['suites'], dict) or not isinstance(plan['required'], dict):
         raise ValueError('최소 한 묶음과 추가 필수 명령 목록이 필요합니다.')
@@ -67,6 +72,12 @@ def validate_plan(plan):
     validate_required(plan)
     validate_coverage(plan)
     validate_scope(plan)
+    if 'purpose' in plan and plan['purpose'] not in ('operation', 'exercise'):
+        raise ValueError('purpose: 실제 위임은 operation, 격리 평가·계측은 exercise입니다.')
+    import detection
+    import policy
+    detection.validate(plan)
+    policy.validate(plan)
     for field in ('known_failures', 'condition_approvals'):
         entries = plan.get(field, {})
         if not isinstance(entries, dict):

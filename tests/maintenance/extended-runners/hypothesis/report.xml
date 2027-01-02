@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="3" skipped="0" tests="4" time="1.610" timestamp="2027-01-02T22:27:42.702555+09:00" hostname="host"><testcase classname="tests.maintenance.extended-runners.hypothesis.checks.WalletTest" name="test_discards" time="0.160" /><testcase classname="tests.maintenance.extended-runners.hypothesis.checks.WalletTest" name="test_exhausts" time="0.022"><failure message="hypothesis.errors.FailedHealthCheck: It looks like this test is filtering out a lot of inputs. 0 inputs were generated successfully, while 50 inputs were filtered out. &#10;&#10;An input might be filtered out by calls to assume(), strategy.filter(...), or occasionally by Hypothesis internals.&#10;&#10;[+3 more lines; full report in element text]">self = &lt;checks.WalletTest testMethod=test_exhausts&gt;
+
+    def test_exhausts(self):
+&gt;       self.wallet(keep=lambda withdrawals: False)
+
+tests\maintenance\extended-runners\hypothesis\checks.py:58: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\maintenance\extended-runners\hypothesis\checks.py:45: in wallet
+    check()
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+    @replay
+&gt;   @seed(41)
+           ^^^
+E   hypothesis.errors.FailedHealthCheck: It looks like this test is filtering out a lot of inputs. 0 inputs were generated successfully, while 50 inputs were filtered out. 
+E   
+E   An input might be filtered out by calls to assume(), strategy.filter(...), or occasionally by Hypothesis internals.
+E   
+E   Applying this much filtering makes input generation slow, since Hypothesis must discard inputs which are filtered out and try generating it again. It is also possible that applying this much filtering will distort the domain and/or distribution of the test, leaving your testing less rigorous than expected.
+E   
+E   If you expect this many inputs to be filtered out during generation, you can disable this health check with @settings(suppress_health_check=[HealthCheck.filter_too_much]). See https://hypothesis.readthedocs.io/en/latest/reference/api.html#hypothesis.HealthCheck for details.
+
+tests\maintenance\extended-runners\hypothesis\checks.py:30: FailedHealthCheck</failure></testcase><testcase classname="tests.maintenance.extended-runners.hypothesis.checks.WalletTest" name="test_replays" time="0.003"><failure message="AssertionError: -1 not greater than or equal to 0 : balance is negative">self = &lt;checks.WalletTest testMethod=test_replays&gt;
+
+    def test_replays(self):
+        # The line that the run of test_shrinks reported.
+&gt;       self.wallet(broken=True, replay=reproduce_failure('6.179.0', b'AAFBAQFBCgA='))
+
+tests\maintenance\extended-runners\hypothesis\checks.py:52: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\maintenance\extended-runners\hypothesis\checks.py:45: in wallet
+    check()
+tests\maintenance\extended-runners\hypothesis\checks.py:30: in check
+    @seed(41)
+           ^^^
+/python/Lib/site-packages/hypothesis/core.py:1223: in execute_once
+    result = self.test_runner(data, run)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/python/Lib/site-packages/hypothesis/core.py:859: in default_executor
+    return function(data)
+           ^^^^^^^^^^^^^^
+/python/Lib/site-packages/hypothesis/core.py:1174: in run
+    return test(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^
+tests\maintenance\extended-runners\hypothesis\checks.py:30: in check
+    @seed(41)
+           ^^^
+/python/Lib/site-packages/hypothesis/core.py:1028: in test
+    return self.test(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\maintenance\extended-runners\hypothesis\checks.py:43: in check
+    self.assertGreaterEqual(balance, 0, 'balance is negative')
+E   AssertionError: -1 not greater than or equal to 0 : balance is negative</failure></testcase><testcase classname="tests.maintenance.extended-runners.hypothesis.checks.WalletTest" name="test_shrinks" time="0.256"><failure message="AssertionError: -1 not greater than or equal to 0 : balance is negative&#10;Failing test case: check(&#10;    withdrawals=[1, 10],&#10;)&#10;&#10;You can reproduce this test case by temporarily adding @reproduce_failure('6.179.0', b'AAFBAQFBCgA=') as a decorator on your test function">self = &lt;checks.WalletTest testMethod=test_shrinks&gt;
+
+    def test_shrinks(self):
+&gt;       self.wallet(broken=True)
+
+tests\maintenance\extended-runners\hypothesis\checks.py:48: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\maintenance\extended-runners\hypothesis\checks.py:45: in wallet
+    check()
+tests\maintenance\extended-runners\hypothesis\checks.py:30: in check
+    @seed(41)
+           ^^^
+tests\maintenance\extended-runners\hypothesis\checks.py:43: in check
+    self.assertGreaterEqual(balance, 0, 'balance is negative')
+E   AssertionError: -1 not greater than or equal to 0 : balance is negative
+E   Failing test case: check(
+E       withdrawals=[1, 10],
+E   )
+E   
+E   You can reproduce this test case by temporarily adding @reproduce_failure('6.179.0', b'AAFBAQFBCgA=') as a decorator on your test function</failure></testcase></testsuite></testsuites>

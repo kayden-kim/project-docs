@@ -69,11 +69,16 @@ verify: docs-check properties _verify-native
     @uv run --script scripts/test_formal_effort.py
     @uv run --script scripts/test_formal_ci.py
     @uv run --script scripts/test_maintenance_readers.py
+    @uv run --script scripts/test_maintenance_extended_runners.py
+    @uv run --script scripts/test_maintenance_extended_native.py
     @uv run --script scripts/test_maintenance_gates.py
     @uv run --script scripts/test_maintenance_planning.py
     @uv run --script scripts/test_maintenance_runtime.py
     @uv run --script scripts/test_maintenance_ledger.py
     @uv run --script scripts/test_maintenance_conditions.py
+    @uv run --script scripts/test_maintenance_policy.py
+    @uv run --script scripts/test_maintenance_lifecycle.py
+    @uv run --script scripts/test_maintenance_actions.py
     @uv run --script scripts/test_maintenance_operations.py
     @uv run --script scripts/test_maintenance_outcomes.py
     @uv run --script scripts/test_maintenance_scope.py

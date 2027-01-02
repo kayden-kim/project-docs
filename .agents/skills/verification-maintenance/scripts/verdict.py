@@ -1,5 +1,7 @@
 """Read a maintenance journal and decide what must still match before it can be certified."""
 
+import detection
+import policy
 from comparison import check_outcomes, minimum_issues, problem, summarize, validate_review
 from continuity import check_continuity, check_stability, last_observed, records
 from gates import expand_required, gate_issue, shared_steps
@@ -25,6 +27,8 @@ def current_plan(state):
 def regression_tests(state):
     required = {spec.get('regression', test) for row in accepted(state)
                 for test, spec in row['change'].get('replays', {}).items()}
+    for guard in state.get('regression_guards', {}).values():
+        required.update(detection.tests(guard))
     for defect in state['analysis']['defects']:
         required.add(defect['test'])
         if replay := defect.get('replay'):
@@ -86,6 +90,10 @@ def check_final(state, final):
     for row in repairs:
         verify_repairs(row)
     witnesses = [item['witness'] for row in repairs for item in row['replays'] if item['side'] == 'before']
+    for owner in [*accepted(state), final]:
+        for proof in owner.get('rechecks', ()):
+            detection.verify(state['plan'], state['regression_guards'][proof['id']], proof)
+    witnesses.extend(detection.previous_replays(state))
     if witnesses != [item['witness'] for item in final['replays']]:
         raise ValueError('채택한 반례와 최종 재현 조건이 다릅니다.')
     for item in final['replays']:
@@ -108,6 +116,7 @@ def validate_final_review(state, review):
 
 
 def guard_conditions(state):
+    policy.guard(state)
     blocked = [r['id'] for r in state['summary']['condition_changes'] if r['blocked']]
     if blocked:
         raise ValueError('승인되지 않은 보호 조건 변경: ' + ', '.join(blocked))

@@ -181,9 +181,11 @@ $verification-maintenance 다른 작업이 없으면 내일 오전 6시(한국 �
 `--finish`가 최종 검사에 성공해도 격리 사본의 수정은 미확정이다. 원본 프로젝트 루트에서 `python <스킬 경로>/scripts/report.py <실행 ID> --check`까지 통과해야 완료된다. `.work/reports/verification-maintenance/<실행 ID>/summary.md`에서 남은 위험, 첫 실패와 재시도, 보류 이유, 실제 실행 비용과 예상 절감 시간을 확인한다. [중단과 이력](.agents/skills/verification-maintenance/references/optimization.md#중단과-이력)은 유지보수 작업에만 적용한다.
 
 - [임시 공간](.agents/skills/verification-maintenance/references/optimization.md#임시-작업-공간)은 명령마다 분리한다. 실행기 밖에서도 하위 에이전트를 포함해 이번 작업이 만든 경로만 정리한다. 공유 폴더를 통째로 비우지 않는다.
-- JUnit 실패 표시나 일반 예외만으로 제품 반례를 확정하지 않는다. 제품과 검증 파일을 함께 고치면 기존 시험 ID든 새 시험이든 수정 전 제품에 변경한 검증 파일만 반영한 `--red` 사본에서 같은 위반을 검출해야 한다. 기각한 사본은 원본 기준을 바꾸지 않는다. 실행 환경이 달라져도 보호 조건과 하한은 유지한다.
+- `scope`는 고정 ID, `scope_name`은 표시명이다. 분할·통합 시 `scope_sources`로 이전 범위를 연결한다. 이전 필수 단계와 보호 조건을 줄이려면 별도 결정이 필요하다. `--draft`에 완료 저널을 주면 이전 기준과 변경 경로부터 검토할 수 있다.
+- 한 명령이라도 입력을 바꾸면 다음 명령을 시작하지 않는다. `python <스킬 경로>/scripts/report.py <실행 ID> --status`로 상태·허용 명령·제약을 조회한다. 재개 전 우선 작업과 공유 자원·마감 승인은 직접 확인한다.
+- JUnit 실패 표시나 일반 예외만으로 제품 반례를 확정하지 않는다. 제품과 검증 파일을 함께 고치거나 이후 검증 파일 지문이 달라지면 결함 당시 제품과 현재 검증 파일을 결합한 `--red` 사본에서 같은 위반을 확인한다. 기각한 사본은 원본 기준을 바꾸지 않는다.
 - 기존 시험으로 충분하면 `--finish`와 `--check` 사이에 [변경 없는 직접 검토](.agents/skills/verification-maintenance/references/optimization.md#실행과-판정) `--review 파일`을 한 번 제출할 수 있다. 실행기는 검사 ID와 입력·실행 원본을 대조한다. 단언이 업무 규칙을 검증하는지는 검토자가 판단한다.
-- [운영·보관 현황](.agents/skills/verification-maintenance/references/optimization.md#운영과-보관)은 `--operations --quick`으로 요약을, `--operations --limit 10`으로 최근 원본을 본다. 보관 여부는 제한 없는 `--operations`로 전체 원본을 대조한 뒤 판단한다. 실측 절감·전체 투자 시간·통화별 비용과 측정하지 못한 범위를 구분한다. 자동으로 삭제하지 않는다.
+- [운영·보관 현황](.agents/skills/verification-maintenance/references/optimization.md#운영과-보관)은 `--operations --quick`으로 요약을, `--operations --limit 10`으로 최근 원본을 본다. 보관 전에는 제한 없이 전체 원본을 대조한다. 계획의 `purpose`로 실제 운영(`operation`)과 평가(`exercise`)를 구분한다. 반영 전 절감은 인정하지 않는다. 최적화와 전체 유지보수의 순절감·결함 수정·검증 보강·통화별 비용은 각각 보고한다.
 
 ## 형식 검증 적용
 
@@ -560,6 +562,15 @@ uv run --script scripts/verification_routes.py runs.jsonl --judgments judged.jso
 - 모델·도구·스킬 지문 등 조건이 다른 집단은 합산하지 않는다. 정상 종료한 전체 기록에서 확인한 검증 스킬 읽기를 `skills`와 대조해 누락과 불필요한 선택을 구분한다. 로그 유실·미완료와 확인할 수 없는 읽기는 별도로 집계한다. 스킬 이름·기대값·참고 자료를 미리 알려 준 실행과 중복 기록은 제외한다.
 - 선택 결과가 보이지 않는 `--sheet`에서 `criteria`별로 충족 여부와 답변 근거를 적어 `judged.jsonl`로 저장한다. 선택 정답률과 답변 충족률을 구분한다. 확인한 오답은 종료 코드 `1`, 그 외 누락·미확인·입력 오류는 `2`, 모두 확인해 통과하면 `0`이다. `--case 34 35`처럼 일부만 평가하면 전체 결과로 보지 않는다.
 - [러너별 실제 출력](tests/maintenance/captures.json)은 도구 버전·생성 명령·개인 정보 제거 범위와 함께 보관한다. 예제 소스에는 의도한 실패가 있다. 프로젝트 시험에 포함하지 말고 `uv run --script scripts/test_maintenance_readers.py`로 원본 판정을 확인한다.
+
+**유지보수 행동 평가.** [격리 과제](tests/maintenance/actions/cases.json)는 답변 대신 실제 파일 변경, 시험 실행, 비교 보고서와 완료 여부를 채점한다. [행동 평가 도구](scripts/maintenance_actions.py)의 `--prepare`가 출력한 각 `cwd`·`env`에서 독립 세션에 `prompt`만 전달한다. 이전 버전 비교는 별도 경로에 `--skill 경로`로 준비한다. 상위 지침 노출과 세션 권한을 확인하고, 채점도 제출한 시험을 실행하므로 같은 격리 환경에서 한다.
+
+```sh
+uv run --script scripts/maintenance_actions.py --prepare .work/evals/behavior --case duplicate
+uv run --script scripts/maintenance_actions.py --score .work/evals/behavior/duplicate-1
+```
+
+`--case`를 생략하면 제품 수정 권한·공유 임시 파일·중복 제거·불안정·검출 약화·중단 뒤 변경·필수 누락·마감의 여덟 과제를 준비한다. 세션 원본을 과제 폴더의 `session.jsonl`에 보존하면 요청 일치와 최종 답변도 확인한다. 세션 기록 없는 효과 채점이나 CI의 판정기 시험은 모델의 성공률이 아니다. 실제 러너 원본과 수집 명령은 [JVM·Go·Rust](tests/maintenance/extended-native/captures.json), [Python·JS·Playwright·TLC](tests/maintenance/extended-runners/captures.json)에 있다. 일반 XML의 통과 수를 생성량이나 탐색 범위로 환산하지 않는다.
 
 **업무별 설계 평가.** [업무 과제](tests/verification_domains.json)의 `grading`을 따른다. 기본 과제와 고난도 과제를 구분하고, 같은 모델과 문제로 스킬 제공·미제공 조건을 각각 독립적으로 반복한다. 정답과 결함 사본은 채점에만 쓴다. 허용한 사건 순서, 실제 결함 검출, 비용 절감 뒤 남은 검출 능력을 구분한다. 소수 과제의 점수를 제품 검증률로 해석하지 않는다.
 

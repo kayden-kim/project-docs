@@ -1,0 +1,591 @@
+{
+  "config": {
+    "argv": [],
+    "failOnFlakyTests": false,
+    "forbidOnly": false,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 2
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "/work/test-results",
+        "repeatEach": 1,
+        "retries": 1,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "name": "",
+        "testDir": "/work/tests/maintenance/extended-runners/playwright",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 300
+      },
+      {
+        "outputDir": "/work/test-results",
+        "repeatEach": 1,
+        "retries": 1,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "name": "",
+        "testDir": "/work/tests/maintenance/extended-runners/playwright",
+        "testIgnore": [],
+        "testMatch": [
+          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
+        ],
+        "timeout": 300
+      }
+    ],
+    "filteredProjects": [],
+    "reporter": [
+      [
+        "list"
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "rootDir": "/work/tests/maintenance/extended-runners/playwright",
+    "quiet": false,
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "default",
+    "updateSourceMethod": "patch",
+    "version": "1.66.1",
+    "workers": 2,
+    "webServer": null
+  },
+  "suites": [
+    {
+      "title": "wallet.spec.mjs",
+      "file": "wallet.spec.mjs",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "wallet",
+          "file": "wallet.spec.mjs",
+          "line": 3,
+          "column": 6,
+          "specs": [
+            {
+              "title": "passes",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 300,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 5,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2027-01-02T13:27:46.572Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "7cf400bd5e16daac4e4b-9de4020aac49950c5c27",
+              "file": "wallet.spec.mjs",
+              "line": 4,
+              "column": 3
+            },
+            {
+              "title": "recovers on retry",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 300,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 2,
+                      "error": {
+                        "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m6\u001b[39m\nReceived: \u001b[31m7\u001b[39m",
+                        "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m6\u001b[39m\nReceived: \u001b[31m7\u001b[39m\n    at /work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs:6:71",
+                        "location": {
+                          "file": "/work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs",
+                          "column": 71,
+                          "line": 6
+                        },
+                        "snippet": " \u001b[90m 4 |\u001b[39m   test(\u001b[32m'passes'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m expect(\u001b[35m10\u001b[39m \u001b[33m-\u001b[39m \u001b[35m3\u001b[39m)\u001b[33m.\u001b[39mtoBe(\u001b[35m7\u001b[39m))\u001b[33m;\u001b[39m\n \u001b[90m 5 |\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 6 |\u001b[39m   test(\u001b[32m'recovers on retry'\u001b[39m\u001b[33m,\u001b[39m ({}\u001b[33m,\u001b[39m { retry }) \u001b[33m=>\u001b[39m expect(\u001b[35m10\u001b[39m \u001b[33m-\u001b[39m \u001b[35m3\u001b[39m \u001b[33m-\u001b[39m retry)\u001b[33m.\u001b[39mtoBe(\u001b[35m6\u001b[39m))\u001b[33m;\u001b[39m\n \u001b[90m   |\u001b[39m                                                                       \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 7 |\u001b[39m\n \u001b[90m 8 |\u001b[39m   test(\u001b[32m'known defect'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\n \u001b[90m 9 |\u001b[39m     test\u001b[33m.\u001b[39mfail()\u001b[33m;\u001b[39m"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "/work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs",
+                            "column": 71,
+                            "line": 6
+                          },
+                          "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m6\u001b[39m\nReceived: \u001b[31m7\u001b[39m\n\n  4 |   test('passes', () => expect(10 - 3).toBe(7));\n  5 |\n> 6 |   test('recovers on retry', ({}, { retry }) => expect(10 - 3 - retry).toBe(6));\n    |                                                                       ^\n  7 |\n  8 |   test('known defect', () => {\n  9 |     test.fail();\n    at /work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs:6:71"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2027-01-02T13:27:46.600Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/work/blobs/resources/91137ce491d799e256ac5cd71806fbb670e49ed4.md"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "/work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs",
+                        "column": 71,
+                        "line": 6
+                      }
+                    },
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 6,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 1,
+                      "startTime": "2027-01-02T13:27:47.197Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "flaky"
+                }
+              ],
+              "id": "7cf400bd5e16daac4e4b-aadc8f16d2d9ea48a9aa",
+              "file": "wallet.spec.mjs",
+              "line": 6,
+              "column": 3
+            },
+            {
+              "title": "known defect",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 300,
+                  "annotations": [
+                    {
+                      "type": "fail",
+                      "location": {
+                        "file": "/work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs",
+                        "line": 9,
+                        "column": 10
+                      }
+                    }
+                  ],
+                  "expectedStatus": "failed",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 2,
+                      "error": {
+                        "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m0\u001b[39m\nReceived:    \u001b[31m-1\u001b[39m",
+                        "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m0\u001b[39m\nReceived:    \u001b[31m-1\u001b[39m\n    at /work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs:10:21",
+                        "location": {
+                          "file": "/work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs",
+                          "column": 21,
+                          "line": 10
+                        },
+                        "snippet": " \u001b[90m  8 |\u001b[39m   test(\u001b[32m'known defect'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\n \u001b[90m  9 |\u001b[39m     test\u001b[33m.\u001b[39mfail()\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 10 |\u001b[39m     expect(\u001b[35m10\u001b[39m \u001b[33m-\u001b[39m \u001b[35m11\u001b[39m)\u001b[33m.\u001b[39mtoBeGreaterThanOrEqual(\u001b[35m0\u001b[39m)\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m                     \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 11 |\u001b[39m   })\u001b[33m;\u001b[39m\n \u001b[90m 12 |\u001b[39m\n \u001b[90m 13 |\u001b[39m   test(\u001b[32m'fixed defect'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "/work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs",
+                            "column": 21,
+                            "line": 10
+                          },
+                          "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m0\u001b[39m\nReceived:    \u001b[31m-1\u001b[39m\n\n   8 |   test('known defect', () => {\n   9 |     test.fail();\n> 10 |     expect(10 - 11).toBeGreaterThanOrEqual(0);\n     |                     ^\n  11 |   });\n  12 |\n  13 |   test('fixed defect', () => {\n    at /work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs:10:21"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2027-01-02T13:27:47.226Z",
+                      "annotations": [
+                        {
+                          "type": "fail",
+                          "location": {
+                            "file": "/work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs",
+                            "line": 9,
+                            "column": 10
+                          }
+                        }
+                      ],
+                      "attachments": [
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/work/blobs/resources/f2187c0246d0b78015948a2cfcb5ae5342af7786.md"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "/work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs",
+                        "column": 21,
+                        "line": 10
+                      }
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "7cf400bd5e16daac4e4b-28b5994b923bb3973f2f",
+              "file": "wallet.spec.mjs",
+              "line": 8,
+              "column": 3
+            },
+            {
+              "title": "fixed defect",
+              "ok": false,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 300,
+                  "annotations": [
+                    {
+                      "type": "fail",
+                      "location": {
+                        "file": "/work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs",
+                        "line": 14,
+                        "column": 10
+                      }
+                    }
+                  ],
+                  "expectedStatus": "failed",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 5,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2027-01-02T13:27:48.481Z",
+                      "annotations": [
+                        {
+                          "type": "fail",
+                          "location": {
+                            "file": "/work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs",
+                            "line": 14,
+                            "column": 10
+                          }
+                        }
+                      ],
+                      "attachments": []
+                    },
+                    {
+                      "workerIndex": 3,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 7,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 1,
+                      "startTime": "2027-01-02T13:27:48.980Z",
+                      "annotations": [
+                        {
+                          "type": "fail",
+                          "location": {
+                            "file": "/work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs",
+                            "line": 14,
+                            "column": 10
+                          }
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "unexpected"
+                }
+              ],
+              "id": "7cf400bd5e16daac4e4b-2c3221112a42cae78a5d",
+              "file": "wallet.spec.mjs",
+              "line": 13,
+              "column": 3
+            },
+            {
+              "title": "negative balance",
+              "ok": false,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 300,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 4,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 7,
+                      "error": {
+                        "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m0\u001b[39m\nReceived:    \u001b[31m-1\u001b[39m",
+                        "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m0\u001b[39m\nReceived:    \u001b[31m-1\u001b[39m\n    at /work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs:18:50",
+                        "location": {
+                          "file": "/work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs",
+                          "column": 50,
+                          "line": 18
+                        },
+                        "snippet": " \u001b[90m 16 |\u001b[39m   })\u001b[33m;\u001b[39m\n \u001b[90m 17 |\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 18 |\u001b[39m   test(\u001b[32m'negative balance'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m expect(\u001b[35m10\u001b[39m \u001b[33m-\u001b[39m \u001b[35m11\u001b[39m)\u001b[33m.\u001b[39mtoBeGreaterThanOrEqual(\u001b[35m0\u001b[39m))\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m                                                  \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 19 |\u001b[39m\n \u001b[90m 20 |\u001b[39m   test(\u001b[32m'never settles'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mPromise\u001b[39m(() \u001b[33m=>\u001b[39m {}))\u001b[33m;\u001b[39m\n \u001b[90m 21 |\u001b[39m"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "/work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs",
+                            "column": 50,
+                            "line": 18
+                          },
+                          "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m0\u001b[39m\nReceived:    \u001b[31m-1\u001b[39m\n\n  16 |   });\n  17 |\n> 18 |   test('negative balance', () => expect(10 - 11).toBeGreaterThanOrEqual(0));\n     |                                                  ^\n  19 |\n  20 |   test('never settles', () => new Promise(() => {}));\n  21 |\n    at /work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs:18:50"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2027-01-02T13:27:49.470Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/work/blobs/resources/2da2ee24aa8cf98e35f241f4d2c9ce12f629e0b8.md"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "/work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs",
+                        "column": 50,
+                        "line": 18
+                      }
+                    },
+                    {
+                      "workerIndex": 5,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 7,
+                      "error": {
+                        "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m0\u001b[39m\nReceived:    \u001b[31m-1\u001b[39m",
+                        "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m0\u001b[39m\nReceived:    \u001b[31m-1\u001b[39m\n    at /work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs:18:50",
+                        "location": {
+                          "file": "/work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs",
+                          "column": 50,
+                          "line": 18
+                        },
+                        "snippet": " \u001b[90m 16 |\u001b[39m   })\u001b[33m;\u001b[39m\n \u001b[90m 17 |\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 18 |\u001b[39m   test(\u001b[32m'negative balance'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m expect(\u001b[35m10\u001b[39m \u001b[33m-\u001b[39m \u001b[35m11\u001b[39m)\u001b[33m.\u001b[39mtoBeGreaterThanOrEqual(\u001b[35m0\u001b[39m))\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m                                                  \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 19 |\u001b[39m\n \u001b[90m 20 |\u001b[39m   test(\u001b[32m'never settles'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mPromise\u001b[39m(() \u001b[33m=>\u001b[39m {}))\u001b[33m;\u001b[39m\n \u001b[90m 21 |\u001b[39m"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "/work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs",
+                            "column": 50,
+                            "line": 18
+                          },
+                          "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m0\u001b[39m\nReceived:    \u001b[31m-1\u001b[39m\n\n  16 |   });\n  17 |\n> 18 |   test('negative balance', () => expect(10 - 11).toBeGreaterThanOrEqual(0));\n     |                                                  ^\n  19 |\n  20 |   test('never settles', () => new Promise(() => {}));\n  21 |\n    at /work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs:18:50"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 1,
+                      "startTime": "2027-01-02T13:27:50.009Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/work/blobs/resources/3cef4e366fe4825d9d6f4318f7afecce947cdc00.md"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "/work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs",
+                        "column": 50,
+                        "line": 18
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                }
+              ],
+              "id": "7cf400bd5e16daac4e4b-f5116fdbd7083b0bb277",
+              "file": "wallet.spec.mjs",
+              "line": 18,
+              "column": 3
+            },
+            {
+              "title": "never settles",
+              "ok": false,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 300,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 6,
+                      "parallelIndex": 0,
+                      "status": "timedOut",
+                      "duration": 305,
+                      "error": {
+                        "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m",
+                        "stack": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+                      },
+                      "errors": [
+                        {
+                          "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2027-01-02T13:27:50.520Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/work/blobs/resources/dd50aef4900b36814d57dd495e9242ae701658e7.md"
+                        }
+                      ]
+                    },
+                    {
+                      "workerIndex": 7,
+                      "parallelIndex": 0,
+                      "status": "timedOut",
+                      "duration": 315,
+                      "error": {
+                        "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m",
+                        "stack": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+                      },
+                      "errors": [
+                        {
+                          "message": "\u001b[31mTest timeout of 300ms exceeded.\u001b[39m"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 1,
+                      "startTime": "2027-01-02T13:27:51.377Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/work/blobs/resources/8b7bfff435b94a5fe2b65e09c738d3b523cb1dd2.md"
+                        }
+                      ]
+                    }
+                  ],
+                  "status": "unexpected"
+                }
+              ],
+              "id": "7cf400bd5e16daac4e4b-fc9c1d58be03f1c8cfa9",
+              "file": "wallet.spec.mjs",
+              "line": 20,
+              "column": 3
+            },
+            {
+              "title": "not supported",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 300,
+                  "annotations": [
+                    {
+                      "type": "skip",
+                      "location": {
+                        "file": "/work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs",
+                        "line": 22,
+                        "column": 8
+                      }
+                    }
+                  ],
+                  "expectedStatus": "skipped",
+                  "projectName": "",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": -1,
+                      "status": "skipped",
+                      "duration": 0,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2027-01-02T13:27:51.717Z",
+                      "annotations": [
+                        {
+                          "type": "skip",
+                          "location": {
+                            "file": "/work/tests/maintenance/extended-runners/playwright/wallet.spec.mjs",
+                            "line": 22,
+                            "column": 8
+                          }
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "skipped"
+                }
+              ],
+              "id": "7cf400bd5e16daac4e4b-554a9ee649b769471be6",
+              "file": "wallet.spec.mjs",
+              "line": 22,
+              "column": 8
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2027-01-02T13:27:45.982Z",
+    "duration": 5753.1689453125,
+    "expected": 2,
+    "skipped": 1,
+    "unexpected": 3,
+    "flaky": 1
+  }
+}

@@ -1,0 +1,25 @@
+{"Time":"2027-01-02T22:12:50.8833376+09:00","Action":"start","Package":"label"}
+{"Time":"2027-01-02T22:12:51.5918299+09:00","Action":"run","Package":"label","Test":"FuzzCrashes"}
+{"Time":"2027-01-02T22:12:51.5918299+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"=== RUN   FuzzCrashes\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:51.5934159+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"fuzz: elapsed: 0s, gathering baseline coverage: 0/1 completed\n"}
+{"Time":"2027-01-02T22:12:51.923538+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"fuzz: elapsed: 0s, gathering baseline coverage: 1/1 completed, now fuzzing with 1 workers\n"}
+{"Time":"2027-01-02T22:12:51.9266847+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"fuzz: minimizing 59-byte failing input file\n"}
+{"Time":"2027-01-02T22:12:51.9424733+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"fuzz: elapsed: 0s, minimizing\n"}
+{"Time":"2027-01-02T22:12:51.9424733+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"--- FAIL: FuzzCrashes (0.35s)\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:51.9424733+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"    --- FAIL: FuzzCrashes (0.00s)\n"}
+{"Time":"2027-01-02T22:12:51.9424733+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"        testing.go:2078: panic: runtime error: index out of range [6] with length 6\n"}
+{"Time":"2027-01-02T22:12:51.9424733+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"            goroutine 78 [running]:\n"}
+{"Time":"2027-01-02T22:12:51.9424733+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"            runtime/debug.Stack()\n"}
+{"Time":"2027-01-02T22:12:51.9424733+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"            \t/go/src/runtime/debug/stack.go:26 +0x9b\n"}
+{"Time":"2027-01-02T22:12:51.9424733+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"            testing.tRunner.func1()\n"}
+{"Time":"2027-01-02T22:12:51.9424733+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"            \t/go/src/testing/testing.go:2078 +0x1b0\n"}
+{"Time":"2027-01-02T22:12:51.9430022+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"            \n"}
+{"Time":"2027-01-02T22:12:51.9430022+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"    \n"}
+{"Time":"2027-01-02T22:12:51.9430022+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"    Failing input written to testdata\\fuzz\\FuzzCrashes\\d29f270a982e6001\n"}
+{"Time":"2027-01-02T22:12:51.9430022+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"    To re-run:\n"}
+{"Time":"2027-01-02T22:12:51.9430022+09:00","Action":"output","Package":"label","Test":"FuzzCrashes","Output":"    go test -run=FuzzCrashes/d29f270a982e6001\n"}
+{"Time":"2027-01-02T22:12:51.9430022+09:00","Action":"fail","Package":"label","Test":"FuzzCrashes","Elapsed":0.35}
+{"Time":"2027-01-02T22:12:51.9430022+09:00","Action":"output","Package":"label","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:51.9522349+09:00","Action":"output","Package":"label","Output":"exit status 1\n"}
+{"Time":"2027-01-02T22:12:51.9522349+09:00","Action":"output","Package":"label","Output":"FAIL\tlabel\t1.068s\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:51.9522349+09:00","Action":"fail","Package":"label","Elapsed":1.069}

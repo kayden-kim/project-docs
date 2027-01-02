@@ -1,0 +1,14 @@
+{"Time":"2027-01-02T22:12:05.1257547+09:00","Action":"start","Package":"discount"}
+{"Time":"2027-01-02T22:12:06.1169539+09:00","Action":"run","Package":"discount","Test":"TestViolated"}
+{"Time":"2027-01-02T22:12:06.1169539+09:00","Action":"output","Package":"discount","Test":"TestViolated","Output":"=== RUN   TestViolated\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:06.1181784+09:00","Action":"output","Package":"discount","Test":"TestViolated","Output":"    discount_test.go:23: [rapid] failed after 0 tests: discount 51 exceeds 50\n","OutputType":"error"}
+{"Time":"2027-01-02T22:12:06.1181784+09:00","Action":"output","Package":"discount","Test":"TestViolated","Output":"        To reproduce, specify -run=\"TestViolated\" -rapid.failfile=\"testdata/rapid/TestViolated/TestViolated-20270102221203-16540.fail\"\n","OutputType":"error-continue"}
+{"Time":"2027-01-02T22:12:06.1181784+09:00","Action":"output","Package":"discount","Test":"TestViolated","Output":"        Failed test output:\n","OutputType":"error-continue"}
+{"Time":"2027-01-02T22:12:06.1181784+09:00","Action":"output","Package":"discount","Test":"TestViolated","Output":"    discount_test.go:24: [rapid] draw price: 510\n"}
+{"Time":"2027-01-02T22:12:06.1181784+09:00","Action":"output","Package":"discount","Test":"TestViolated","Output":"    discount_test.go:25: discount 51 exceeds 50\n"}
+{"Time":"2027-01-02T22:12:06.1181784+09:00","Action":"output","Package":"discount","Test":"TestViolated","Output":"--- FAIL: TestViolated (0.00s)\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:06.1181784+09:00","Action":"fail","Package":"discount","Test":"TestViolated","Elapsed":0}
+{"Time":"2027-01-02T22:12:06.1181784+09:00","Action":"output","Package":"discount","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:06.1261475+09:00","Action":"output","Package":"discount","Output":"exit status 1\n"}
+{"Time":"2027-01-02T22:12:06.1261475+09:00","Action":"output","Package":"discount","Output":"FAIL\tdiscount\t1.000s\n","OutputType":"frame"}
+{"Time":"2027-01-02T22:12:06.1261475+09:00","Action":"fail","Package":"discount","Elapsed":1}

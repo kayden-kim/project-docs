@@ -291,8 +291,9 @@ class MaintenanceTest(unittest.TestCase):
         self.assertFalse(read(self.out.parent / 'another/summary.json')['summary']['attestations'])
 
     def test_gate_rechecks_the_same_final_run_without_executing_the_command_twice(self):
-        for run, case, code in [('ok', 'Cart.limit', 0), ('missing', 'Cart.missing', 1)]:
-            step = dict(kind='tests', format='junit', tests=[case], command=PLAN['suites']['unit']['command'])
+        for run, additional, code in [('ok', [], 0), ('missing', ['Cart.missing'], 1)]:
+            step = dict(kind='tests', format='junit', tests=['Cart.limit', *additional],
+                        command=PLAN['suites']['unit']['command'])
             self.cli('start', PLAN | dict(required={'gate': step}), run=run)
             self.cli('finish', run=run, expected=code)
             self.cli('check', run=run, expected=code)
@@ -302,7 +303,7 @@ class MaintenanceTest(unittest.TestCase):
             self.assertEqual([r['suite'] for r in last['runs']], ['unit'])
             self.assertEqual(report['complete'], not code)
             if code:
-                self.assertIn(case, report['status'])
+                self.assertIn('Cart.missing', report['status'])
 
     def test_two_independent_defects_need_two_reproductions_and_a_clean_final_suite(self):
         # The two product paths share a runner but have disjoint observation conditions.
