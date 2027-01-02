@@ -38,8 +38,8 @@
 | `.agents/skills/` | 대상 저장소에 복사하지 않는다. [스킬 설치](#스킬-설치)에 따라 사용자 디렉터리에 설치한다. |
 | `.gitignore`의 `/.work/` 항목 | [부수 파일 위치](AGENTS.md#부수-파일-위치)의 `.work/`가 Git에서 제외되도록 병합한다. |
 | 문서 검사(선택) | `scripts/docs_check.py`를 복사하고 루트 `justfile`의 `docs-check` 레시피를 병합한다. 기존 레시피와 셸 설정은 보존한다. |
-| [형식 검증 선택 실행](#설계-검증-선택-실행) | [공통 스키마](docs/templates/formal-manifest.v1.schema.json)와 [명세 양식](docs/templates/formal-manifest.template.json)을 쓴다. 기본 실행기는 `scripts/formal.py`, `scripts/formal_workspace.py`, `scripts/formal_contract.py`와 `justfile`의 `formal_python`·`formal_inventory` 변수다. 설계 검증에는 `formal` 레시피를, 단일 프로세스 Python 검사에는 `scripts/formal_python.py`를 추가한다. |
-| [구현 속성 테스트](#구현-속성-테스트) | 위 기본 실행기와 `properties`, 필요 시 `properties-extended` 레시피, [사용할 어댑터](#언어별-검사-결과-수집)(`scripts/formal_python.py` 또는 `scripts/formal_native.py`)를 옮긴다. [구현 명세 양식](docs/templates/properties-manifest.template.json)에 기존 시험을 연결한다. [개발용 직접 실행](#속성-검사를-직접-실행하기)은 제품의 기존 명령을 쓰거나 `properties-dev`의 본문을 그 명령으로 바꾼다. 템플릿의 `tests/`와 자체 검사용 `verify`, `verify-tools`, `verify-languages`, `verify-release`, `_verify-native`는 복사하지 않는다. |
+| [설계 검증](#설계-검증-선택-실행)(선택) | [공통 스키마](docs/templates/formal-manifest.v1.schema.json)와 [명세 양식](docs/templates/formal-manifest.template.json)을 쓴다. 기본 실행기는 `scripts/formal.py`, `scripts/formal_workspace.py`, `scripts/formal_contract.py`와 `justfile`의 `formal_python`·`formal_inventory` 변수다. 설계 검증에는 `formal` 레시피를, 단일 프로세스 Python 검사에는 `scripts/formal_python.py`를 추가한다. |
+| [구현 속성 테스트](#구현-속성-테스트)(선택) | 위 기본 실행기와 `properties`, 필요 시 `properties-extended` 레시피, [사용할 어댑터](#언어별-검사-결과-수집)(`scripts/formal_python.py` 또는 `scripts/formal_native.py`)를 옮긴다. [구현 명세 양식](docs/templates/properties-manifest.template.json)에 기존 시험을 연결한다. [개발용 직접 실행](#속성-검사를-직접-실행하기)은 제품의 기존 명령을 쓰거나 `properties-dev`의 본문을 그 명령으로 바꾼다. 템플릿의 `tests/`와 자체 검사용 `verify`, `verify-tools`, `verify-languages`, `verify-release`, `_verify-native`는 복사하지 않는다. |
 | [실행 명세 자동 생성](#실행-명세-자동-생성)(선택) | 위 기본 실행기와 함께 `scripts/formal_manifest.py`와 `formal-manifest` 레시피를 옮긴다. 기존 빌드 도구에서 검사 명령을 내보내거나 명령을 직접 지정한다. |
 | [코드 대조 후보 조회](docs/how-to/AGENTS.md#형식-검증-선택-실행)(선택) | `scripts/formal_sync.py`, `scripts/formal_contract.py`와 `formal-sync` 레시피를 옮긴다. Git과 Python 표준 라이브러리만 사용한다. |
 | [규칙 변경 영향 조회](docs/how-to/AGENTS.md#규칙-변경-영향-조회)(선택) | [공통 도구](#공통-검증-도구의-버전-고정)에서 `formal-impact`를 선택한다. 규칙·시나리오에서 검사, 기본·확장 명세, 모델과 시험의 입력, 결함 변형까지 추적한다. |
@@ -96,7 +96,9 @@
 
    `--features`에는 쓸 기능만 적는다. 위 예시 외에 `properties-extended`, `formal-sync`도 선택할 수 있다. 어댑터는 `python`·`native`·`tlc`, 선택 측정 도구는 `bench`(입력·검사 비용과 보관), `effort`(작업 시간), `history`(실제 결함), `ci-record`([CI·제품 빌드](docs/how-to/AGENTS.md#제품-전체-검증-묶음의-평가))다. `tlc`는 `tests/native/tlc_check.py`만 옮긴다. 모델·설정과 [언어별 예제](#언어별-검사-결과-수집)는 별도로 적용한다. `formal-coverage`만 쓰면 보고서 집계용이다. 로컬 실행 원본 대조나 구현 명세 대조도 필요하면 `formal` 또는 `properties`를 함께 선택한다.
 
-2. 제품 루트 `justfile`의 기존 셸·기본 타깃을 유지한다. 공통 레시피를 중복 정의하지 말고 아래처럼 연결한다. 목록을 쓰지 않으면 `formal-verify`를 설치하거나 호출하지 않고 `formal_inventory := ''`로 둔다. 보호 기준·추가 시험이 있으면 [제품의 완료 설정](#규칙-목록-채택-후-완료-검사)을 쓴다.
+2. 제품 루트 `justfile`의 기존 셸·기본 타깃을 유지한다. 필요할 때만 실행하려면 `formal`이나 `properties` 등 쓸 기능만 설치하고 `formal_inventory := ''`와 `import 'formal-kit.just'`를 둔다. 규칙 목록을 채택하지 않았다면 `formal-verify`를 설치하거나 호출하지 않는다. 잠금 파일을 쓰면 `formal-kit-check`로 도구를 대조하되 이 명령은 모델이나 속성 검사를 실행하지 않는다.
+
+   아래는 **규칙 목록과 필수 검사를 채택한 제품**의 연결 예다. 보호 기준·추가 시험이 있으면 [제품의 완료 설정](#규칙-목록-채택-후-완료-검사)을 쓴다.
 
    ```just
    formal_inventory := '--require-inventory'
@@ -161,7 +163,17 @@ $simplify {{기능}}을 바꿀 때 같은 판단을 여러 곳에서 고치는 �
 
 ## 형식 검증 적용
 
-**어디까지 도입할까?** [규칙별 도입 수준](docs/how-to/AGENTS.md#검증-도입-수준)을 먼저 고른다. 최소는 기존 단위·통합 시험만, 표준은 입력 조합을 다루는 속성 검사부터 시작한다. 경합과 재시도가 중요하면 해당 모델을 추가한다. 고위험은 설계·구현 검증에 결함 주입과 보호 기준까지 연결한다. 모든 제품에 공통 실행기나 전체 도구 설치가 필요한 것은 아니다.
+**평소에는 일반 테스트와 프로젝트의 필수 검사만 실행한다.** 형식 검증과 속성 검사는 따로 선택할 수 있다. 입력 조합이나 경계값을 놓치기 쉽다면 속성 검사를, 동시 요청이나 장애 복구 순서가 중요하다면 형식 검증을 제안한다. [위험 수준](docs/how-to/AGENTS.md#검증-도입-수준)만으로 검사를 추가하거나 실행하지 않는다.
+
+| 목적 | 제품에서 실행할 명령 예시 |
+| --- | --- |
+| 일반 작업 완료 | 기존 `just verify` 또는 CI. 이미 필수인 검사와 보호 기준은 유지한다. |
+| 취소 요청의 재시도 순서만 모델로 확인 | `just formal --subsystem cancel` |
+| 실제 취소 함수의 입력 조합만 확인 | `just properties --subsystem cancel` 또는 해당 시험을 실행하는 기존 명령 |
+| 규칙 목록과 시나리오의 연결만 집계 | `just formal-coverage` (검증기를 실행하지 않음) |
+| 채택한 규칙 목록의 필수 검사와 완료 판정 | `just formal-verify` (제품의 `verify`가 호출하면 따로 반복하지 않음) |
+
+사용자가 요청한 방식과 범위만 추가로 실행한다. 결함 주입과 별도 커버리지 분석도 선택 사항이다. 한 번 실행한 검사를 이후 작업의 필수 조건으로 만들지 않는다. [필수 채택](#규칙-목록-채택-후-완료-검사)은 별도 결정이다. 템플릿 자체의 `verify`는 검증 도구를 시험하므로 제품의 기본 설정으로 복사하지 않는다.
 
 **검증을 실행하거나 통과 여부를 판정하는 데 AI나 스킬은 필요하지 않다.** 모델·증명은 `tests/formal/<이름>/`, 구현 속성 검사는 `tests/properties/`에서 관리한다. 필수 검사와 보호 기준은 루트 `formal-coverage.json`에 연결한다. 기존 명령이나 CI가 실제 검사를 실행하고 근거를 확인한다.
 
@@ -250,7 +262,7 @@ $formal-verification $property-testing 환불 처리의 잠금 범위가 바뀌�
 | Go | `go test -count=1 ./orders` |
 | Java / Kotlin | `mvn -Dtest=RefundTest test` 또는 `./gradlew test --tests RefundTest` |
 
-직접 실행은 수집한 시험 이름과 건너뛴 범위를 보고 판단한다. **검증 완료나 변경 영향 분석을 대신하지 않는다.** 영향받은 묶음이 필요하면 `just properties --changed`, 완료할 때는 `just properties`를 포함한 프로젝트의 [완료 명령](#규칙-목록-채택-후-완료-검사)을 쓴다. 이전 실행 기록은 직접 실행의 증거가 아니다.
+직접 실행은 수집한 시험 이름과 건너뛴 범위를 보고 판단한다. **필수 검사나 변경 영향 분석을 대신하지 않는다.** 영향받은 묶음이 필요하면 `just properties --changed`를 쓴다. 속성 검사가 필수라면 프로젝트의 [완료 명령](#규칙-목록-채택-후-완료-검사)으로 전체 필수 범위를 확인한다. 이전 실행 기록은 직접 실행의 증거가 아니다.
 
 ### 여러 시험을 한 프로세스에 묶기
 
