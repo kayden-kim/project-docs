@@ -164,7 +164,7 @@ $simplify {{기능}}을 바꿀 때 같은 판단을 여러 곳에서 고치는 �
 
 ## 종합 검증 유지보수
 
-[verification-maintenance](.agents/skills/verification-maintenance/SKILL.md)는 단위·통합·계약·E2E 테스트와 운영 중인 형식 검증·속성 검사를 함께 살핀다. 일반 테스트만 있어도 사용할 수 있다. [설치할 때](#스킬-설치) 참고 자료와 `scripts/report.py`(Python 3.11 이상)를 함께 복사한다. 모델·증명은 `formal-verification`, 구현 속성 검사는 `property-testing`을 함께 준비한다.
+[verification-maintenance](.agents/skills/verification-maintenance/SKILL.md)는 단위·통합·계약·E2E 테스트와 운영 중인 형식 검증·속성 검사를 함께 살핀다. 일반 테스트만 있어도 사용할 수 있다. [설치할 때](#스킬-설치) 참고 자료와 `scripts/` 전체를 복사한다. 실행에는 Git과 Python 3.11 이상이 필요하다. 모델·증명은 `formal-verification`, 구현 속성 검사는 `property-testing`을 함께 준비한다.
 
 ```text
 $verification-maintenance 다른 작업이 없으면 내일 오전 6시(한국 시간)까지 주문·환불 검증을 유지보수해 줘.
@@ -174,7 +174,9 @@ $verification-maintenance 다른 작업이 없으면 내일 오전 6시(한국 �
 
 기본적으로 검증 오류는 고치고 제품 결함은 최소 재현 사례로 남긴다. 제품 수정도 맡기려면 “채택된 스펙 위반으로 재현된 제품 결함까지 고쳐 줘”라고 덧붙인다. ‘밤새’만 지정하면 최대 6시간이며 [중단 조건](docs/how-to/AGENTS.md#종합-검증-유지보수)에 해당하면 일찍 끝낸다. 직접 호출하거나 승인한 작업에서 실행한다. 스킬이 스스로 예약을 등록하지 않는다.
 
-**시험 삭제·축소·이관을 포함한 모든 검증 최적화에 [전후 비교 리포트](.agents/skills/verification-maintenance/references/optimization.md#필수-비교-리포트)가 필요하다.** `comparison.md`에서 실행 시간, 통과·실패·건너뜀, 유지한 보장과 대체 검사, 기각·보류 이유를 확인한다. 보고서나 동등한 검출 근거가 없으면 적용하지 않는다.
+**시험 삭제·축소·이관을 포함한 모든 검증 최적화에 [전후 비교 리포트](.agents/skills/verification-maintenance/references/optimization.md#필수-비교-리포트)가 필요하다.** 작업 트리의 입력과 실제 명령 결과를 고정하고 한 변경씩 격리해서 대조한다. `comparison.md`에서 실행 시간, 통과·실패·건너뜀, 유지한 보장과 대체 검사, 기각·보류 이유를 확인한다. 보고서나 동등한 검출 근거가 없으면 적용하지 않는다.
+
+아침에는 `.work/reports/verification-maintenance/<실행 ID>/summary.md`에서 남은 위험과 조건별 공백, 첫 실패와 재시도, 보류 항목, 최종 검사 및 누적 비용을 확인한다. 프로젝트 루트에서 `python <스킬 경로>/scripts/report.py <실행 ID> --check`로 최종 지문과 원본을 대조한다. 실행 중단·재개와 보존할 자료는 [중단과 이력](.agents/skills/verification-maintenance/references/optimization.md#중단과-이력)을 따른다. 일반 개발 작업에는 추가 명령을 요구하지 않는다.
 
 ## 형식 검증 적용
 

@@ -1,0 +1,365 @@
+"""Read the verdict of every test from one run's own report. Nothing here is typed in by hand.
+
+    from readers import FORMATS, parse_results
+    parse_results('junit', Path('before/junit.xml'))
+    # {'cases': {id: 'passed'|'failed'|'skipped'|'flaky'}, 'workload': {id: {...}}, 'reused': bool}
+
+A test that needed a second attempt is `flaky`, never `passed`. A malformed, contradictory or partial report,
+and an ID that names two tests, is a ValueError instead of a shorter list. A file, suite or package that failed
+outside its tests is a failed case of its own. `workload` holds the volume of formal and property checks without
+any time, and is empty for other formats. `reused` means that at least one verdict came from an earlier run.
+"""
+
+from collections import Counter
+from functools import partial
+import json
+from pathlib import Path, PurePosixPath, PureWindowsPath
+import re
+from xml.etree import ElementTree
+
+
+SUITES = ('testsuites', 'testsuite')
+RETRIED = {'flakyFailure', 'flakyError', 'rerunFailure', 'rerunError'}
+# Jest reports a skipped test as pending. In Vitest pending means that the test never finished.
+JEST = {'passed': 'passed', 'failed': 'failed', 'pending': 'skipped', 'skipped': 'skipped',
+        'disabled': 'skipped', 'todo': 'skipped'}
+VITEST = {'passed': 'passed', 'failed': 'failed', 'skipped': 'skipped', 'todo': 'skipped'}
+PLAYWRIGHT = {'expected': 'passed', 'unexpected': 'failed', 'flaky': 'flaky', 'skipped': 'skipped'}
+GO = {'pass': 'passed', 'fail': 'failed', 'skip': 'skipped'}
+# The runner says `failed` only for a violation. Anything without a verdict is `not_run`.
+RECEIPT = {'passed': 'passed', 'failed': 'failed', 'not_run': 'skipped'}
+
+
+def unique_keys(pairs):
+    data = {}
+    for key, value in pairs:
+        if key in data:
+            raise ValueError(f'중복 키: {key}')
+        data[key] = value
+    return data
+
+
+def not_a_number(value):
+    raise ValueError(f'JSON 숫자가 아닙니다: {value}')
+
+
+def decode(text):
+    return json.loads(text, object_pairs_hook=unique_keys, parse_constant=not_a_number)
+
+
+def count(value, where):
+    if type(value) is not int or value < 0:
+        raise ValueError(f'{where}: 0 이상의 정수가 필요합니다')
+    return value
+
+
+def add(cases, test, status):
+    if not test.strip():
+        raise ValueError('이름 없는 시험 결과입니다')
+    if test in cases:
+        raise ValueError(f'중복 시험 ID: {test}')
+    cases[test] = status
+
+
+def settle(test, attempts, *, hidden=False):
+    """One verdict for repeated records. `hidden` reports omit the failure that caused a retry."""
+    *earlier, last = attempts
+    if not earlier or last == 'failed':
+        return last
+    if hidden or {'failed', 'flaky'}.issuperset(earlier):
+        return 'flaky'
+    raise ValueError(f'중복 시험 ID 또는 반복 실행: {test}')
+
+
+def titled(*titles):
+    return ' > '.join(filter(None, titles))
+
+
+def source_id(name, root):
+    """A POSIX path, relative to `root` when given so that two checkouts of one project compare equal."""
+    flavour = PureWindowsPath if re.match(r'[A-Za-z]:[\\/]|\\\\', name) else PurePosixPath
+    source = flavour(name)
+    if root is None or not source.is_absolute():
+        return source.as_posix()
+    for base in (Path(root).absolute(), Path(root).resolve()):
+        if source.is_relative_to(flavour(str(base))):
+            return source.relative_to(flavour(str(base))).as_posix()
+    raise ValueError(f'기준 폴더 밖의 시험 파일: {name}')
+
+
+def junit_case(case):
+    tags = {child.tag for child in case}
+    if tags & {'failure', 'error'}:
+        status = 'failed'
+    elif tags & RETRIED:
+        status = 'flaky'
+    else:
+        status = 'skipped' if 'skipped' in tags else 'passed'
+    # Surefire reports a class that failed or was disabled as a whole without a test name.
+    if not case.get('name') and status == 'passed':
+        raise ValueError('이름 없는 시험이 통과로 기록됐습니다')
+    return '.'.join(filter(None, (case.get('classname'), case.get('name')))), status
+
+
+def junit_file(path, cases):
+    try:
+        tree = ElementTree.parse(path).getroot()
+    except ElementTree.ParseError as error:
+        raise ValueError(f'{path.name}: 불완전하거나 잘못된 XML: {error}') from error
+    if tree.tag not in SUITES:
+        raise ValueError(f'{path.name}: JUnit 보고서가 아닙니다: <{tree.tag}>')
+    suites = [element for element in tree.iter() if element.tag in SUITES]
+    # pytest also counts subtests and teardown errors in `tests`. pytest-rerunfailures repeats the test case
+    # without its failure, so a repeated pass is a retry there and an ambiguous name anywhere else.
+    pytest = tree.get('name') == 'pytest tests' or any(suite.get('name') == 'pytest' for suite in suites)
+    # Some tools report a collection or setup failure on the suite, outside any test case.
+    broken = {suite for suite in suites if any(child.tag in ('failure', 'error') for child in suite)}
+    for suite in suites:
+        rows = [junit_case(case) for case in suite.iter('testcase')]
+        where = suite.get('name') or path.name
+        if suite.get('tests') is not None:
+            declared = int(suite.get('tests'))
+            if declared < len({test for test, _ in rows}) or (declared > len(rows) and not pytest):
+                raise ValueError(f'{where}: 선언한 시험 수({declared})와 기록한 시험 수({len(rows)})가 다릅니다')
+        found = {status for _, status in rows}
+        if not broken.isdisjoint(suite.iter()):
+            found.add('failed')
+        for status, names in (('failed', ('failures', 'errors')), ('skipped', ('skipped', 'disabled'))):
+            if status not in found and any(int(suite.get(name) or 0) for name in names):
+                raise ValueError(f'{where}: 요약의 {"·".join(names)} 건수에 해당하는 시험이 없습니다')
+        if suite in broken:
+            add(cases, where, 'failed')
+    attempts = {}
+    for case in tree.iter('testcase'):
+        test, status = junit_case(case)
+        attempts.setdefault(test, []).append(status)
+    for test, statuses in attempts.items():
+        add(cases, test, settle(test, statuses, hidden=pytest))
+
+
+def junit(path, root):
+    """One report, or a directory with one XML file per class as Surefire and Gradle write them."""
+    cases = {}
+    for report in sorted(path.glob('*.xml')) if path.is_dir() else [path]:
+        junit_file(report, cases)
+    return cases, {}, False
+
+
+def javascript(path, root, *, statuses):
+    data = decode(path.read_text(encoding='utf-8-sig'))
+    if data.get('wasInterrupted'):
+        raise ValueError('중단된 실행입니다')
+    cases, totals = {}, Counter()
+    for suite in data['testResults']:
+        source, outcome, items = source_id(suite['name'], root), suite['status'], suite['assertionResults']
+        if outcome not in ('passed', 'failed', 'skipped', 'focused'):
+            raise ValueError(f'{source}: 알 수 없는 파일 상태: {outcome}')
+        violated = False
+        for item in items:
+            test = f"{source}::{titled(*item['ancestorTitles'], item['title'])}"
+            status = statuses.get(item['status'])
+            if status is None:
+                raise ValueError(f"{test}: 끝나지 않았거나 알 수 없는 상태: {item['status']}")
+            totals[status] += 1
+            violated |= status == 'failed'
+            # Jest counts attempts. Vitest keeps the errors of earlier attempts on a passing test.
+            if status == 'passed' and (item.get('invocations', 1) != 1 or item.get('retryReasons')
+                                       or item.get('failureMessages')):
+                status = 'flaky'
+            add(cases, test, status)
+        if outcome == 'failed' and not violated:
+            add(cases, source, 'failed')  # Load, compile or hook failure.
+        elif not items:
+            if outcome != 'skipped':
+                raise ValueError(f'{source}: 시험 0건을 통과로 기록했습니다')
+            add(cases, source, 'skipped')
+    for name, actual in (('numTotalTests', totals.total()), ('numPassedTests', totals['passed']),
+                         ('numFailedTests', totals['failed'])):
+        if count(data[name], name) != actual:
+            raise ValueError(f'{name}: 요약({data[name]})과 기록한 시험({actual})이 다릅니다')
+    if data['success'] is not ('failed' not in cases.values()):
+        raise ValueError('success가 시험별 결과와 다릅니다')
+    return cases, {}, False
+
+
+def playwright(path, root):
+    data = decode(path.read_text(encoding='utf-8-sig'))
+    if data['errors']:
+        raise ValueError(f"시험 밖의 실행 오류 또는 조기 중단 {len(data['errors'])}건")
+    if (data['config'].get('shard') or {}).get('total', 1) != 1:
+        raise ValueError('분할 실행의 일부입니다. merge-reports로 합친 결과가 필요합니다')
+    cases, totals = {}, Counter()
+
+    def visit(suite, titles):
+        for spec in suite['specs']:
+            for item in spec['tests']:
+                test = '::'.join(filter(None, (item['projectName'], spec['file'], titled(*titles, spec['title']))))
+                outcome, attempts = item['status'], [result.get('status') for result in item['results']]
+                if outcome not in PLAYWRIGHT or None in attempts or 'interrupted' in attempts:
+                    raise ValueError(f'{test}: 끝나지 않았거나 알 수 없는 결과: {outcome}')
+                totals[outcome] += 1
+                status = PLAYWRIGHT[outcome]
+                if status == 'passed':
+                    if not attempts or attempts[-1] != item['expectedStatus']:
+                        raise ValueError(f'{test}: 통과를 뒷받침하는 실행 결과가 없습니다')
+                    if len(attempts) > 1:
+                        status = 'flaky'
+                add(cases, test, status)
+        for child in suite.get('suites', ()):
+            visit(child, [*titles, child['title']])
+
+    for suite in data['suites']:  # One per file, titled with the file that each spec already names.
+        visit(suite, [])
+    for outcome in PLAYWRIGHT:
+        if count(data['stats'][outcome], f'stats.{outcome}') != totals[outcome]:
+            raise ValueError(f'stats.{outcome}: 요약과 기록한 시험 수가 다릅니다')
+    return cases, {}, False
+
+
+def go(path, root):
+    tests, packages = {}, {}  # Attempts in order. None is an attempt without a verdict yet.
+    broken = reused = False
+    with path.open(encoding='utf-8-sig') as lines:
+        for number, line in enumerate(lines, 1):
+            try:
+                event = decode(line)
+            except ValueError as error:
+                raise ValueError(f'{number}행: go test -json 이벤트가 아니거나 잘렸습니다') from error
+            action, package, test = event['Action'], event.get('Package'), event.get('Test')
+            if not package:
+                if not action.startswith('build-'):
+                    raise ValueError(f'{number}행: 패키지 없는 이벤트: {action}')
+                broken |= action == 'build-fail'
+                continue
+            attempts = packages.setdefault(package, [])
+            if test:
+                attempts = tests.setdefault((package, test), [])
+            elif event.get('Output', '').startswith(f'ok  \t{package}\t(cached)'):
+                reused = True
+            if action == ('run' if test else 'start'):
+                attempts.append(None)
+            elif action in GO:
+                if attempts and attempts[-1] is None:
+                    attempts.pop()
+                elif test:
+                    raise ValueError(f'{number}행: 시작 기록 없는 시험 결과: {package}::{test}')
+                attempts.append(GO[action])
+    for package, verdicts in packages.items():
+        if not verdicts or None in verdicts:
+            raise ValueError(f'끝나지 않은 패키지: {package}')
+    cases, violated = {}, set()
+    for (package, name), attempts in tests.items():
+        test = f'{package}::{name}'
+        if not attempts or None in attempts:
+            # A crash or os.Exit ends the package before its running test can report.
+            if 'failed' not in packages[package]:
+                raise ValueError(f'끝나지 않은 시험: {test}')
+            attempts = [attempt or 'failed' for attempt in attempts] or ['failed']
+        if 'failed' in attempts:
+            violated.add(package)
+        add(cases, test, settle(test, attempts))
+    for package, verdicts in packages.items():
+        if 'failed' in verdicts and package not in violated:
+            add(cases, package, settle(package, verdicts))  # Build, init or TestMain failure.
+    if broken and not any('failed' in verdicts for verdicts in packages.values()):
+        raise ValueError('빌드 실패에 해당하는 패키지 결과가 없습니다')
+    return cases, {}, reused
+
+
+def amount(value, where):
+    """Copy counts, names and bounds in a stable order, so that equal work compares equal."""
+    if isinstance(value, dict):
+        return {key: amount(value[key], f'{where}.{key}') for key in sorted(value)}
+    if isinstance(value, list):
+        rows = {json.dumps(row, sort_keys=True): row for row in (amount(row, where) for row in value)}
+        if len(rows) != len(value):
+            raise ValueError(f'{where}: 중복 항목')
+        return [rows[key] for key in sorted(rows)]
+    if isinstance(value, str) and value.strip():
+        return value
+    return count(value, where)
+
+
+def volume(item, check):
+    """What a check covered: its tests and the runner's workload without any duration."""
+    measured = item['run'].get('workload', {})
+    work = {key: value for key, value in measured.items() if not key.endswith('_ns')}
+    if 'children' in work:
+        work['children'] = [{key: value for key, value in child.items() if key != 'duration_ns'}
+                            for child in work['children']]
+    work['collected'] = item['collected']
+    if 'test_ids' in item:
+        work['test_ids'] = item['test_ids']
+    work = amount(work, check)
+    if 'test_ids' in work and len(work['test_ids']) != work['collected']:
+        raise ValueError(f'{check}: 시험 ID와 수집 건수가 다릅니다')
+    if 'test_cases' in work and (sum(work['test_cases'].values()) != work['cases']
+                                 or 'test_ids' in work and work['test_cases'].keys() != set(work['test_ids'])):
+        raise ValueError(f'{check}: 시험별 판정 건수가 시험 ID 또는 전체 사례 수와 다릅니다')
+    if 'proofs' in work and len(work.get('checked_predicates', ())) not in (0, work['proofs']):
+        raise ValueError(f'{check}: 증명 건수와 명제 수가 다릅니다')
+    if item['status'] == 'passed' and 0 in (work.get(key) for key in ('cases', 'states', 'proofs')):
+        raise ValueError(f'{check}: 실제 검사 0건을 통과로 기록했습니다')
+    return work
+
+
+def receipt(path, root, *, axis):
+    """The batch receipt of scripts/formal.py: .work/reports/formal/{formal,properties,properties-extended}.json."""
+    data = decode(path.read_text(encoding='utf-8-sig'))
+    implementation = axis == 'properties'
+    if data['results' if implementation else 'properties'] or ('selection' in data) != implementation:
+        raise ValueError('다른 검증 종류의 실행 기록입니다')
+    metrics = data['metrics']
+    if count(metrics['excluded'], 'excluded'):
+        raise ValueError(f"일부만 실행한 기록입니다: 제외한 검사 {metrics['excluded']}개")
+    scopes = ('properties', 'properties-extended') if implementation else ('formal',)
+    cases, workload, origins, runs, reused = {}, {}, Counter(), set(), False
+    for check, item in data[axis].items():
+        run, status = item['run'], item['status']
+        collected, executed, skipped = (count(item[key], f'{check}.{key}')
+                                        for key in ('collected', 'executed', 'skipped'))
+        if (status not in RECEIPT or executed + skipped > collected or status != 'not_run' and not executed
+                or status == 'passed' and executed != collected):
+            raise ValueError(f'{check}: 판정과 수집·실행 건수가 맞지 않습니다')
+        origin = run['origin']
+        if (origin not in ('executed', 'reused') or origin == 'reused' and status != 'passed'
+                or run['scope'] not in scopes or run['revision'] != data['revision']):
+            raise ValueError(f'{check}: 이번 실행 기록의 범위·버전·출처와 맞지 않습니다')
+        origins[origin] += 1
+        if origin == 'executed':
+            runs.add((run['id'], run['scope']))
+        reused |= origin == 'reused' or bool(item.get('tool_observations', {}).get('go_test_cached'))
+        add(cases, check, RECEIPT[status])
+        workload[check] = volume(item, check)
+    if len(runs) > 1:
+        raise ValueError('서로 다른 실행의 결과가 섞였습니다')
+    for origin in ('executed', 'reused'):
+        if count(metrics[origin], origin) != origins[origin]:
+            raise ValueError(f'{origin}: 요약과 기록한 검사 수가 다릅니다')
+    return cases, workload, reused
+
+
+FORMATS = {
+    'junit': junit,  # pytest, Surefire, Gradle, Kotest, nextest
+    'jest': partial(javascript, statuses=JEST),
+    'vitest': partial(javascript, statuses=VITEST),
+    'playwright': playwright,
+    'go': go,
+    'formal': partial(receipt, axis='results'),
+    'properties': partial(receipt, axis='properties'),
+}
+
+
+def parse_results(kind, path, root=None):
+    """Read one report. `root` is the checkout that ran Jest or Vitest, whose reports hold absolute paths."""
+    if kind not in FORMATS:
+        raise ValueError(f"지원하지 않는 결과 형식: {kind} (지원: {', '.join(FORMATS)})")
+    try:
+        cases, workload, reused = FORMATS[kind](Path(path), root)
+    except (AttributeError, KeyError, TypeError, RecursionError) as error:
+        raise ValueError(f'{path}: {kind} 결과의 항목이 없거나 형식이 다릅니다: {error!r}') from error
+    except ValueError as error:
+        raise ValueError(f'{path}: {error}') from error
+    if not cases:
+        raise ValueError(f'{path}: 판정한 시험이 없습니다')
+    return {'cases': dict(sorted(cases.items())), 'workload': dict(sorted(workload.items())), 'reused': reused}

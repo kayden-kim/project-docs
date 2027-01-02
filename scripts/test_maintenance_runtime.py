@@ -1,0 +1,253 @@
+# /// script
+# requires-python = ">=3.11"
+# ///
+"""Exercise work tree fingerprints, the agent lock and bounded commands with real processes."""
+
+from _thread import interrupt_main
+from datetime import datetime, timedelta
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from threading import Thread
+import time
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / '.agents/skills/verification-maintenance/scripts'
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(SCRIPTS))
+from runtime import execute, locked, tree
+
+
+HOLDER = '''import os, sys
+from pathlib import Path
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+from runtime import locked
+with locked(Path(sys.argv[2])):
+    print('held', flush=True)
+    sys.stdin.readline()
+    os._exit(9)
+'''
+
+BEAT = '''import sys, time
+for _ in range(1500):
+    with open(sys.argv[1], 'a') as beat:
+        beat.write('.')
+    time.sleep(0.02)
+'''
+
+# The grandchild is running before the command exits, asks for a stop or waits to be interrupted.
+PARENT = '''import os, subprocess, sys, time
+beat, stop, ending, code = sys.argv[1:]
+subprocess.Popen([sys.executable, '-c', code, beat])
+while not os.path.exists(beat):
+    time.sleep(0.01)
+if ending == 'stop':
+    open(stop, 'w').close()
+if ending != 'exit':
+    time.sleep(30)
+'''
+
+REPORT = '''import json, os, sys
+print('first', flush=True)
+print('second', file=sys.stderr, flush=True)
+with open(os.environ['VERIFICATION_RESULT'], 'x', encoding='utf-8') as result:
+    json.dump([os.getcwd(), sys.argv[1:]], result)
+sys.exit(3)
+'''
+
+
+class Temporary(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+
+    def write(self, name, content=''):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding='utf-8')
+        return path
+
+
+class Repository(Temporary):
+    def setUp(self):
+        super().setUp()
+        subprocess.run(['git', 'init', '-q', self.root], check=True)
+        self.write('.gitignore', '.work/\n')
+
+
+class TreeTest(Repository):
+    def test_only_real_input_changes_move_the_fingerprint(self):
+        self.write('src/가격.py', 'rate = 1')
+        self.write('src/tax.py', 'rate = 1')
+        before = tree(self.root)
+        self.assertEqual(before.keys(), {'.gitignore', 'src/가격.py', 'src/tax.py'})
+
+        self.write('.work/reports/run.log', 'generated')
+        self.assertEqual(tree(self.root), before)
+
+        self.write('src/가격.py', 'rate = 2')
+        (self.root / 'src/tax.py').unlink()
+        self.write('src/new.py')
+        after = tree(self.root)
+        self.assertEqual(after.keys(), {'.gitignore', 'src/가격.py', 'src/new.py'})
+        self.assertNotEqual(after['src/가격.py'], before['src/가격.py'])
+        self.assertEqual(after['.gitignore'], before['.gitignore'])
+
+    @unittest.skipIf(os.name == 'nt', 'Windows 디스크에는 실행 권한 비트가 없습니다')
+    def test_executable_bit_is_an_input(self):
+        script = self.write('check.sh', '#!/bin/sh\n')
+        script.chmod(0o644)
+        before = tree(self.root)
+        script.chmod(0o755)
+        self.assertNotEqual(tree(self.root)['check.sh'], before['check.sh'])
+
+    def test_incomplete_scope_is_rejected(self):
+        self.write('nested/inner.py')
+        with self.assertRaises(ValueError):
+            tree(self.root / 'nested')
+        with self.assertRaises(ValueError):
+            tree(self.root / 'missing')
+        subprocess.run(['git', 'init', '-q', self.root / 'nested'], check=True)
+        with self.assertRaises(ValueError):
+            tree(self.root)
+
+    def test_link_must_lead_to_an_observed_input(self):
+        self.write('real.txt', 'observed')
+        self.write('.work/hidden.txt', 'ignored')
+        link = self.root / 'link.txt'
+        try:
+            link.symlink_to('real.txt')
+        except OSError as error:
+            self.skipTest(f'심볼릭 링크를 만들 수 없습니다: {error}')
+        self.assertIn('link.txt', tree(self.root))
+        for target in ('.work/hidden.txt', 'missing.txt', SCRIPTS / 'runtime.py'):
+            with self.subTest(target=target):
+                link.unlink()
+                link.symlink_to(target)
+                with self.assertRaises(ValueError):
+                    tree(self.root)
+
+
+class LockTest(Repository):
+    def test_second_agent_is_refused_until_the_holder_dies(self):
+        with subprocess.Popen([sys.executable, '-c', HOLDER, SCRIPTS, self.root], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as holder:
+            self.assertEqual(holder.stdout.readline().strip(), 'held')
+            with self.assertRaises(BlockingIOError), locked(self.root):
+                self.fail('두 작업이 동시에 잠금을 얻었습니다')
+            holder.communicate('die\n', timeout=10)
+        self.assertEqual(holder.returncode, 9)
+        with locked(self.root):
+            pass
+
+    def test_failed_work_releases_the_lock(self):
+        with self.assertRaisesRegex(RuntimeError, 'broken'), locked(self.root):
+            with self.assertRaises(BlockingIOError), locked(self.root):
+                self.fail('같은 프로세스가 잠금을 두 번 얻었습니다')
+            raise RuntimeError('broken')
+        with locked(self.root):
+            pass
+
+    def test_unignored_output_folder_is_rejected_untouched(self):
+        self.write('.gitignore')
+        with self.assertRaises(ValueError), locked(self.root):
+            self.fail('제외되지 않은 폴더에 잠금을 만들었습니다')
+        self.assertFalse((self.root / '.work').exists())
+
+
+class ExecuteTest(Temporary):
+    def setUp(self):
+        super().setUp()
+        self.output, self.log, self.stop = (self.root / name for name in ('result.json', 'run.log', 'stop'))
+
+    def run_python(self, code, *args, timeout=30.0):
+        return execute([sys.executable, '-c', code, *map(str, args)], self.root, self.output, self.log,
+                       timeout, self.stop)
+
+    def test_command_gets_literal_arguments_and_a_fresh_result_path(self):
+        literal = '$(exit) %PATH% & "quoted" | *'
+        result = self.run_python(REPORT, literal, '--json={result}')
+        self.assertEqual(result.keys(), {'code', 'elapsed_ms', 'started', 'ended', 'interruption'})
+        self.assertEqual((result['code'], result['interruption']), (3, None))
+        self.assertGreater(result['elapsed_ms'], 0)
+        started, ended = (datetime.fromisoformat(result[key]) for key in ('started', 'ended'))
+        self.assertEqual(started.utcoffset(), timedelta(0))
+        self.assertLessEqual(started, ended)
+        folder, args = json.loads(self.output.read_text(encoding='utf-8'))
+        self.assertTrue(os.path.samefile(folder, self.root))
+        self.assertEqual(args, [literal, f'--json={self.output}'])
+        self.assertEqual(self.log.read_text().splitlines(), ['first', 'second'])
+
+    def test_previous_evidence_is_never_overwritten(self):
+        for path in (self.output, self.log):
+            with self.subTest(path=path.name):
+                path.write_text('previous', encoding='utf-8')
+                with self.assertRaises(FileExistsError):
+                    self.run_python('print("new")')
+                self.assertEqual(path.read_text(encoding='utf-8'), 'previous')
+                path.unlink()
+                self.log.unlink(missing_ok=True)
+
+    def test_invalid_limits_and_missing_commands_fail(self):
+        for timeout in (0, -1, float('nan'), float('inf'), True):
+            with self.subTest(timeout=timeout), self.assertRaises(ValueError):
+                self.run_python('pass', timeout=timeout)
+        with self.assertRaises(FileNotFoundError):
+            execute(['no-such-verification-command'], self.root, self.output, self.log, 1, self.stop)
+
+    @unittest.skipUnless(os.name == 'nt', 'cmd.exe가 배치 파일 인수를 해석하는 Windows 동작')
+    def test_batch_launcher_cannot_receive_shell_syntax(self):
+        launcher = self.write('launch.cmd', '@echo %*\n')
+        with self.assertRaises(ValueError):
+            execute([str(launcher), 'a&echo injected'], self.root, self.output, self.log, 10, self.stop)
+        result = execute(['./launch.cmd', 'plain'], self.root, self.output, self.log, 10, self.stop)
+        self.assertEqual(result['code'], 0)
+        self.assertEqual(self.log.read_text().strip(), 'plain')
+
+    def test_existing_stop_prevents_the_start(self):
+        self.stop.touch()
+        result = self.run_python('open("started", "w").close()')
+        self.assertEqual((result['code'], result['interruption']), (None, 'stop'))
+        self.assertGreater(result['elapsed_ms'], 0)
+        self.assertFalse((self.root / 'started').exists())
+
+    def test_timeout_interrupts_the_command(self):
+        result = self.run_python('import time; time.sleep(30)', timeout=0.3)
+        self.assertEqual((result['code'], result['interruption']), (None, 'timeout'))
+        self.assertGreaterEqual(result['elapsed_ms'], 300)
+        self.assertLess(result['elapsed_ms'], 10_000)
+
+    def test_no_descendant_survives_any_ending(self):
+        def interrupt(beat):
+            deadline = time.monotonic() + 20
+            while not beat.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            interrupt_main()
+
+        for ending, expected in [('exit', (0, None)), ('stop', (None, 'stop')), ('interrupt', None)]:
+            with self.subTest(ending=ending):
+                beat = self.root / f'{ending}.beat'
+                self.log = self.root / f'{ending}.log'
+                args = PARENT, beat, self.stop, ending, BEAT
+                if expected is None:
+                    thread = Thread(target=interrupt, args=(beat,))
+                    with self.assertRaises(KeyboardInterrupt):
+                        thread.start()
+                        self.run_python(*args)
+                    thread.join()
+                else:
+                    result = self.run_python(*args)
+                    self.assertEqual((result['code'], result['interruption']), expected)
+                size = beat.stat().st_size
+                time.sleep(0.3)
+                self.assertEqual(beat.stat().st_size, size)
+                self.stop.unlink(missing_ok=True)
+
+
+if __name__ == '__main__':
+    unittest.main()
