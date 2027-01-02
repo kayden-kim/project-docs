@@ -1,11 +1,26 @@
-"""Persist only closed runs in the cross-run history; a trial is not a deployment."""
+"""Persist only closed runs in the cross-run history; a trial is not a deployment.
+
+    history/<scope digest>/<run>.json   one sealed archive per closed run; never deleted, the only source of truth
+    history/<scope digest>.json         index derived from the archives; rebuilt whenever it is missing or damaged
+
+The index pins every archive it has folded in and keeps what later runs still need: the latest RECENT runs, the last
+complete run of each environment, every change of a defect, the deferrals in force and failures nobody has cleared.
+An archive is written before the index, so an interrupted close leaves an unlisted archive that the next read adds.
+"""
 
 from comparison import text
 from evidence import digest, now, read, write
 from gates import identifier
+from portfolio import PROBLEMS, group_observations, judge
 
 
-VERSION = 1
+# Journals and archives. Version 1 archives stay readable, but they never recorded a coverage attestation.
+VERSION = 2
+INDEX = 1
+RECENT = 30
+HEADER = ('id', 'environment', 'started', 'elapsed_ms', 'command_ms', 'complete')
+# `auto:` is reserved. Without the scheme it is a version 1 fingerprint of the whole tree, which cannot be compared.
+AUTO = 'auto:v2:'
 
 
 def load(path):
@@ -17,32 +32,156 @@ def load(path):
     return record
 
 
-def _folder(store, scope):
-    path = store / 'history' / digest(scope)
-    if path.resolve() != path:
+def _paths(store, scope):
+    folder = store / 'history' / digest(scope)
+    index = folder.with_name(folder.name + '.json')
+    if folder.resolve() != folder or index.resolve() != index:
         raise ValueError('이력 경로는 실행 저장소 안에 있어야 합니다.')
-    return path
+    return folder, index
+
+
+def _verdicts(record):
+    """One row per test. Later runs only ask how each test ended, and judge gives the same answer for that row."""
+    rows = []
+    for test, seen in group_observations(record).items():
+        tree = seen[-1].get('tree')
+        first = next(row for row in seen if row.get('tree') == tree)
+        rows.append(dict(first, test=test, status=judge(seen)))
+    return rows
+
+
+def _archived(path, scope):
+    """Return (record, seal) of one verified archive."""
+    item = read(path)
+    version = item.get('version') if isinstance(item, dict) else None
+    if type(version) is not int or version not in (1, VERSION):
+        raise ValueError(f'{path}: 이력 형식이 다릅니다. 작성한 버전의 도구로 확인하세요.')
+    seal, summary = item.pop('digest'), item['summary']
+    if (path.resolve() != path or item['id'] != path.stem or item['scope'] != scope or summary['id'] != item['id']
+            or seal != digest(summary if version == 1 else item)):
+        raise ValueError(f'{path}: 이력 요약의 범위·ID·내용 불일치')
+    complete = item['complete'] is True
+    attested = summary.get('attestations', {}) if complete and version > 1 else {}
+    return dict(summary, complete=complete, attestations=attested, observations=_verdicts(summary)), seal
+
+
+def _compact(records):
+    """Drop what later runs superseded. Folding runs one by one or all at once gives the same records."""
+    recent = {record['id'] for record in records[-RECENT:]}
+    confirmed = {record['environment']: record['id'] for record in records if record['complete']}
+    whole = recent | set(confirmed.values())
+    tested, measured, held, defects = {}, {}, {}, {}
+    for record in records:
+        run, environment = record['id'], record['environment']
+        for row in record['observations']:
+            tested[environment, row['test']] = run
+        for row in record['measurements']:
+            if row['accepted']:
+                measured[environment, row['id']] = run
+        for row in record['candidates']:
+            since, before = held.pop(row['id'], (run, None))
+            if before and before['fingerprint'] == row['fingerprint'] and row['status'] != 'done':
+                # One row stands for the whole deferral: its first run, its latest reason and how often it recurred.
+                reason = (row if row['status'] == 'defer' else before)['reason']
+                held[row['id']] = since, before | row | dict(
+                    status='defer', reason=reason, repeats=before.get('repeats', 0) + 1)
+            elif row['status'] == 'defer':
+                held[row['id']] = run, row
+        for row in record['defects']:
+            events = defects.setdefault(row['id'], [])
+            # Of identical rows in a sequence, the first dates the event and the last dates its latest confirmation.
+            if len(events) > 1 and events[-1][1] == events[-2][1] == row:
+                events.pop()
+            events.append((run, row))
+
+    durable = {}
+    for run, row in held.values():
+        durable.setdefault((run, 'candidates'), []).append(row)
+    for events in defects.values():
+        for run, row in events:
+            durable.setdefault((run, 'defects'), []).append(row)
+    kept = []
+    for record in records:
+        run, environment = record['id'], record['environment']
+        rows = dict(
+            candidates=durable.get((run, 'candidates'), []), defects=durable.get((run, 'defects'), []),
+            observations=[row for row in record['observations']
+                          if run in recent and row['status'] == 'flaky'
+                          or tested[environment, row['test']] == run and (run in recent or row['status'] in PROBLEMS)],
+            measurements=[row for row in record['measurements']
+                          if row['accepted'] and (run in recent or measured[environment, row['id']] == run)])
+        if run in whole:
+            kept.append(record | rows)
+        elif any(rows.values()):
+            kept.append({key: record[key] for key in HEADER} | dict(coverage=[], attestations={}) | rows)
+    return kept
+
+
+def _read_index(path, scope):
+    try:
+        index = read(path)
+    except (FileNotFoundError, ValueError):
+        index = None
+    if (isinstance(index, dict) and index.pop('digest', None) == digest(index)
+            and index['version'] == INDEX and index['scope'] == scope):
+        return index
+    return dict(version=INDEX, scope=scope, runs={}, records=[], last=None)
+
+
+def _save_index(path, index):
+    write(path, dict(index, digest=digest(index)))
+
+
+def _fold(store, scope, current):
+    """Return (index, added) covering every closed run except `current`, reading only archives it does not list."""
+    folder, path = _paths(store, scope)
+    index = _read_index(path, scope)
+    runs, last = index['runs'], index['last']
+    # `last` stays apart from the folded records so that a run closed again after a crash can be taken back out.
+    if last and last['id'] == current:
+        del runs[current]
+        last = index['last'] = None
+    names = {source.stem for source in folder.glob('*.json')} - {current}
+
+    def collect(ids):
+        return sorted((_archived(folder / (name + '.json'), scope) for name in ids),
+                      key=lambda item: (item[0]['started'], item[0]['id']))
+
+    added = collect(names - runs.keys())
+    known = [*index['records'], *([last] if last else [])]
+    if current in runs or added and known and added[0][0]['started'] < known[-1]['started']:
+        # A run that belongs before folded ones changes what they superseded: start over from the archives.
+        if missing := sorted(runs.keys() - names - {current}):
+            raise ValueError(f'이력을 다시 집계할 원본이 없습니다: {missing}')
+        added, known = collect(names), []
+        if changed := [record['id'] for record, seal in added if runs.get(record['id'], seal) != seal]:
+            raise ValueError(f'집계한 뒤 이력 원본이 바뀌었습니다: {changed}')
+        runs.clear()
+    if added:
+        known += [record for record, _ in added]
+        runs.update((record['id'], seal) for record, seal in added)
+        index.update(records=_compact(known[:-1]), last=known[-1])
+    return index, bool(added)
 
 
 def history(store, scope, current):
-    records = []
-    for path in _folder(store, scope).glob('*.json'):
-        if path.stem == current:
-            continue
-        item = load(path)
-        record = item['summary']
-        if (path.resolve() != path or item['scope'] != scope or record['id'] != item['id']
-                or digest(record) != item['digest']):
-            raise ValueError(f'{path}: 이력 요약의 범위·ID·내용 불일치')
-        records.append(record)
-    return sorted(records, key=lambda r: r['started'])
+    """Return the retained records from oldest to newest. Caller holds the worktree lock."""
+    index, added = _fold(store, scope, current)
+    if added:
+        _save_index(_paths(store, scope)[1], index)
+    return [*index['records'], *([index['last']] if index['last'] else [])]
 
 
 def archive(store, state):
     scope = state['plan']['scope']
-    data = state['summary']
-    write(_folder(store, scope) / (state['id'] + '.json'), dict(
-        version=VERSION, id=state['id'], scope=scope, complete=state['complete'], summary=data, digest=digest(data)))
+    folder, path = _paths(store, scope)
+    source = folder / (state['id'] + '.json')
+    if source.exists():
+        # Unlist the run before replacing its archive; a crash must not leave the index describing the old one.
+        _save_index(path, _fold(store, scope, state['id'])[0])
+    item = dict(version=VERSION, id=state['id'], scope=scope, complete=state['complete'], summary=state['summary'])
+    write(source, dict(item, digest=digest(item)))
+    history(store, scope, None)
 
 
 def abandon(folder, active, reason, error):
@@ -61,23 +200,40 @@ def update_candidate(state, candidate, status, reason):
     state['candidates'].append(dict(candidate, status=status, reason=text(reason)))
 
 
+def _basis(state, change, files):
+    """Identify an attempt by what it would change and check, whatever it is called or how it is worded."""
+    suites = state['plan']['suites']
+    return digest(dict(
+        goal=change['goal'], files={path: files.get(path) for path in change['files']},
+        removed=sorted(change.get('reductions', {})), observed=sorted(change.get('add', {})),
+        replays={test: files.get(row['input']) for test, row in change.get('replays', {}).items()},
+        suites={name: suites[name] for name in change.get('suites', suites)},
+        conditions=state['plan']['conditions'], machine=state['machine']))
+
+
 def select_candidate(state, change, base):
+    """`base` maps each path of the tree under change to its hash, as snapshot returns it."""
     name = change.get('candidate', change['id'])
-    kind = {'repair': 'failure', 'coverage': 'gap'}.get(change['goal'], 'cost')
-    row = next((r for r in state['candidates'] if r['id'] == name), None)
-    held = next((r for r in state['analysis']['deferrals'] if r['id'] == name), None)
+    basis = _basis(state, change, base)
+    held = {row['id']: row for row in state['analysis']['deferrals']}
+    own = held.pop(name, None)
+    row = next((r for r in state['candidates']
+                if r['id'] == name and not r['fingerprint'].startswith('auto:')), None)
     if row is None:
         # Experiments without a manual priority estimate still acquire a stable deferral key.
-        fingerprint = digest([base, state['machine'], state['plan']['conditions'], sorted(change['files'])])
-        row = dict(id=name, kind=kind, status='open', reason=change['change'], fingerprint=fingerprint)
-        if held and not held['fingerprint'].startswith('auto:'):
-            raise ValueError(f'{name}: 직접 기록한 보류 지문에는 새 근거가 필요합니다.')
-        row['fingerprint'] = 'auto:' + fingerprint
-    if row['status'] != 'open' or (held and held['fingerprint'] == row['fingerprint']):
+        if own and not own['fingerprint'].startswith(AUTO):
+            raise ValueError(f'{name}: 직접 기록했거나 이전 형식으로 남긴 보류 지문에는 새 근거가 필요합니다.')
+        kind = {'repair': 'failure', 'coverage': 'gap'}.get(change['goal'], 'cost')
+        row = dict(id=name, kind=kind, status='open', reason=change['change'], fingerprint=AUTO + basis)
+    if row['status'] != 'open' or (own and own['fingerprint'] == row['fingerprint']):
         raise ValueError(f'{name}: 같은 조건에서 보류한 후보입니다. 새 입력·원인 근거부터 기록하세요.')
+    if twin := next((r['id'] for r in held.values()
+                     if r.get('basis') == basis or r['fingerprint'] == AUTO + basis), None):
+        raise ValueError(f'{name}: {twin}에서 같은 파일·검사·조건으로 보류했습니다. '
+                         f'새 근거를 후보 ID {twin}에 기록하고 candidate로 지정하세요.')
     if any(item['candidate']['id'] == name and item['decision'] == 'keep' for item in state['changes']):
         raise ValueError(f'{name}: 이미 채택한 후보입니다.')
-    return row
+    return dict(row, basis=basis)
 
 
 def update_notes(state, notes):
@@ -105,7 +261,13 @@ def update_notes(state, notes):
                 old = previous.get(defect['id'])
                 if old and old['test'] != test:
                     raise ValueError('결함 ID의 회귀 검사를 교체할 수 없습니다.')
+                if old and old.get('replay'):
+                    if old['repro'] != defect['repro']:
+                        raise ValueError('기존 결함의 재현 입력을 교체할 수 없습니다.')
+                    defect.setdefault('replay', old['replay'])
                 if status == 'verified_in_trial':
+                    if old and old['repro'] != defect['repro']:
+                        raise ValueError(f"{defect['id']}: 기록한 반례와 다른 재현으로 수정을 확인할 수 없습니다.")
                     if not any(item['decision'] == 'keep' and item['change']['goal'] == 'repair'
                                and item['result']['before'].get(test) == 'failed'
                                and item['result']['after'].get(test) == 'passed' for item in state['changes']):

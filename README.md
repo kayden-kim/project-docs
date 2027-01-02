@@ -176,7 +176,7 @@ $verification-maintenance 다른 작업이 없으면 내일 오전 6시(한국 �
 
 **시험 삭제·축소·이관을 포함한 모든 검증 최적화에 [전후 비교 리포트](.agents/skills/verification-maintenance/references/optimization.md#필수-비교-리포트)가 필요하다.** 작업 트리의 입력과 실제 명령 결과를 고정하고 한 변경씩 격리해서 대조한다. `comparison.md`에서 실행 시간, 통과·실패·건너뜀, 유지한 보장과 대체 검사, 기각·보류 이유를 확인한다. 보고서나 동등한 검출 근거가 없으면 적용하지 않는다.
 
-기존 결과가 있으면 [계획 초안](.agents/skills/verification-maintenance/references/optimization.md#기존-근거로-초안-만들기)에서 시작한다. 보호할 회귀 검사와 입력·상태·명제별 하한, 필수 단계별 완료 근거를 확인한다. 실행 기록이 없는 조건은 통과로 보지 않는다.
+기존 결과가 있으면 [계획 초안](.agents/skills/verification-maintenance/references/optimization.md#기존-근거로-초안-만들기)에서 시작한다. `--start` 전에 수정할 검증 파일과 보호 경로를 정한다. **`permissions`를 생략하면 관찰만 한다.** 제품 수정은 승인 근거와 대상 경로를 따로 지정하고 [같은 반례](.agents/skills/verification-maintenance/references/optimization.md#반례-재현)를 수정 전·사본·최종 원본에서 확인한다. 영향 경로와 호출자가 명확할 때만 후보별 반복 측정을 좁힌다. 최종 검사에서는 전체 묶음과 필수 단계를 생략할 수 없다.
 
 `--finish`가 최종 검사에 성공해도 격리 사본의 수정은 미확정이다. 원본 프로젝트 루트에서 `python <스킬 경로>/scripts/report.py <실행 ID> --check`까지 통과해야 완료된다. `.work/reports/verification-maintenance/<실행 ID>/summary.md`에서 남은 위험, 첫 실패와 재시도, 보류 이유, 실제 실행 비용과 예상 절감 시간을 확인한다. [중단과 이력](.agents/skills/verification-maintenance/references/optimization.md#중단과-이력)은 유지보수 작업에만 적용한다.
 

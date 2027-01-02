@@ -36,6 +36,11 @@ EXPECTED = {'passed': 'passed', 'failed': 'expected_failure'}
 GO = {'pass': 'passed', 'fail': 'failed', 'skip': 'skipped'}
 # The runner says `failed` only for a violation. Anything without a verdict is `not_run`.
 RECEIPT = {'passed': 'passed', 'failed': 'failed', 'not_run': 'skipped'}
+# One receipt holds a single run scope, which every selected group repeats as its first part.
+SCOPES = {'results': {'formal'}, 'properties': {'properties', 'properties-extended'}}
+COUNTS = {'cases', 'rejected', 'states', 'proofs', 'depth', 'depth_limit', 'max_sequence', 'sequence_limit',
+          'concurrency'}
+CHILD_KINDS = {'test', 'scenario', 'build', 'wait'}
 
 
 def unique_keys(pairs):
@@ -294,6 +299,50 @@ def amount(value, where):
     return count(value, where)
 
 
+def contradiction(work, passed):
+    """Why these measurements cannot describe one run, or None. The runner's own contract has the same rules.
+
+    A missing total is a KeyError, and a value of another type a TypeError or AttributeError.
+    """
+    names = (*work.get('test_ids', ()), *work.get('checked_predicates', ()), work.get('bounds', ''))
+    if (any(type(work[key]) is not int for key in COUNTS & work.keys())
+            or any(not isinstance(name, str) for name in names)):
+        return '건수는 정수, 이름과 범위는 문자열이어야 합니다'
+    if 'test_ids' in work and len(work['test_ids']) != work['collected']:
+        return '시험 ID와 수집 건수가 다릅니다'
+    for hits, total in (('class_hits', 'cases'), ('state_hits', 'states')):
+        if hits in work and max(work[hits].values(), default=0) > work[total]:
+            return f'{hits}: 도달 건수가 {total}보다 많습니다'
+    for reached, limit in (('depth', 'depth_limit'), ('max_sequence', 'sequence_limit')):
+        if {reached, limit} <= work.keys() and work[reached] > work[limit]:
+            return f'{reached} 값이 {limit}보다 큽니다'
+    if 'cases' not in work and not {'rejected', 'max_sequence'}.isdisjoint(work):
+        return '거절 수와 시퀀스 길이에는 판정한 cases가 필요합니다'
+    if 'test_cases' in work:
+        counts = work['test_cases']
+        if not counts or sum(counts.values()) != work['cases']:
+            return '시험별 판정 건수의 합이 전체 사례 수와 다릅니다'
+        # A failed run stops early, so it may leave tests uncounted or without an ID list.
+        if passed and (counts.keys() != set(work.get('test_ids', ())) or 0 in counts.values()):
+            return '통과한 모든 시험 ID에 한 건 이상의 판정이 필요합니다'
+    if 'test_class_hits' in work:
+        rows, counts = work['test_class_hits'], work['test_cases']
+        if (rows.keys() != counts.keys()
+                or any(max(row.values(), default=0) > counts[test] for test, row in rows.items())
+                or sum((Counter(row) for row in rows.values()), Counter()) != Counter(work['class_hits'])):
+            return '시험별 분류 도달 건수가 시험별 판정 또는 전체 분류 건수와 다릅니다'
+    if 'checked_predicates' in work and (len(work['checked_predicates']) != work['proofs'] if 'proofs' in work
+                                         else 'states' not in work):
+        return '확인한 명제에 해당하는 증명 건수 또는 상태 수가 없습니다'
+    if 'children' in work:
+        children = {(child['kind'], child['id']) for child in work['children']}
+        if not children or len(children) != len(work['children']) or not {kind for kind, _ in children} <= CHILD_KINDS:
+            return '하위 측정이 비었거나 중복 또는 알 수 없는 종류입니다'
+    if passed and 0 in (work.get(key) for key in ('cases', 'states', 'proofs')):
+        return '실제 검사 0건을 통과로 기록했습니다'
+    return None
+
+
 def volume(item, check):
     """What a check covered: its tests and the runner's workload without any duration."""
     measured = item['run'].get('workload', {})
@@ -305,15 +354,8 @@ def volume(item, check):
     if 'test_ids' in item:
         work['test_ids'] = item['test_ids']
     work = amount(work, check)
-    if 'test_ids' in work and len(work['test_ids']) != work['collected']:
-        raise ValueError(f'{check}: 시험 ID와 수집 건수가 다릅니다')
-    if 'test_cases' in work and (sum(work['test_cases'].values()) != work['cases']
-                                 or 'test_ids' in work and work['test_cases'].keys() != set(work['test_ids'])):
-        raise ValueError(f'{check}: 시험별 판정 건수가 시험 ID 또는 전체 사례 수와 다릅니다')
-    if 'proofs' in work and len(work.get('checked_predicates', ())) not in (0, work['proofs']):
-        raise ValueError(f'{check}: 증명 건수와 명제 수가 다릅니다')
-    if item['status'] == 'passed' and 0 in (work.get(key) for key in ('cases', 'states', 'proofs')):
-        raise ValueError(f'{check}: 실제 검사 0건을 통과로 기록했습니다')
+    if problem := contradiction(work, item['status'] == 'passed'):
+        raise ValueError(f'{check}: {problem}')
     return work
 
 
@@ -323,14 +365,19 @@ def receipt(path, root, *, axis):
     implementation = axis == 'properties'
     if data['results' if implementation else 'properties'] or ('selection' in data) != implementation:
         raise ValueError('다른 검증 종류의 실행 기록입니다')
+    if 'inventory_hash' not in data:
+        # Without it a partial step would look like a project that adopted no rules.
+        raise ValueError('규칙 목록 지문(inventory_hash) 항목이 없습니다')
     metrics = data['metrics']
     if count(metrics['excluded'], 'excluded'):
         raise ValueError(f"일부만 실행한 기록입니다: 제외한 검사 {metrics['excluded']}개")
     # A change or subsystem selection excludes nothing it counts, yet it says nothing about the other checks.
     if metrics.get('target') is not None or implementation and data['selection']['mode'] != 'all':
         raise ValueError('일부만 선택한 기록입니다. 전체 실행 결과가 필요합니다')
-    scopes = ('properties', 'properties-extended') if implementation else ('formal',)
-    cases, workload, origins, runs, reused = {}, {}, Counter(), set(), False
+    scopes = {group.partition('/')[0] for group in data['selection']['groups']} if implementation else {'formal'}
+    if len(scopes) != 1 or not scopes <= SCOPES[axis]:
+        raise ValueError('한 실행 범위의 검사 묶음이 필요합니다')
+    cases, workload, origins, runs, batched, reused = {}, {}, Counter(), set(), set(), False
     for check, item in data[axis].items():
         run, status = item['run'], item['status']
         collected, executed, skipped = (count(item[key], f'{check}.{key}')
@@ -349,13 +396,15 @@ def receipt(path, root, *, axis):
             raise ValueError(f'{check}: 원본 버전은 다른 버전의 결과를 재사용할 때만 기록합니다')
         if 'batch_id' in run and (not implementation or run['batch_id'] != run['id']):
             raise ValueError(f'{check}: 실행 묶음(batch_id)이 이번 구현 실행과 다릅니다')
+        batched.add('batch_id' in run)
         origins[origin] += 1
         if origin == 'executed':
             runs.add((run['id'], run['scope']))
         reused |= origin == 'reused' or bool(item.get('tool_observations', {}).get('go_test_cached'))
         add(cases, check, RECEIPT[status])
         workload[check] = volume(item, check)
-    if len(runs) > 1:
+    # Receipts older than batch_id have none at all. One that only some checks carry was assembled.
+    if len(runs) > 1 or len(batched) > 1:
         raise ValueError('서로 다른 실행의 결과가 섞였습니다')
     for origin in ('executed', 'reused'):
         if count(metrics[origin], origin) != origins[origin]:

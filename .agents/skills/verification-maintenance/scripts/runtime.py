@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import stat
@@ -23,7 +24,7 @@ GIT_REDIRECTS = {'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE',
 BATCH_SYNTAX = frozenset('%!^&|<>"\r\n')
 GIT = Path(shutil.which('git') or 'git')
 if os.name == 'nt' and GIT.parent.name.lower() == 'cmd':
-    # Git for Windows installs a launcher in cmd. Bypass the extra process on every snapshot.
+    # Git for Windows installs a launcher in cmd. Bypass the extra process on every Git call.
     GIT = next((p for arch in ('mingw64', 'clangarm64', 'mingw32')
                 if (p := GIT.parent.parent / arch / 'bin/git.exe').is_file()), GIT)
 
@@ -42,16 +43,21 @@ def revision(root):
     return _git(root, 'rev-parse', '--verify', '--quiet', 'HEAD', codes=(0, 1)).decode().strip() or 'unborn'
 
 
-def _root(path):
+def _head(path):
+    """Resolve a work tree root and its revision with one Git process."""
     try:
         root = os.path.realpath(path, strict=True)
     except OSError as error:
         raise ValueError(f'저장소 루트를 확인할 수 없습니다: {path}: {error}') from error
     if not os.path.isdir(root):
         raise ValueError(f'저장소 루트는 폴더여야 합니다: {path}')
-    if _git(root, 'rev-parse', '--is-inside-work-tree', '--show-prefix') != b'true\n\n':
+    output = _git(root, 'rev-parse', '--is-inside-work-tree', '--show-prefix', '--verify', '--quiet', 'HEAD',
+                  codes=(0, 1))
+    # The blank second line is the empty prefix of a root. An unborn HEAD prints nothing after it.
+    match = re.fullmatch(rb'true\n\n(?:([0-9a-f]+)\n)?', output)
+    if not match:
         raise ValueError(f'Git 작업 트리의 루트가 아닙니다: {path}')
-    return Path(root)
+    return Path(root), (match[1] or b'unborn').decode('ascii')
 
 
 def _linked(info):
@@ -79,23 +85,25 @@ def _link_digest(root, path, names):
     return hashlib.sha256(b'120000\0' + json.dumps([os.readlink(path), relative]).encode()).hexdigest()
 
 
-def tree(root: Path) -> dict[str, str]:
-    """Map each present, non-ignored file to SHA-256 over its Git mode, a NUL and its bytes.
+def observe(root: Path) -> tuple[str, dict[str, str]]:
+    """Return the revision, as `revision` does, and the fingerprints of `tree` with two Git processes.
 
-    Deleted files have no entry. Anything listed but not observable raises ValueError.
+    Every call reads every file. Size and times cannot prove that content is unchanged, and a command
+    that ran since the last call may have changed anything, so no earlier result is reused.
     """
-    root = _root(root)
-    listing = _git(root, 'ls-files', '-co', '--exclude-standard', '-z')
-    names = {raw.decode('utf-8') for raw in listing.split(b'\0') if raw}
+    root, head = _head(root)
     modes = {}
-    for record in _git(root, 'ls-files', '-s', '-z').split(b'\0'):
-        if record:
+    # -t puts a tag before every record, so the name of an untracked file cannot pass for an index entry.
+    for record in _git(root, 'ls-files', '-t', '-s', '-co', '--exclude-standard', '-z').split(b'\0'):
+        if record.startswith(b'? '):
+            modes[record[2:].decode('utf-8')] = None
+        elif record:
             meta, name = record.split(b'\t', 1)
-            modes[name.decode('utf-8')] = meta[:6].decode('ascii')
+            modes[name.decode('utf-8')] = meta.split(b' ')[1].decode('ascii')
 
     result, folders = {}, set()
-    for name in sorted(names):
-        if name.endswith('/') or modes.get(name) == '160000':
+    for name, mode in sorted(modes.items()):
+        if name.endswith('/') or mode == '160000':
             raise ValueError(f'하위 저장소의 내용은 관찰할 수 없습니다: {name}')
         path = os.path.join(root, name)
         try:
@@ -111,16 +119,26 @@ def tree(root: Path) -> dict[str, str]:
                 folders.add(folder)
                 folder = folder.rpartition('/')[0]
             if stat.S_ISLNK(info.st_mode):
-                result[name] = _link_digest(root, path, names)
+                result[name] = _link_digest(root, path, modes)
             elif stat.S_ISREG(info.st_mode):
-                # Windows has no executable bit on disk; Git keeps it in the index.
-                executable = modes.get(name) == '100755' if os.name == 'nt' else info.st_mode & stat.S_IXUSR
-                result[name] = _file_digest(path, '100755' if executable else '100644')
+                # Windows has no executable bit on disk, and Git may check a symlink out as a plain file.
+                # Only the index keeps those modes.
+                if os.name != 'nt':
+                    mode = '100755' if info.st_mode & stat.S_IXUSR else '100644'
+                result[name] = _file_digest(path, mode or '100644')
             else:
                 raise ValueError(f'일반 파일이 아닌 입력입니다: {name}')
         except OSError as error:
             raise ValueError(f'입력을 관찰할 수 없습니다: {name}: {error}') from error
-    return result
+    return head, result
+
+
+def tree(root: Path) -> dict[str, str]:
+    """Map each present, non-ignored file to SHA-256 over its Git mode, a NUL and its bytes.
+
+    Deleted files have no entry. Anything listed but not observable raises ValueError.
+    """
+    return observe(root)[1]
 
 
 if os.name == 'nt':
@@ -277,7 +295,7 @@ def locked(project: Path):
 
     The OS drops the lock when its holder dies. The file stays: removing it would allow two holders.
     """
-    root = _root(project)
+    root, _ = _head(project)
     if not _git(root, 'check-ignore', '--', LOCK, codes=(0, 1)):
         raise ValueError(f'.work/를 Git 제외 대상으로 등록해야 합니다: {root}')
     path = root / LOCK

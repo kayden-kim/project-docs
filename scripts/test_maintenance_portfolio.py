@@ -17,7 +17,7 @@ from portfolio import analyze, markdown
 
 def run(day, **changes):
     return dict(id=f'run-{day}', environment='windows', started=f'2027-01-{day:02}T01:00:00Z', elapsed_ms=9000,
-                command_ms=4000, candidates=[], coverage=[], observations=[], defects=[], measurements=[]) | changes
+                command_ms=4000, complete=True, candidates=[], coverage=[], observations=[], defects=[], measurements=[]) | changes
 
 
 def candidate(name, kind='cost', **changes):
@@ -127,6 +127,15 @@ class PortfolioTest(unittest.TestCase):
         absent = analyze(run(3), history)
         self.assertEqual(absent['coverage_changes'], [])
         self.assertIn('누락이 없다는 뜻은 아니다', markdown(absent))
+
+    def test_interrupted_coverage_never_becomes_the_comparison_baseline(self):
+        prior = run(1, coverage=[covered('unit', 'direct', 'refund')])
+        stopped = run(2, complete=False, coverage=[covered('unit', 'unknown', 'refund')],
+                      defects=[defect()], candidates=[candidate('cache', status='defer')])
+        report = analyze(run(3, coverage=prior['coverage']), [prior, stopped])
+        self.assertFalse(report['coverage_changes'])
+        self.assertEqual(report['deferred'], ['cache'])
+        self.assertEqual(report['unresolved'], ['D-1'])
 
     def test_later_success_does_not_hide_an_earlier_failure(self):
         for results, flaky in [

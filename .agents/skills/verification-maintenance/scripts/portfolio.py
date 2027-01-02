@@ -137,8 +137,9 @@ def rank_candidates(records):
             if status == 'defer' or (status == 'open' and same):
                 # An unchanged item supplied again as open keeps the original reason for the deferral.
                 held[name] = dict(id=name, kind=row['kind'], fingerprint=row['fingerprint'],
+                                  basis=row.get('basis') or (before.get('basis') if same else None),
                                   reason=row['reason'] if status == 'defer' else before['reason'],
-                                  count=before['count'] + 1 if same else 1,
+                                  count=(before['count'] + 1 if same else 1) + row.get('repeats', 0),
                                   since=before['since'] if same else record['id'],
                                   changed=bool(before) and not same)
             elif status == 'open' and before:
@@ -169,7 +170,7 @@ def compare_coverage(current, peers):
     for row in current['coverage']:
         scenarios.setdefault(row['scenario'], {})[row['layer']] = dict(status=row['status'], tests=row['tests'])
     changes = []
-    base = next((record for record in reversed(peers) if record['coverage']), None)
+    base = next((record for record in reversed(peers) if record.get('complete') and record['coverage']), None)
     if base and current['coverage']:
         old, new = ({(row['scenario'], row['layer']): row for row in record['coverage']} for record in (base, current))
         for key in old | new:
@@ -259,6 +260,8 @@ def track_defects(records, tests):
             events = old['events'] if old else []
             if not old or any(old[key] != value for key, value in fields.items()):
                 events.append(dict(run=record['id'], test=row['test'], status=row['status'], repro=row['repro']))
+            if 'replay' in row:
+                fields['replay'] = row['replay']
             known[row['id']] = fields | dict(updated=record['id'], events=events)
     run = records[-1]['id']
     by_test = {row['test']: row for row in tests}

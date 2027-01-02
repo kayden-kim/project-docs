@@ -13,7 +13,8 @@ import time
 from comparison import GOALS, LAYERS, ids, layer, text, validate_coverage
 from gates import RUNNER, command, identifier, validate_required
 from readers import FORMATS, decode, parse_results
-from runtime import execute, revision, tree
+from runtime import execute, observe
+from scope import select_suites, validate_scope
 
 
 def read(path):
@@ -45,7 +46,8 @@ def write(path, value):
 def validate_plan(plan):
     text(plan['scope'])
     text(plan['conditions'])
-    if plan.keys() - {'scope', 'conditions', 'suites', 'required', 'protected', 'coverage', 'minimums'}:
+    if plan.keys() - {'scope', 'conditions', 'suites', 'required', 'protected', 'coverage', 'minimums',
+                      'permissions', 'impact', 'exceptions'}:
         raise ValueError('초안과 미확인 항목을 검토하고 실행 계획의 필드만 제출하세요.')
     if not plan['suites'] or not isinstance(plan['suites'], dict) or not isinstance(plan['required'], dict):
         raise ValueError('최소 한 묶음과 추가 필수 명령 목록이 필요합니다.')
@@ -64,6 +66,7 @@ def validate_plan(plan):
                 raise ValueError('프로젝트 내부의 원본 경로가 필요합니다.')
     validate_required(plan)
     validate_coverage(plan)
+    validate_scope(plan)
 
 
 def validate_change(plan, item):
@@ -73,7 +76,7 @@ def validate_change(plan, item):
     if 'candidate' in item:
         identifier(item['candidate'])
     if item['goal'] not in GOALS or item.keys() - {
-            'id', 'candidate', 'change', 'goal', 'files', 'reductions', 'add', 'rounds', 'warmups'}:
+            'id', 'candidate', 'change', 'goal', 'files', 'reductions', 'add', 'rounds', 'warmups', 'suites', 'replays'}:
         raise ValueError('변경 명세의 목적과 필드를 확인하세요. 수동 실행 결과는 받지 않습니다.')
     files = ids(item['files'])
     if (not files or len({os.path.normcase(p) for p in files}) != len(files)
@@ -93,6 +96,7 @@ def validate_change(plan, item):
             raise ValueError(f'{key}: 고정한 조건을 보강할 때만 검사를 추가합니다.')
         for test in ids(tests):
             layer(plan, test)
+    item['suites'] = select_suites(plan, item)
 
 
 def environment():
@@ -101,9 +105,9 @@ def environment():
 
 def snapshot(root, state):
     start = time.perf_counter()
-    if revision(root) != state['revision'] or environment() != state['machine']:
+    revision, files = observe(root)
+    if revision != state['revision'] or environment() != state['machine']:
         raise ValueError('기준 버전 또는 실행 환경이 달라졌습니다.')
-    files = tree(root)
     state['cost']['snapshot_ms'] += round((time.perf_counter() - start) * 1000, 3)
     state['cost']['snapshots'] += 1
     return files

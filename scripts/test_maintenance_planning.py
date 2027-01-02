@@ -90,7 +90,8 @@ class PlanningTest(unittest.TestCase):
         self.assertEqual(rows, {
             f'formal:refund-once@{FIRST}': [RACE, RETRY], f'formal:refund-once@{LOST}': [RACE, RETRY],
             f'property:refund-once@{FIRST}': [ONCE, UNIT], f'property:refund-once@{LOST}': [ONCE, UNIT],
-            f'formal:refund-once/lost-reply@{LOST}': [RETRY], f'property:refund-once/lost-reply@{LOST}': [],
+            f'formal:refund-once/lost-reply@{LOST}': [RETRY], f'formal:refund-once/lost-reply:remaining@{LOST}': [],
+            f'property:refund-once/lost-reply@{LOST}': [],
             f'integration:{FIRST}': ['api::api.Refund.repeat'], f'integration:{LOST}': ['api::api.Refund.lost']})
         # The adopted limits are kept, not the larger volume that this one run happened to reach.
         self.assertEqual(plan['minimums'], {
@@ -113,7 +114,9 @@ class PlanningTest(unittest.TestCase):
         answers = [(plan, 'scope', '주문 취소'), (plan, 'conditions', 'v2 / 시드 7'), (plan, 'required', {}),
                    *((spec, 'command', ['run', name]) for name, spec in plan['suites'].items()),
                    *((row, 'observe', '환불 기록 한 건') for row in plan['coverage'].values() if row['observe'] is None)]
-        self.assertEqual(len(answers), 8)
+        # The remaining part of the partial link has to be named as well; it cannot pass as covered.
+        self.assertIsNone(plan['coverage'][f'formal:refund-once/lost-reply:remaining@{LOST}']['observe'])
+        self.assertEqual(len(answers), 9)
         for target, field, answer in answers:
             with self.subTest(field=field), self.assertRaises(ValueError):
                 validate_plan(copy.deepcopy(plan))
@@ -191,6 +194,7 @@ class PlanningTest(unittest.TestCase):
         plan = self.draft()
         self.assertEqual({key: row['tests'] for key, row in plan['coverage'].items() if 'refund-once' in key}, {
             f'formal:refund-once/lost-reply@{LOST}': ['design::cancel/other', RETRY],
+            f'formal:refund-once/lost-reply:remaining@{LOST}': [],
             f'property:refund-once/lost-reply@{LOST}': []})
         self.assertEqual(self.noted(plan, 'formal:refund-once'), ['coverage'])
         self.assertEqual(self.noted(plan, 'design::cancel/other'), ['coverage'])
@@ -199,6 +203,23 @@ class PlanningTest(unittest.TestCase):
         self.save('formal-coverage.json', self.template)
         with self.assertRaises(ValueError):
             self.draft()
+
+    def test_permissions_impact_and_exceptions_are_copied_or_asked_for_but_never_guessed(self):
+        decisions = {'permissions': {'tests': ['tests/'], 'product': ['src/refund.py'], 'approval': '환불 결함 수정 승인'},
+                     'impact': {'tests/': ['design', 'rules', 'api']},
+                     'exceptions': {'api::api.Refund.lost': {'status': 'skipped', 'reason': '외부 결제 환경 필요'}}}
+        plan = self.draft(**decisions)
+        self.assertEqual({field: plan[field] for field in decisions}, decisions)
+        self.assertFalse(decisions.keys() & {row['field'] for row in plan['draft']['review']})
+
+        plan = self.draft(impact=decisions['impact'])
+        self.assertFalse({'permissions', 'exceptions'} & plan.keys())
+        asked = [row['field'] for row in plan['draft']['review']]
+        self.assertEqual([asked.count(field) for field in decisions], [1, 0, 1])
+
+        for changes in ({'permissions': {'tests': ['tests/'], 'products': ['src/']}}, {'impact': {'tests/': ['web']}}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.draft(**changes)
 
     def test_an_inventory_or_a_receipt_can_be_the_source_itself(self):
         plan = draft(Path('formal-coverage.json'))

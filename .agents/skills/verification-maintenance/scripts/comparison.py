@@ -5,6 +5,8 @@ from statistics import median
 
 LAYERS = ('unit', 'integration', 'e2e', 'property', 'formal')
 GOALS = {'speed': '시간 단축', 'simplify': '시험 간소화', 'repair': '결함 수정', 'coverage': '조건 보강'}
+# Outcomes that a plan may approve in advance for a test that no adopted condition depends on.
+EXCEPTIONS = {'skipped': '건너뜀', 'expected_failure': '예상된 실패'}
 
 # One of these says how much a property or formal check really explored.
 EXTENT = ('cases', 'states', 'proofs')
@@ -61,6 +63,32 @@ def validate_minimums(plan):
                 raise ValueError(f'{test}.{field}: 알 수 없는 항목이거나 양의 정수 하한이 아닙니다.')
 
 
+def required_tests(steps):
+    for spec in steps.values():
+        yield from spec.get('tests', ())
+        yield from required_tests(spec.get('steps', {}))
+
+
+def validate_exceptions(plan):
+    """plan['exceptions'] maps a full ID to its approved status and reason. Mandatory evidence cannot be excused."""
+    exceptions = plan.get('exceptions', {})
+    if not isinstance(exceptions, dict):
+        raise ValueError('exceptions: 검사 ID별 상태와 이유가 필요합니다.')
+    # Regressions are already a subset of the tests of their condition.
+    mandatory = {*plan.get('protected', []), *plan.get('minimums', {})}
+    for row in plan['coverage'].values():
+        mandatory.update(row['tests'])
+    required = set(required_tests(plan.get('required', {})))
+    for test, row in exceptions.items():
+        layer(plan, test)
+        if not isinstance(row, dict) or row.keys() != {'status', 'reason'} or row['status'] not in tuple(EXCEPTIONS):
+            raise ValueError(f"{test}: status({', '.join(EXCEPTIONS)})와 reason만 지정하세요.")
+        text(row['reason'])
+        # Required steps name the same test without a suite prefix.
+        if test in mandatory or test.partition('::')[2] in required:
+            raise ValueError(f'{test}: 관찰 조건·보호·회귀·최소 작업량·필수 검사는 제외할 수 없습니다.')
+
+
 def validate_coverage(plan):
     if not isinstance(plan['coverage'], dict) or not plan['coverage']:
         raise ValueError('시나리오별로 보존할 조건을 지정하세요.')
@@ -79,6 +107,7 @@ def validate_coverage(plan):
     for test in ids(plan.get('protected', [])):
         layer(plan, test)
     validate_minimums(plan)
+    validate_exceptions(plan)
 
 
 def facts(work):
@@ -220,15 +249,65 @@ def summarize(batch):
     return {'cases': cases, 'workload': workload, 'ms': sum(r['elapsed_ms'] for r in batch)}
 
 
+def check_outcomes(plan, run, *, partial=False, repair=False):
+    """Why one suite run is not usable evidence, or None.
+
+    Approved exceptions must keep their approved status and never count as a pass, so a run without any other
+    test is rejected. `partial` allows an isolated probe to leave them out. `repair` also allows failed tests,
+    for the run that shows a defect before it is fixed.
+    """
+    suite = run['suite']
+    if (run['interruption'] or run.get('error') or run['reused']
+            or run['code'] not in ((0, 1) if repair else (0,))):
+        return f"{suite}: {run.get('error') or run['interruption'] or '명령 실패 또는 결과 재사용'}"
+    cases = run['cases']
+    approved = {}
+    for test, row in plan.get('exceptions', {}).items():
+        owner, _, case = test.partition('::')
+        if owner == suite:
+            approved[case] = row['status']
+    changed = [f"{case} (승인 {status}, 실측 {cases.get(case, '미수집')})" for case, status in approved.items()
+               if cases.get(case) != status and not (partial and case not in cases)]
+    if changed:
+        return f'{suite}: 승인한 제외와 실제 결과 불일치: ' + ', '.join(changed)
+    judged = {status for case, status in cases.items() if case not in approved}
+    if not judged or not judged <= ({'passed', 'failed'} if repair else {'passed'}):
+        return f'{suite}: 실패·건너뜀·불안정 또는 수집 누락'
+    return None
+
+
 def problem(plan, batch):
     if [r['suite'] for r in batch] != list(plan['suites']):
         return '실행 묶음 누락'
-    for run in batch:
-        if run['interruption'] or run.get('error') or run['code'] != 0 or run['reused']:
-            return f"{run['suite']}: {run.get('error') or run['interruption'] or '명령 실패 또는 결과 재사용'}"
-        if not run['cases'] or set(run['cases'].values()) != {'passed'}:
-            return f"{run['suite']}: 실패·건너뜀·불안정 또는 수집 누락"
-    return None
+    return next(filter(None, (check_outcomes(plan, run) for run in batch)), None)
+
+
+def baseline_issues(expected, observed):
+    """List every difference between two runs of one suite: collected IDs, verdicts and measured workload.
+
+    Both arguments need only `cases` and `workload`. A `suite` name in `observed` is added to each reported ID.
+    """
+    prefix = observed['suite'] + '::' if 'suite' in observed else ''
+    left, right = expected['cases'], observed['cases']
+    issues = []
+    for case in sorted(left.keys() | right.keys()):
+        if case not in right:
+            issues.append(f'{prefix}{case}: 기준 검사 미수집')
+            continue
+        if case not in left:
+            issues.append(f'{prefix}{case}: 기준에 없는 검사 추가')
+            continue
+        if left[case] != right[case]:
+            issues.append(f'{prefix}{case}: 판정 변경 {left[case]} → {right[case]}')
+        old, new = expected['workload'].get(case, {}), observed['workload'].get(case, {})
+        if old != new:
+            before, after = facts(old), facts(new)
+            # Discarded inputs and repeated builds are not facts, but they still show that the work differed.
+            changed = ([f"{'.'.join(path)} {before.get(path, '미확인')} → {after.get(path, '미확인')}"
+                        for path in sorted(before.keys() | after.keys()) if before.get(path) != after.get(path)]
+                       or sorted(field for field in old.keys() | new.keys() if old.get(field) != new.get(field)))
+            issues.append(f'{prefix}{case}: 작업량 변경: ' + ', '.join(changed))
+    return issues
 
 
 def coverage_delta(plan, change, left, right, issues):
@@ -289,9 +368,9 @@ def evaluate(plan, change, runs):
             measured.append(side)
             sides[side].append(item['ms'])
         fault = problem(plan, batch)
-        if fault and not (goal == 'repair' and side == 'before' and all(
-                not r.get('error') and not r['interruption'] and not r['reused'] and r['code'] in (0, 1)
-                and r['cases'] and set(r['cases'].values()) <= {'passed', 'failed'} for r in batch)):
+        if fault and goal == 'repair' and side == 'before' and [r['suite'] for r in batch] == list(plan['suites']):
+            fault = next(filter(None, (check_outcomes(plan, run, repair=True) for run in batch)), None)
+        if fault:
             issues.append(f'{side}: {fault}')
     if measured != ['before', 'after'] * change['rounds']:
         issues.append('전후 교대 측정 미완료')
@@ -306,7 +385,8 @@ def evaluate(plan, change, runs):
     right, next_volume = expected.get('after', ({}, {}))
     if goal == 'speed' and (left != right or volume != next_volume):
         issues.append('판정 대상·건수 또는 실제 작업량 불일치')
-    if goal == 'speed' and any(unmeasured(plan, test, volume) for test in left):
+    exceptions = plan.get('exceptions', {})
+    if goal == 'speed' and any(unmeasured(plan, test, volume) for test in left if test not in exceptions):
         issues.append('형식·속성 검사의 실제 탐색·판정량 미확인')
     reduced = []
     if goal != 'speed' and left and right:
@@ -328,7 +408,8 @@ def evaluate(plan, change, runs):
     result = timing(sides['before'], sides['after'], goal) if not issues else '비교 불가'
     if goal == 'speed' and result != '단축':
         issues.append('속도 개선 미확인: ' + result)
-    return dict(times=sides, before=left, after=right, coverage=coverage, reduced=reduced,
+    excluded = {test: row for test, row in exceptions.items() if left.get(test) == right.get(test) == row['status']}
+    return dict(times=sides, before=left, after=right, coverage=coverage, reduced=reduced, exceptions=excluded,
                 timing=result, issues=list(dict.fromkeys(issues)))
 
 
@@ -351,14 +432,23 @@ def durations(values):
     return f'{median(values):g} ({min(values)}–{max(values)}, {len(values)}회)' if values else '미측정'
 
 
-def render(record):
+def render(record, final=False, *, closed=False):
+    """`final` means that --check matched the project with the accepted input. It changes only a kept candidate."""
     change, result = record['change'], record['result']
-    state = {'open': '보류', 'defer': '보류', 'revert': '기각', 'keep': '채택 후보'}[record['decision']]
+    kept = '채택 · 최종 적용 확인' if final else '중단 · 최종 적용 미확인' if closed else '채택 후보 · 최종 적용 미확인'
+    state = {'open': '보류', 'defer': '보류', 'revert': '기각', 'keep': kept}[record['decision']]
+    selected = change.get('suites')
     lines = [f"# 검증 비교: {record['scope']} / {change['id']}", '',
              f"**{state}** · {GOALS[change['goal']]} · {result['timing']}", '', change['change'], '',
              f"대상 파일: {', '.join(change['files'])}", '', f"판단 근거: {record['reason']}", '',
              f"기준 커밋: {record['revision']} · 환경: {record['conditions']}", '',
-             '실행 원본과 회차별 명령·종료 코드·지문: [comparison.json](comparison.json)', '']
+             '실험 원본: [comparison.json](comparison.json) · [전체 판정](../summary.md)', '']
+    for item in record.get('replays', ()):
+        witness, run = item['witness'], item['run']
+        lines.append(f"- 재현 {item['side']} · {item['test']} · {witness['replay']['rule']} · "
+                     f"입력 {witness['input_sha']} · 종료 {run['code']} · {run['path']}")
+    if selected:
+        lines += [f"선택한 검증 묶음: {', '.join(selected)}", '']
     lines.extend(f'- {issue}' for issue in result['issues'])
     a, b = result['times']['before'], result['times']['after']
     lines += ['', '| 항목 | 변경 전 | 변경 후 |', '|---|---|---|',
@@ -373,12 +463,18 @@ def render(record):
         lines += ['', f'대상 묶음 시간 변화: {delta:+g} ms ({100 * delta / median(a):+.1f}%)']
     lines += ['', '| 조건·관찰값 | 변경 전 | 변경 후 | 직접 대조 근거 |', '|---|---|---|---|']
     for key, row in record['coverage'].items():
-        after = result['coverage'].get(key, {})
-        evidence = record.get('review', {}).get(key, {}).get('evidence', '미확인')
-        cells = [f"{key} · {row['observe']}", ', '.join(row['tests']), ', '.join(after.get('tests', [])), evidence]
+        after = ', '.join(result['coverage'].get(key, {}).get('tests', []))
+        review = record.get('review', {}).get(key)
+        evidence = f"{review['status']} · {review['evidence']}" if review else '미확인'
+        if selected and row['tests'] and not any(t.partition('::')[0] in selected for t in row['tests']):
+            after = evidence = '선택 범위 밖 · 이 비교에서 미실행'
+        cells = [f"{key} · {row['observe']}", ', '.join(row['tests']), after, evidence]
         lines.append('| ' + ' | '.join(cell(x or '미확인') for x in cells) + ' |')
     for old, replacement in change.get('reductions', {}).items():
         lines += ['', f"- {old} → {replacement['to']}: {replacement['reason']}"]
+    if excluded := result.get('exceptions'):
+        lines += ['', '전후 동일한 승인된 제외 (통과 아님):', '',
+                  *(f"- {test}: {EXCEPTIONS[row['status']]} · {row['reason']}" for test, row in excluded.items())]
     if reduced := result.get('reduced'):  # Absent in a run that started with an older version of this tool.
         lines += ['', '계획의 사전 하한으로 허용한 작업량 변경:', '', *(f'- {item}' for item in reduced)]
     return '\n'.join(lines) + '\n'

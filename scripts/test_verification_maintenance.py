@@ -54,12 +54,27 @@ sys.exit(int(failed > 0))
 LIMIT = 'unit::Cart.limit'
 DUP = 'unit::Cart.duplicate'
 PLAN = dict(scope='checkout', conditions='price, fixed cart', required={}, protected=[LIMIT],
+            permissions=dict(tests=['checks.py'], product=['price.py'], approval='checkout zero floor repair'),
             suites={'unit': dict(layer='unit', format='junit', command=[sys.executable, '-B', 'run.py', '{result}'])},
             coverage={'floor': dict(scenario='checkout:01', layer='unit', observe='remaining charge >= 0',
                                     regressions=[LIMIT], tests=[LIMIT, DUP])})
 REDUCE = dict(id='duplicate', goal='simplify', files=['checks.py'], change='remove duplicate zero floor case',
               reductions={DUP: dict(to=LIMIT, reason='same 10 minus 12 and zero check')})
 REVIEW = {'floor': dict(status='direct', tests=[LIMIT], evidence='10 minus 12 still checks zero')}
+REPAIR = dict(id='repair', goal='repair', files=['price.py'], change='enforce zero floor',
+              replays={t: dict(rule='floor', input='cart.json', repro='charge(10,12)',
+                               command=[sys.executable, '-B', 'reproduce.py', '{result}', '{input}', t.split('::')[1]])
+                       for t in [LIMIT, DUP]})
+REPRODUCE = '''import json
+import sys
+from pathlib import Path
+from price import charge
+output, source, test = sys.argv[1:]
+failed = charge(*json.loads(Path(source).read_text())) != 0
+body = '<failure/>' if failed else ''
+Path(output).write_text(f'<testsuite tests="1" failures="{int(failed)}"><testcase name="{test}">{body}</testcase></testsuite>')
+sys.exit(int(failed))
+'''
 
 
 class MaintenanceTest(unittest.TestCase):
@@ -72,6 +87,7 @@ class MaintenanceTest(unittest.TestCase):
         for folder in (self.project, self.trial):
             subprocess.run(['git', 'init', '-q', folder], check=True)
             for name, data in [('.gitignore', '/.work/\n'), ('price.py', CALCULATOR),
+                               ('cart.json', '[10,12]'), ('reproduce.py', REPRODUCE),
                                ('checks.py', CHECKS), ('run.py', RUNNER)]:
                 (folder / name).write_text(data, encoding='utf-8')
         self.out = self.project / '.work/reports/verification-maintenance/night'
@@ -121,16 +137,19 @@ class MaintenanceTest(unittest.TestCase):
     def test_real_defect_requires_failure_then_recovery_and_preserves_regression(self):
         (self.project / 'price.py').write_text('def charge(total, amount):\n    return total - amount\n')
         self.cli('start', PLAN)
-        self.cli('before', dict(id='repair', goal='repair', files=['price.py'], change='enforce zero floor'))
+        self.cli('before', {key: value for key, value in REPAIR.items() if key != 'replays'}, expected=1)
+        self.cli('before', REPAIR)
         self.cli('after', self.trial)
         self.cli('accept', {'floor': REVIEW['floor'] | dict(tests=[LIMIT, DUP])})
         defect = dict(id='D-1', test=LIMIT, repro='charge(10,12)')
         self.cli('notes', {'defects': [dict(defect, status='fixed')]}, expected=1)
+        self.cli('notes', {'defects': [dict(defect, status='verified_in_trial', repro='charge(1,2)')]}, expected=1)
         self.cli('notes', {'defects': [dict(defect, status='verified_in_trial')]})
         shutil.copyfile(self.trial / 'price.py', self.project / 'price.py')
         self.cli('finish')
         before = read(self.out / 'summary.json')
         self.assertFalse(before['complete'])
+        self.assertEqual([item['test'] for item in before['finals'][-1]['replays']], [LIMIT, DUP])
         self.assertEqual(before['analysis']['unresolved'], ['D-1'])
         self.assertEqual(before['analysis']['defects'][0]['status'], 'verified_in_trial')
         self.cli('check')
@@ -139,8 +158,83 @@ class MaintenanceTest(unittest.TestCase):
         analysis = read(self.out / 'summary.json')['analysis']
         self.assertEqual(analysis['defects'][0]['id'], 'D-1')
         self.assertEqual(analysis['defects'][0]['status'], 'fixed')
+        self.assertEqual(analysis['defects'][0]['replay']['fingerprint'], report['replays'][0]['witness']['fingerprint'])
         self.assertFalse(analysis['unresolved'])
         self.assertNotIn(LIMIT, analysis['flaky'])
+
+    def test_confirmed_coverage_survives_an_interruption_but_not_a_different_assertion(self):
+        self.cli('start', PLAN)
+        self.cli('before', REDUCE)
+        self.remove_duplicate()
+        self.cli('after', self.trial)
+        self.cli('accept', REVIEW)
+        report = self.change.with_suffix('.md')
+        self.assertIn('채택 후보', report.read_text(encoding='utf-8'))
+        shutil.copyfile(self.trial / 'checks.py', self.project / 'checks.py')
+        self.cli('finish')
+        self.cli('check')
+        self.assertIn('채택 · 최종 적용 확인', report.read_text(encoding='utf-8'))
+        plan = deepcopy(PLAN)
+        plan['coverage']['floor']['tests'] = [LIMIT]
+        self.cli('start', plan, run='interrupted')
+        self.cli('close', 'handoff', run='interrupted', expected=1)
+        for key, status in [('again', 'direct'), ('changed', 'partial')]:
+            if key == 'changed':
+                plan['coverage']['floor']['observe'] = 'discount refused with a specific code'
+            self.cli('start', plan, run=key)
+            self.cli('finish', run=key)
+            self.cli('check', run=key)
+            summary = read(self.out.parent / key / 'summary.json')['summary']
+            self.assertEqual(summary['coverage'][0]['status'], status)
+            if status == 'direct':
+                self.assertEqual(summary['attestations']['floor']['run'], 'night')
+
+    def test_passing_retry_without_first_execution_cannot_certify_or_optimize(self):
+        self.cli('start', PLAN)
+        self.cli('probe', {'mode': 'retry', 'suite': 'unit'})
+        self.cli('finish', expected=1)
+        self.cli('check', expected=1)
+        self.assertIn(LIMIT, read(self.out / 'summary.json')['analysis']['flaky'])
+
+    def test_selected_experiment_cannot_shrink_a_different_suite_at_final(self):
+        plan = deepcopy(PLAN)
+        plan['impact'] = {'checks.py': ['unit']}
+        # A bad impact declaration: another suite also invokes these checks.
+        plan['suites']['api'] = dict(plan['suites']['unit'], layer='integration',
+                                     command=[*plan['suites']['unit']['command'], 'api'])
+        self.cli('start', plan)
+        self.cli('before', dict(REDUCE, suites=['unit']))
+        self.remove_duplicate()
+        self.cli('after', self.trial)
+        self.cli('accept', REVIEW)
+        self.assertEqual([[r['suite'] for r in batch] for batch in read(self.change)['runs']], [['unit'], ['unit']])
+        shutil.copyfile(self.trial / 'checks.py', self.project / 'checks.py')
+        self.cli('finish', expected=1)
+        summary = read(self.out / 'summary.json')
+        self.assertIn('api', summary['status'])
+        self.assertFalse(summary['ready'])
+        self.assertEqual([r['suite'] for r in summary['finals'][0]['runs']], ['unit', 'api'])
+        self.assertEqual(sum(summary['summary']['cost']['commands'].values()), summary['summary']['command_ms'])
+
+    def test_new_candidate_must_start_with_the_preceding_candidates_exact_result(self):
+        for folder in (self.project, self.trial):
+            runner = RUNNER.replace('failed = 0', '''from pathlib import Path
+marker = Path('.work/first')
+marker.parent.mkdir(exist_ok=True)
+if not marker.exists():
+    xml.SubElement(suite, 'testcase', name='dynamic')
+    marker.touch()
+failed = 0''')
+            (folder / 'run.py').write_text(runner)
+        self.cli('start', PLAN)
+        self.cli('before', REDUCE)
+        self.remove_duplicate()
+        self.cli('after', self.trial)
+        self.cli('accept', REVIEW)
+        self.cli('before', dict(id='second', goal='coverage', files=['checks.py'], change='add floor edge',
+                                add={'floor': ['unit::Cart.more']}), expected=1)
+        summary = read(self.out / 'summary.json')
+        self.assertIn('직전 검증', summary['status'])
 
     def test_tampered_log_or_declared_count_cannot_replace_the_fixed_baseline(self):
         self.cli('start', PLAN)
@@ -227,12 +321,13 @@ class MaintenanceTest(unittest.TestCase):
     def test_unapplied_repair_cannot_resolve_a_defect_in_the_next_run(self):
         (self.project / 'price.py').write_text('def charge(total, amount):\n    return total - amount\n')
         self.cli('start', PLAN)
-        self.cli('before', dict(id='repair', goal='repair', files=['price.py'], change='restore zero floor'))
+        self.cli('before', REPAIR)
         self.cli('after', self.trial)
         self.cli('accept', {'floor': REVIEW['floor'] | dict(tests=[LIMIT, DUP])})
         self.cli('notes', {'defects': [dict(id='D-1', test=LIMIT, repro='charge(10,12)', status='verified_in_trial')]})
         self.cli('finish', expected=1)
         self.cli('close', 'not applied', expected=1)
+        self.assertIn('중단 · 최종 적용 미확인', (self.out / 'repair/comparison.md').read_text(encoding='utf-8'))
         self.cli('start', PLAN, run='next')
         analysis = read(self.out.parent / 'next/summary.json')['analysis']
         self.assertEqual(analysis['unresolved'], ['D-1'])
@@ -243,7 +338,9 @@ class MaintenanceTest(unittest.TestCase):
         self.cli('before', REDUCE)
         self.cli('defer', 'shared fixture', expected=1)
         self.cli('close', 'handoff', expected=1)
+        (self.project / 'unrelated.txt').write_text('unrelated')
         self.cli('start', PLAN, run='next')
+        self.cli('before', dict(REDUCE, id='other-name'), run='next', expected=1)
         change = dict(REDUCE, id='second-try', candidate='duplicate')
         self.cli('before', change, run='next', expected=1)
         out = self.out.parent / 'next'
@@ -344,7 +441,8 @@ class ComparisonTest(unittest.TestCase):
         runs = [self.batch(side, ms, cases, tree=side, sequence=n, warmup=n < 2)
                 for n, (side, ms) in enumerate([('before', 200), ('after', 120)]
                                                 + [('before', 100), ('after', 50)] * 3)]
-        row = dict(change={'goal': 'speed'}, decision='keep', target='after', runs=runs,
+        row = dict(change={'goal': 'speed', 'id': 'limit'}, decision='keep', target='after', runs=runs,
+                   suites=['unit'], review={'floor': dict(evidence='fixed cart')},
                    candidate={'id': 'limit', 'frequency': 10},
                    result=dict(coverage=PLAN['coverage'], after=cases, times={'before': [100]*3, 'after': [50]*3}))
         final = self.batch('final', 60, cases, tree='after', sequence=8)

@@ -18,7 +18,7 @@ import unittest
 SCRIPTS = Path(__file__).resolve().parents[1] / '.agents/skills/verification-maintenance/scripts'
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(SCRIPTS))
-from runtime import confirm_stopped, execute, locked, tree
+from runtime import confirm_stopped, execute, locked, observe, revision, tree
 
 
 HOLDER = '''import os, sys
@@ -79,6 +79,9 @@ class Repository(Temporary):
         subprocess.run(['git', 'init', '-q', self.root], check=True)
         self.write('.gitignore', '.work/\n')
 
+    def git(self, *args):
+        return subprocess.run(['git', *args], cwd=self.root, check=True, capture_output=True, text=True).stdout.strip()
+
 
 class TreeTest(Repository):
     def test_only_real_input_changes_move_the_fingerprint(self):
@@ -97,6 +100,53 @@ class TreeTest(Repository):
         self.assertEqual(after.keys(), {'.gitignore', 'src/가격.py', 'src/new.py'})
         self.assertNotEqual(after['src/가격.py'], before['src/가격.py'])
         self.assertEqual(after['.gitignore'], before['.gitignore'])
+
+    def test_replacement_with_equal_size_and_time_is_detected(self):
+        path = self.write('rate.py', 'rate = 1')
+        info = path.stat()
+        before = tree(self.root)
+        for replace in (False, True):
+            with self.subTest(replace=replace):
+                path.write_text('rate = 1', encoding='utf-8')
+                target = self.write('.work/rate.py') if replace else path
+                target.write_text('rate = 2', encoding='utf-8')
+                os.utime(target, ns=(info.st_atime_ns, info.st_mtime_ns))
+                if replace:
+                    os.replace(target, path)
+                after = path.stat()
+                self.assertEqual((after.st_size, after.st_mtime_ns), (info.st_size, info.st_mtime_ns))
+                self.assertNotEqual(tree(self.root)['rate.py'], before['rate.py'])
+
+    def test_staging_and_committing_move_only_the_revision(self):
+        self.write('src/가격.py', 'rate = 1')
+        head, files = observe(self.root)
+        self.assertEqual((head, files), ('unborn', tree(self.root)))
+        self.git('add', 'src')
+        self.assertEqual(observe(self.root), (head, files))
+        self.git('-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false',
+                 'commit', '-qm', 'base')
+        self.assertEqual(observe(self.root), (self.git('rev-parse', 'HEAD'), files))
+        self.assertEqual(revision(self.root), observe(self.root)[0])
+
+    @unittest.skipUnless(os.name == 'nt', 'POSIX에서는 디스크의 권한과 링크를 직접 읽습니다')
+    def test_index_only_modes_are_inputs_on_windows(self):
+        self.write('tool', 'target')
+        self.git('add', 'tool')
+        seen = [tree(self.root)['tool']]
+        self.git('update-index', '--chmod=+x', 'tool')
+        seen.append(tree(self.root)['tool'])
+        self.git('update-index', '--cacheinfo', f"120000,{self.git('hash-object', 'tool')},tool")
+        seen.append(tree(self.root)['tool'])
+        self.assertEqual(len(set(seen)), 3)
+
+    @unittest.skipIf(os.name == 'nt', 'Windows 파일 이름에는 탭과 줄바꿈을 쓸 수 없습니다')
+    def test_names_cannot_imitate_git_output(self):
+        names = {f"100755 {'0' * 40} 0\ttool", f"H 100755 {'0' * 40} 0\ttool", '? tool', '\nnested/file'}
+        for name in names:
+            self.write(name)
+        self.assertEqual(tree(self.root).keys(), names | {'.gitignore'})
+        with self.assertRaises(ValueError):
+            tree(self.root / '\nnested')
 
     @unittest.skipIf(os.name == 'nt', 'Windows 디스크에는 실행 권한 비트가 없습니다')
     def test_executable_bit_is_an_input(self):

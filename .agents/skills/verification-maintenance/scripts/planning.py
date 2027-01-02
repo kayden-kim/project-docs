@@ -8,11 +8,15 @@ The source lists finished reports and, optionally, the rule inventory and the or
     {"suites": {"price": {"layer": "unit", "format": "junit", "report": ".work/reports/junit.xml"},
                 "rules": {"layer": "property", "format": "properties", "report": ".work/reports/formal/properties.json",
                           "command": ["just", "properties"], "result": ".work/reports/formal/properties.json"}},
-     "inventory": "formal-coverage.json", "scenarios": ".work/reports/tests.json"}
+     "inventory": "formal-coverage.json", "scenarios": ".work/reports/tests.json",
+     "permissions": {"tests": ["tests/"]}, "impact": {"tests/": ["price", "rules"]}}
 
 One runner receipt, a formal-coverage.json or its summary.json can also be the source itself. Paths start at the
 current directory. The result has the fields of a plan and a `draft` section. Whatever the material does not state
-stays null, and `draft.review` names it. A plan needs every null filled in and `draft` removed.
+stays null, and `draft.review` names it. A plan needs every null filled in and `draft` removed. `permissions`,
+`impact` and `exceptions` are only copied. Left out, they allow no edit, no smaller selection and no other verdict than
+a pass, so the review asks for them without a null. A partial link becomes two rows: what its checks observe, and an
+untested `:remaining` row that keeps the run incomplete until someone describes and covers it or removes it.
 """
 
 from collections import Counter
@@ -22,10 +26,16 @@ from pathlib import Path
 from comparison import LAYERS, ids
 from gates import RUNNER, command, identifier
 from readers import FORMATS, decode, parse_results
+from scope import validate_scope
 
 
 LINKED = ('direct', 'partial')
-SOURCE = {'scope', 'conditions', 'suites', 'required', 'inventory', 'scenarios'}
+# Reviewed decisions that a report cannot answer, with the question to ask when the source leaves them out.
+DECISIONS = {
+    'permissions': '수정할 시험·제품 경로, 제품 수정 승인과 보호 경로 입력. 생략하면 관찰만 허용',
+    'impact': '경로마다 호출자까지 포함해 영향받는 묶음을 모두 입력. 생략하면 변경마다 전체 묶음 실행',
+    'exceptions': '직접 통과가 아니어도 미리 인정할 검사별 판정과 근거 입력. 생략하면 모두 통과해야 함'}
+SOURCE = {'scope', 'conditions', 'suites', 'required', 'inventory', 'scenarios', *DECISIONS}
 SUITE = {'layer', 'format', 'report', 'command', 'result'}
 # Requirements of the rule inventory, named after the workload that has to meet them.
 FLOORS = {'required_classes': 'class_hits', 'required_states': 'state_hits', 'required_test_classes': 'test_class_hits',
@@ -152,10 +162,14 @@ class Draft:
                 whole = key.partition('/')[0] in protection.get('rules', ())
                 regressions = sorted(test for test, check in tests.items() if whole or (kind, key, check) in guarded)
                 for tag in tags or [None]:
-                    self.add(f'{where}@{tag}' if tag else where,
-                             {'scenario': tag or key, 'layer': RUNNER[kind], 'observe': observe,
-                              'tests': sorted(tests)}, regressions)
-        for reason, items in (('일부 조건만 확인: 남은 조건을 별도 행으로 추가할지 결정', partial),
+                    suffix = f'@{tag}' if tag else ''
+                    row = {'scenario': tag or key, 'layer': RUNNER[kind]}
+                    self.add(where + suffix, {**row, 'observe': observe, 'tests': sorted(tests)}, regressions)
+                    if level == 'partial':
+                        # The inventory says that something is missing, not what: a person has to name it.
+                        self.add(f'{where}:remaining{suffix}', {**row, 'observe': None, 'tests': []}, [])
+        for reason, items in (('일부 조건만 확인: remaining 행에 남은 관찰값을 쓰고 보강. 범위에서 빼기로 결정한 행만 삭제',
+                               partial),
                               ('대응 미분류: 필요한 조건인지 결정하기 전에는 범위에 넣지 않음', unclassified),
                               ('연결한 검사의 실행 결과 없음: 먼저 실행하거나 연결 수정', sorted(missing)),
                               ('여러 묶음 중 어디에 속하는지 알 수 없어 연결하지 않은 검사', sorted(ambiguous))):
@@ -236,11 +250,16 @@ class Draft:
                               ('required', '마지막에 실행할 필수 검사 입력. 없음을 확인했으면 {}')):
             if self.source.get(field) is None:
                 self.note(field, reason)
+        for field, reason in DECISIONS.items():
+            if self.source.get(field) is None:
+                self.note(field, reason)
         plan = {key: self.source.get(key) for key in ('scope', 'conditions')}
         plan.update(suites=self.suites, required=self.source.get('required'), protected=sorted(self.protected),
                     coverage=self.coverage)
         if self.minimums:
             plan['minimums'] = self.minimums
+        plan.update((field, self.source[field]) for field in DECISIONS if self.source.get(field) is not None)
+        validate_scope(plan)
         return {'draft': {'reports': self.reports, 'review': self.review}, **plan}
 
 
