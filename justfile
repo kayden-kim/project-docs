@@ -78,6 +78,9 @@ verify: docs-check properties _verify-native
     @uv run --script scripts/test_maintenance_conditions.py
     @uv run --script scripts/test_maintenance_policy.py
     @uv run --script scripts/test_maintenance_lifecycle.py
+    @uv run --script scripts/test_maintenance_mandate.py
+    @uv run --script scripts/test_maintenance_detection.py
+    @uv run --script scripts/test_maintenance_first_failure.py
     @uv run --script scripts/test_maintenance_actions.py
     @uv run --script scripts/test_maintenance_operations.py
     @uv run --script scripts/test_maintenance_outcomes.py

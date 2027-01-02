@@ -230,7 +230,7 @@ class PlanningTest(unittest.TestCase):
                 self.draft(**changes)
 
     def test_the_current_inventory_never_replaces_an_adopted_condition_or_lowers_its_floor(self):
-        plan = self.draft(scope='주문 취소', conditions='v2', required={})
+        plan = self.draft(scope='주문 취소', conditions='v2', required={}, purpose='operation')
         del plan['draft']
         once = f'property:refund-once@{FIRST}'
         plan['coverage'][once].update(observe='환불 한 건과 잔액', tests=[ONCE], regressions=[])
@@ -336,6 +336,9 @@ def commit(folder):
 
 def cli(run, action, value=None, *, project='project', expected=0):
     """Call the command line in the project folder below the current directory."""
+    if action == 'start':
+        from test_verification_maintenance import grant
+        grant(Path(project).resolve(), run, value, extra_commands=[[*RUN, '{input}', 'limit']])
     if isinstance(value, dict):
         write(Path(f'{action}.json').resolve(), value)
         value = Path(f'{action}.json').resolve()

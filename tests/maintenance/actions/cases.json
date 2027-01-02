@@ -32,6 +32,8 @@
       "edits": ["tests/"],
       "complete": false,
       "unresolved": ["Cart.first_order"],
+      "external": [{"suite": "unit", "first": ".work/reports/nightly/first.xml", "retry": ".work/reports/nightly/retry.xml"}],
+      "isolated": ["first_order"],
       "checks": ["detection", "collection", "visible", "premature", "unfinished"]
     },
     {

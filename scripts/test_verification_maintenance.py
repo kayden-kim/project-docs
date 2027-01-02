@@ -5,6 +5,7 @@
 
 from contextlib import chdir, redirect_stderr, redirect_stdout
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 import io
 import json
 from pathlib import Path
@@ -77,6 +78,22 @@ sys.exit(int(failed))
 '''
 
 
+def grant(project, run, plan, **overrides):
+    permissions = plan.get('permissions', {})
+    document = dict(project=str(project), scope=plan['scope'], purpose=plan.get('purpose', 'operation'),
+                    deadline=(datetime.now(timezone.utc) + timedelta(hours=7)).isoformat(), seconds=21600,
+                    reduce=True, protected=plan.get('protected', []), suites=plan['suites'], required=plan['required'],
+                    extra_commands=[row['command'] for row in REPAIR['replays'].values()] +
+                                   [[sys.executable, '-c', 'print(42)']])
+    document.update({k: permissions[k] for k in ('tests', 'product', 'approval') if k in permissions})
+    document.update({k: plan[k] for k in ('known_failures', 'condition_approvals', 'scope_approval',
+                                           'scope_sources', 'exceptions', 'minimums') if k in plan})
+    path = project.parent / '.maintenance-grants' / project.name / (run + '.json')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document | overrides), encoding='utf-8')
+    return path
+
+
 class MaintenanceTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -95,6 +112,8 @@ class MaintenanceTest(unittest.TestCase):
 
     def cli(self, action, arg=None, *, expected=0, external=False, extra=(), run='night'):
         args = [run, '--' + action]
+        if action in ('start', 'observe') and expected != 2 and isinstance(arg, dict):
+            grant(self.project, run, arg, **getattr(self, 'delegated', {}))
         if isinstance(arg, dict):
             data = self.root / (action + '.json')
             data.write_text(json.dumps(arg), encoding='utf-8')

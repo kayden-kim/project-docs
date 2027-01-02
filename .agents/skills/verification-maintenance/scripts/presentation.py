@@ -72,8 +72,21 @@ def render(record, final=False, *, closed=False):
 def recheck_lines(owner):
     for proof in owner.get('rechecks', ()):
         yield f"- 결함 재확인 {proof['id']} · {', '.join(proof['fingerprints'])} · {proof['tree']}"
+        if proof.get('adopted'):
+            yield '  - 검증 의존성으로 확인한 파일: ' + ', '.join(proof['adopted'])
         for run in [*(r['run'] for r in proof['replays']), *proof['runs']]:
             yield f"  - {run['suite']} · 종료 {run['code']} · {run['path']}"
+
+
+def delegation(state):
+    from datetime import datetime, timezone
+    import first_failure
+    end = datetime.fromtimestamp(state['deadline'], timezone.utc).isoformat()
+    initial = datetime.fromtimestamp(state['original_deadline'], timezone.utc).isoformat()
+    yield f"위임 {state['plan']['purpose']} · 최초 마감 {initial} · 현재 마감 {end} · 누적 명령 {state['sequence']}회"
+    if 'extension' in state:
+        yield '연장 근거: ' + state['extension']['reason']
+    yield from first_failure.lines(state)
 
 
 def morning(state):
@@ -85,6 +98,7 @@ def morning(state):
     lines.append('시작 시 관찰 조건 비교 기준: ' + (state['summary']['condition_base'] or '미측정'))
     lines += condition_lines(state['summary']['condition_changes'])
     lines.extend(policy.lines(state))
+    lines.extend(delegation(state))
     lines.append(f"보존한 결함 버전 {len(state.get('regression_guards', {}))}개 · 이전 저널 기록 "
                  f"{cost.get('journal_writes', 0)}회 {cost.get('journal_bytes', 0):,}바이트 · "
                  f"보고서 지문 대조 {cost.get('report_checks', 0)}회")

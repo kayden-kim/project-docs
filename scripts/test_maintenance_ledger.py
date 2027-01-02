@@ -68,7 +68,8 @@ class HistoryTest(unittest.TestCase):
 
     def test_only_prior_bounded_savings_and_a_single_documented_charge_can_be_attributed(self):
         state = record(3)
-        saved = dict(start=START.isoformat(), end=state['started'], saved_ms=-3, evidence='CI billing export')
+        saved = dict(start=START.isoformat(), end=state['started'], saved_ms=-3, evidence='CI billing export',
+                     changes=['run-001/fast'])
         cost = dict(amount_micros=1200, currency='USD', evidence='agent bill #1')
         for change in [dict(end=START.isoformat()), dict(start='2027-01-01'),
                        dict(end=record(4)['started']), dict(saved_ms=True)]:
@@ -80,16 +81,35 @@ class HistoryTest(unittest.TestCase):
             self.assertNotIn('realized', state)
         undated = {key: saved[key] for key in ('saved_ms', 'evidence')}
         for note in (undated | dict(deployed=START.isoformat()), undated | dict(changes=['fast']), saved | dict(changes=[]),
+                     {k: v for k, v in saved.items() if k != 'changes'},
                      saved | dict(deployed=state['started']), saved | dict(deployed='2027-01-01')):
             with self.subTest(note=note), self.assertRaises(ValueError):
                 update_notes(record(3), dict(realized=note))
-        update_notes(record(3), dict(realized=saved | dict(deployed=START.isoformat(), changes=['fast'])))
+        for bad in ('fast', '/fast', 'one/', 'one/two/three'):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                update_notes(record(3), dict(realized=saved | dict(changes=[bad])))
+        update_notes(record(3), dict(realized=saved | dict(deployed=START.isoformat(), changes=['run-001/fast'])))
         update_notes(state, dict(realized=saved, agent_cost=cost))
         self.assertEqual(state['realized']['saved_ms'], -3)
         self.assertEqual(state['agent_cost']['currency'], 'USD')
         for note in (dict(realized=saved), dict(agent_cost=cost)):
             with self.assertRaises(ValueError):
                 update_notes(state, note)
+
+    def test_exercises_and_legacy_records_cannot_supersede_operating_obligations(self):
+        self.close(0, True, operations=dict(purpose='operation'), candidates=[HELD], defects=[DEFECT],
+                   attestations={'floor': 'checkout'})
+        for number in range(1, ledger.RECENT + 4):
+            self.close(number, True, operations=dict(purpose='exercise' if number % 2 else None),
+                       candidates=[dict(HELD, status='done')], defects=[dict(DEFECT, status='fixed')])
+        for version in ('retained', 'upgraded'):
+            if version == 'upgraded':
+                self.downgrade_index()
+            operational = ledger.cohort(self.read(), dict(purpose='operation'))
+            self.assertEqual(operational[0]['attestations'], {'floor': 'checkout'})
+            result = analyze(record(200), operational)
+            self.assertEqual(result['unresolved'], ['D-1'])
+            self.assertEqual(result['deferred'], ['browser'])
 
     def test_old_obligations_survive_later_unfinished_runs_elsewhere_without_rereading_them(self):
         replay = dict(DEFECT, replay='sha256-of-input')

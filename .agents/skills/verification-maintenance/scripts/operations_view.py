@@ -1,6 +1,7 @@
 """Render the result of operations.inspect_runs as Korean Markdown. Every judgement is made there, none here."""
 
 from comparison import cell
+from effects import DECISIONS as DECIDED, LONG_TERM, UNATTRIBUTED
 from operations import PARTS
 from portfolio_view import table
 
@@ -18,6 +19,9 @@ INDEX = {'missing': '없음', 'unusable': '읽을 수 없음', 'stale': '종료 
 RECOVERY = {'missing': '색인이 없어', 'unusable': '색인을 읽을 수 없어', 'outdated': '색인이 이전 형식이라',
             'late': '색인에 집계한 실행보다 오래된 종료 요약이 새로 있어'}
 PURPOSES = {'operation': '실제 정기 운영', 'exercise': '연습·성능 비교', 'unknown': '목적 미기록'}
+INCIDENTS = {'detected': '검출', 'missed': '놓침', 'regressions': '축소 뒤 회귀'}
+# Weeks shown in Markdown. The JSON output holds all of them.
+WEEKS = 12
 GOALS = {'repair': '수정', 'coverage': '보강', 'optimization': '최적화'}
 READS = {'index': '색인', **PARTS}
 SAMPLED = {'elapsed_ms': '전체 경과', 'command_ms': '명령 시간', 'decisions': '변경 판정', 'incidents': '사건',
@@ -95,6 +99,63 @@ def _sample_lines(samples):
     return [*lines, *table(['목적', '시도', '완료 / 미완료', '종료하지 않음', '첫 시작 ~ 마지막 시작', '실행일(UTC)',
                             '전체 경과 / 그중 명령'], rows),
             '', *notes, '', '예약 일정은 알 수 없으므로 미기록 간격을 누락된 실행으로 단정하지 않는다.']
+
+
+def _times(maintenance):
+    others = [f'{label} {_number(maintenance[key])}' for key, label in (('exercise', '연습'), ('unknown', '목적 미기록'))
+              if maintenance[key] != 0]
+    return _number(maintenance['total'], ' ms') + (f" ({', '.join(others)} 포함)" if others else '')
+
+
+def _saved(rows):
+    return '<br>'.join(f"{cell(row['evidence'])}: {row['saved_ms']:,} ms → 누적 {_number(row['net_ms'], ' ms')}"
+                       for row in rows) or '미확인'
+
+
+def _week_cells(week, suite):
+    """One row of the table. An unknown value is never shown as zero."""
+    runs, decisions = week['runs'], week['decisions']
+    incidents = [f'{label} {len(week[key])}' for key, label in INCIDENTS.items() if week[key]]
+    times = None if week['suites'] is None else [
+        row for row in week['suites'] if suite and all(row[key] == suite[key] for key in suite)]
+    return [week['start'][:10] + {'first': ' (첫 주)', 'current': ' (진행 중)', None: ''}[week['partial']],
+            f"{runs['complete']} / {runs['incomplete']}",
+            _times(week['maintenance_ms']) + (' (하한)' if week['unpriced'] else ''),
+            ' / '.join(str(decisions[key]) for key in DECIDED),
+            f"{_number(week['repeated'])} / {_number(None if week['on_hold'] is None else len(week['on_hold']))} / "
+            f"{week['recovered']}",
+            ' · '.join(incidents) or '미확인', f"{len(week['defects']['registered'])} / {len(week['defects']['fixed'])}",
+            _number(week['reduced_tests']), f"{times[0]['median_ms']:,} ms ({len(times[0]['samples_ms'])}회)" if times else '미확인',
+            _saved(week['savings']), _volume(week['added_bytes'], '미확인')]
+
+
+def _window_line(label, found):
+    counts = [f'{name} {_number(found[key], "건")}' for key, name in INCIDENTS.items()]
+    return (f"- {label} ({found['start'][:10]} ~ {found['end'][:10]}, 운영 기록이 있는 주 {found['observed']}/{LONG_TERM}): "
+            f"유지보수 {_number(found['maintenance_ms'], ' ms')}{' (하한)' if found['unpriced'] else ''} · "
+            f"최종 반영 {_number(found['decisions']['deployed'], '건')} · {' · '.join(counts)} · "
+            f"축소 검사 {_number(found['reduced_tests'], '개')} · 저장 증가 {_volume(found['added_bytes'], '미확인')} · "
+            f"마지막 누적 순절감 {_number(found['net_ms'], ' ms')}")
+
+
+def _weekly_lines(found):
+    lines = ['## 주별 운영 추적', '', '월요일 00:00(UTC)에 시작하는 주다. 판정·사건·결함·축소·절감은 실제 운영만, 유지보수 경과와 저장량은 '
+             '모든 목적을 포함한다.', '']
+    weeks = [week for week in found['weeks'] if any(week['runs'].values()) or week['unpriced'] or week['savings']]
+    if weeks:
+        lines += table(['주', '완료 / 미완료', '유지보수 경과', '반영 / 미확인 / 기각 / 보류', '반복 시도 / 보류 후보 / 재개 후 완료', '보고한 사건',
+                        '결함 등록 / 수정 확인', '줄인 검사', '최종 전체 검사 중앙값', '외부 실측 절감 → 누적 순절감', '저장 증가'],
+                       [_week_cells(week, found['suite']) for week in weeks[-WEEKS:]]) + ['']
+        if len(weeks) > WEEKS:
+            lines.append(f'- 기록이 있는 이전 {len(weeks) - WEEKS}주는 `--json`의 `weekly.weeks`에서 확인한다.')
+        if idle := len(found['weeks']) - len(weeks):
+            lines.append(f'- 실행도 실측도 없는 주 {idle}주는 표에서 뺐다. 누락된 실행으로 단정하지 않는다.')
+        for label, key in ((f'최근 {LONG_TERM}주', 'recent'), (f'그 전 {LONG_TERM}주', 'previous')):
+            if found[key]:
+                lines.append(_window_line(label, found[key]))
+    for row in found['limits']:
+        lines.append(f"- 한계: {row['reason']}" + (f" ({_listed(row['items'])})" if row['items'] else ''))
+    return lines
 
 
 def _growth_lines(found):
@@ -184,21 +245,40 @@ def _progress_lines(found):
 def _quality_lines(found):
     defects, reductions = found['defects'], found['reductions']
     lines = ['### 결함과 축소', '',
-             f"- 범위 전체에 등록한 결함 {defects['registered']}건 · 미해결 {len(defects['unresolved'])}건"
+             f"- 실제 운영에서 등록한 결함 {defects['registered']}건 · 미해결 {len(defects['unresolved'])}건"
              + (f" ({_listed(defects['unresolved'])})" if defects['unresolved'] else ''),
              *_incident_lines('실제로 검출한 결함', defects['detected']), *_incident_lines('놓친 결함', defects['missed']),
              f"- 보고한 사건 중 검출 비율: {_rate(defects['detection_rate'])}"
              + (' (검출과 미검출이 모두 보고되어야 계산)' if defects['detection_rate'] is None
                 else ' (축소 뒤 회귀 제외, 보고하지 않은 결함은 포함되지 않음)'),
-             *([f"- 연습 실행에서 기록해 위 집계에서 제외한 사건: {_listed([row['id'] for row in defects['exercised']])}"]
-               if defects['exercised'] else []),
              f"- 최종 반영한 축소: 검사 {_number(reductions['tests'], '개')}",
              *_incident_lines('축소 뒤 보고한 회귀', reductions['regressions'])]
     if reductions['regressions']:
-        lines += [f"  - {cell(row['id'])} 보고 전에 축소를 반영한 실행: {_listed(row['earlier_reductions']) or '집계한 실행에 없음'}"
-                  for row in reductions['regressions']]
+        for row in reductions['regressions']:
+            lines.append(f"  - {cell(row['id'])} 보고 전에 축소를 반영한 실행: "
+                         f"{_listed(row['earlier_reductions']) or '집계한 실행에 없음'}"
+                         + (f" · 목적을 기록하지 않아 반영 여부를 모르는 축소: {_listed(row['unclassified_reductions'])}"
+                            if row['unclassified_reductions'] else ''))
         lines.append('  - 시간 순서만 나타낸다. 축소가 원인이라는 뜻은 아니다.')
     return lines
+
+
+def _other_lines(others):
+    """What exercises and runs without a purpose recorded. Their open defects still need an owner."""
+    lines = []
+    for purpose, found in others.items():
+        if not found:
+            continue
+        counts = (found['decisions'] or {}).get('counts')
+        incidents = {'검출': found['defects']['detected'], '놓침': found['defects']['missed'],
+                     '축소 뒤 회귀': found['reductions']['regressions']}
+        reported = [f"{label} {_listed([row['id'] for row in rows])}" for label, rows in incidents.items() if rows]
+        unresolved = found['defects']['unresolved']
+        lines.append(f"- {PURPOSES[purpose]} {found['sealed']}회: 완료 {found['runs']['complete']}회 · 채택한 변경 "
+                     + _number(counts and counts['deployed'], '건') + f" · 줄인 검사 {_number(found['reductions']['tests'], '개')}"
+                     + f" · 보고한 사건 {' / '.join(reported) or '없음'} · 미해결 결함 {len(unresolved)}건"
+                     + (f' ({_listed(unresolved)})' if unresolved else ''))
+    return ['', '### 성과에서 뺀 기록', '', *lines] if lines else []
 
 
 def _net_lines(net):
@@ -217,7 +297,7 @@ def _net_lines(net):
     if net['exercises']:
         lines.append(f"  - 연습 실행의 경과는 비용에 포함하고 절감·반영은 제외: {_listed(net['exercises'])}")
     if net['unclassified']:
-        lines.append(f"  - 목적을 기록하지 않아 정기 운영인지 확인할 수 없는 실행: {_listed(net['unclassified'])}")
+        lines.append(f"  - 목적을 기록하지 않은 실행의 경과도 비용에 포함하고 절감·반영은 제외: {_listed(net['unclassified'])}")
     own = net['optimization']
     if own['net_ms'] is None:
         lines.append('- 최적화 작업만의 수지: 미확인')
@@ -262,7 +342,11 @@ def _cost_lines(found):
              f"그중 명령 {_number(cost and cost['command_ms'], ' ms')} · "
              f"기각·보류한 실험의 명령 {_number(cost and cost['rejected_ms'], ' ms')}",
              *(_goal_lines(cost['by_goal']) if cost else ()),
-             f"- 기록된 누적 실측 절감 {_number(found['realized_ms'], ' ms')} (동일한 근거는 한 번만 포함)"]
+             f"- 실제 운영의 변경에 귀속한 누적 실측 절감 {_number(found['realized_ms'], ' ms')} (동일한 근거는 한 번만 포함)"]
+    for row in found['unattributed']:
+        lines.append(f"  - 제외: {cell(row['evidence'])} {row['saved_ms']:,} ms · {UNATTRIBUTED[row['reason']]}"
+                     + (f" · 적은 변경 {_listed(row['changes'])}" if row['changes'] else '')
+                     + (f" · 가능한 변경 {_listed(row['candidates'])}" if row['candidates'] else ''))
     if found['realized_conflicts']:
         lines.append('- 같은 근거에 서로 다른 절감량이나 기간이 있어 합산 보류: ' + _listed(found['realized_conflicts']))
     if found['realized_overlaps']:
@@ -276,7 +360,7 @@ def _cost_lines(found):
             proof = '없음'
             if realized:
                 proof = cell(realized['evidence']) + (f" ({realized['start']} ~ {realized['end']})" if 'start' in realized else '')
-            rows.append([cell(row['run']) + (' (연습)' if row['purpose'] == 'exercise' else ''),
+            rows.append([cell(row['run']) + {'operation': '', 'exercise': ' (연습)', 'unknown': ' (목적 미기록)'}[row['purpose']],
                          ' · '.join(estimates) or '미확인',
                          _number(realized and realized['saved_ms'], ' ms'), proof])
         lines += ['', *table(['실행', '하루 절감 추정', '별도로 실측한 절감', '실측 근거'], rows), '',
@@ -288,15 +372,19 @@ def _cost_lines(found):
 
 
 def _indicator_lines(found):
-    lines = ['## 운영 지표', '', f"종료한 실행 {found['sealed']}회 기준이며 진행 중인 실행은 제외한다."]
+    regular = found['runs']['complete'] + found['runs']['incomplete']
+    lines = ['## 운영 지표', '', f"종료한 실행 {found['sealed']}회 중 실제 운영 {regular}회의 성과다. 비용은 모든 목적을 포함하며 "
+             '진행 중인 실행은 제외한다.']
     if found['unrecorded']:
         lines.append(f"{len(found['unrecorded'])}회는 운영 기록이 없어 판정·중단·재개·사건 집계에서 빠졌다: {_listed(found['unrecorded'])}")
-    return [*lines, '', *_progress_lines(found), '', *_quality_lines(found), '', *_cost_lines(found)]
+    return [*lines, '', *_progress_lines(found), '', *_quality_lines(found), *_other_lines(found['other_purposes']), '',
+            *_cost_lines(found)]
 
 
 def lines(data):
     limits = '## 삭제 전 확인' if data['selection']['mode'] == 'full' else '## 조회 한계'
     title = cell(data['scope']) + (f" ({cell(data['scope_name'])})" if data['scope_name'] else '')
     return [f'# 검증 유지보수 운영 현황: {title}', '', *_selection_lines(data), '', *_storage_lines(data), '',
-            *_sample_lines(data['samples']), '', *_indicator_lines(data['indicators']), '', limits, '',
+            *_sample_lines(data['samples']), '', *_weekly_lines(data['weekly']), '', *_indicator_lines(data['indicators']), '',
+            limits, '',
             *(f'- {cell(warning)}' for warning in data['warnings'])]

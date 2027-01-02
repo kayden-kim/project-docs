@@ -16,12 +16,13 @@ from comparison import ids, layer, text
 from evidence import digest, now, read, write
 from gates import identifier
 from portfolio import PROBLEMS, group_observations, judge
+from scope import command_files, covers
 
 
 # Journals and archives. Version 1 archives stay readable, but they never recorded a coverage attestation.
 VERSION = 4
 # An index of version 2 pinned the seals without headers. The next close or read under the lock adds them.
-INDEX = 3
+INDEX = 4
 RECENT = 30
 HEADER = ('id', 'environment', 'started', 'elapsed_ms', 'command_ms', 'complete')
 # `auto:` is reserved. Without the scheme it is a version 1 fingerprint of the whole tree, which cannot be compared.
@@ -106,8 +107,29 @@ def _headers(index):
             for name, row in index['runs'].items()}
 
 
+def purpose(record):
+    return (record.get('operations') or {}).get('purpose') or 'unknown'
+
+
+def cohort(records, plan):
+    target = plan.get('purpose') or 'unknown'
+    return [row for row in records if purpose(row) == target]
+
+
 def _compact(records):
-    """Drop what later runs superseded. Folding runs one by one or all at once gives the same records."""
+    """One purpose must never supersede the other purpose's open work or last confirmed baseline."""
+    groups = {}
+    for record in records:
+        groups.setdefault(purpose(record), []).append(record)
+    if len(groups) <= 1:
+        return _retain(records)
+    retained = {row['id']: row for group in groups.values() for row in _retain(group)}
+    return [retained[r['id']] for r in records if r['id'] in retained]
+
+
+def _retain(records):
+    if not records:
+        return []
     recent = {record['id'] for record in records[-RECENT:]}
     confirmed = {record['environment']: record['id'] for record in records if record['complete']}
     whole = recent | set(confirmed.values())
@@ -154,7 +176,8 @@ def _compact(records):
         if run in whole:
             kept.append(record | rows)
         elif any(rows.values()):
-            kept.append({key: record[key] for key in HEADER} | dict(coverage=[], attestations={}) | rows)
+            kept.append({key: record[key] for key in HEADER} | dict(
+                coverage=[], attestations={}, operations={'purpose': purpose(record)}) | rows)
     return kept
 
 
@@ -165,9 +188,12 @@ def _read_index(path, scope=None):
     except (FileNotFoundError, ValueError):
         index = None
     if (isinstance(index, dict) and index.pop('digest', None) == digest(index)
-            and index['version'] in (2, INDEX) and scope in (None, index['scope'])):
-        if index['version'] == 2:
-            index.update(version=INDEX, runs={name: dict(seal=seal) for name, seal in index['runs'].items()})
+            and index['version'] in (2, 3, INDEX) and scope in (None, index['scope'])):
+        if index['version'] != INDEX:
+            # Older indexes could let an exercise evict an operational record. Rebuild from sealed archives.
+            if index['version'] == 2:
+                index['runs'] = {name: dict(seal=seal) for name, seal in index['runs'].items()}
+            index.update(version=INDEX, refold=True)
         return index
     return dict(version=INDEX, scope=scope, runs={}, records=[], last=None)
 
@@ -203,18 +229,29 @@ def _fold(store, scope, current):
         index['runs'] = runs = _headers(index) | {record['id']: _header(record, seal) for record, seal in older}
     added = collect(names - runs.keys())
     known = [*index['records'], *([last] if last else [])]
-    if current in runs or added and known and added[0][0]['started'] < known[-1]['started']:
+    rebuild = index.pop('refold', False)
+    if rebuild:
+        missing = runs.keys() - names - {current}
+        lost = {r['id']: r for r in known if r['id'] in missing}
+        if missing - lost.keys() or any('conditions' not in r and runs[r['id']].get('purpose') for r in lost.values()):
+            raise ValueError('목적별 이력을 복원할 종료 원본이 없습니다: ' + ', '.join(sorted(missing)))
+        added = collect(names)
+        check(added)
+        known = list(lost.values())
+    elif current in runs or added and known and added[0][0]['started'] < known[-1]['started']:
         # A run that belongs before folded ones changes what they superseded: start over from the archives.
         if missing := sorted(runs.keys() - names - {current}):
             raise ValueError(f'이력을 다시 집계할 원본이 없습니다: {missing}')
         added, known = collect(names), []
         check(added)
         runs.clear()
-    if added:
+    if added or rebuild and known:
         known += [record for record, _ in added]
+        if rebuild:
+            known.sort(key=lambda r: (r['started'], r['id']))
         runs.update((record['id'], _header(record, seal)) for record, seal in added)
         index.update(records=_compact(known[:-1]), last=known[-1])
-    return index, bool(added or bare)
+    return index, bool(added or bare or rebuild)
 
 
 def history(store, scope, current):
@@ -255,11 +292,18 @@ def update_candidate(state, candidate, status, reason):
 
 def _basis(state, change, files):
     """Identify an attempt by what it would change and check, whatever it is called or how it is worded."""
-    suites = state['plan']['suites']
+    plan = state['plan']
+    suites = plan['suites']
+    replays = change.get('replays', {})
+    inputs = set(change['files'])
+    if replays:
+        inputs.update(command_files((row['command'] for row in replays.values()), files))
+        if helpers := plan.get('verification'):
+            inputs.update(path for path in files if any(covers(entry, path) for entry in helpers))
     return digest(dict(
-        goal=change['goal'], files={path: files.get(path) for path in change['files']},
+        goal=change['goal'], files={path: files.get(path) for path in inputs},
         removed=sorted(change.get('reductions', {})), observed=sorted(change.get('add', {})),
-        replays={test: files.get(row['input']) for test, row in change.get('replays', {}).items()},
+        replays={test: (files.get(row['input']), row['command']) for test, row in replays.items()},
         suites={name: suites[name] for name in change.get('suites', suites)},
         conditions=state['plan']['conditions'], machine=state['machine']))
 
@@ -312,10 +356,10 @@ def update_notes(state, notes):
             required, period = {'saved_ms', 'evidence'}, {'start', 'end'}
             if (field in state or not isinstance(rows, dict)
                     or not (rows.keys() == required
-                            or required | period <= rows.keys() <= required | period | {'deployed', 'changes'})
+                            or required | period | {'changes'} <= rows.keys() <= required | period | {'deployed', 'changes'})
                     or type(rows['saved_ms']) is not int):
                 raise ValueError('실제 절감량은 독립된 근거와 함께 한 번만 기록합니다. '
-                                 'deployed와 changes는 start·end가 있을 때만 붙입니다.')
+                                 '기간을 명시하면 start·end·changes가 모두 필요하며 deployed는 선택입니다.')
             text(rows['evidence'])
             if 'start' in rows:
                 start, end = (datetime.fromisoformat(text(rows[key])) for key in ('start', 'end'))
@@ -325,8 +369,13 @@ def update_notes(state, notes):
                     deployed = datetime.fromisoformat(text(rows['deployed']))
                     if not deployed.tzinfo or deployed > start:
                         raise ValueError('실제 반영 시각은 시간대가 있고 절감 기간의 시작보다 늦지 않아야 합니다.')
-                if 'changes' in rows and not ids(rows['changes']):
-                    raise ValueError('절감을 귀속할 채택 변경 ID를 지정하세요.')
+                if 'changes' in rows:
+                    keys = ids(rows['changes'])
+                    if not keys or any(key.count('/') != 1 for key in keys):
+                        raise ValueError('절감을 귀속할 실행 ID/변경 ID를 지정하세요.')
+                    for key in keys:
+                        for part in key.split('/'):
+                            identifier(part)
             changes[field] = rows
             continue
         if field == 'incidents':

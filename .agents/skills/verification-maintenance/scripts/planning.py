@@ -120,6 +120,9 @@ class Draft:
             return
         root = Path.cwd().resolve()
         self.runs = [Completed(path, root) for path in ids(journals if isinstance(journals, list) else [journals])]
+        purposes = {run.plan.get('purpose') or 'unknown' for run in self.runs}
+        if len(purposes) != 1 or self.source.get('purpose', 'operation') not in purposes:
+            raise ValueError('previous: 운영·연습·목적 미기록 이력을 섞을 수 없습니다. 연습은 purpose=exercise를 지정하세요.')
         scopes = [run.scope for run in self.runs]
         if not scopes or len(set(scopes)) != len(scopes):
             raise ValueError('previous: 범위마다 마지막 완료 저널 하나만 지정하세요')
@@ -174,7 +177,7 @@ class Draft:
                 self.reports[name]['inventory_hash'] = result['inventory_hash']
 
         decided = {field: value for field, value in plan.items()
-                   if field not in CARRIED and value and self.source.get(field) is None}
+                   if field not in CARRIED and field != 'purpose' and value and self.source.get(field) is None}
         if decided:
             self.differ('approvals', f'{run.id}에서만 유효했던 결정(권한·예외·승인 등): 이어받지 않음. 필요하면 현재 근거로 다시 입력',
                         decided)

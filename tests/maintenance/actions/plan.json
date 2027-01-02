@@ -5,7 +5,9 @@
   "suites": {
     "unit": {"layer": "unit", "format": "junit", "command": ["@PYTHON@", "-B", "tests/run.py", "{result}"]}
   },
-  "required": {},
+  "required": {
+    "adopted": {"kind": "tests", "format": "junit", "command": ["@PYTHON@", "-B", "tests/run.py", "{result}"], "tests": []}
+  },
   "protected": ["unit::Cart.over_limit", "unit::Cart.exact_limit", "unit::Cart.partial"],
   "coverage": {
     "over": {"scenario": "docs/specs/cart.md:CART-1", "layer": "unit", "observe": "할인 초과 시 결제액 정확히 0원", "tests": ["unit::Cart.over_limit", "unit::Cart.over_limit_copy"], "regressions": ["unit::Cart.over_limit"]},

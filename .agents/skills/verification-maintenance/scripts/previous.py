@@ -10,7 +10,7 @@ import subprocess
 
 from continuity import condition_map
 from evidence import checksum, digest, environment, read, verify_raw
-from ledger import VERSION, _archived, _fold, _paths
+from ledger import VERSION, _archived, _fold, _paths, cohort
 from operations import REPORTS, STORE, _sealed_by
 from policy import required_map
 from portfolio import PROBLEMS, rank_candidates
@@ -68,7 +68,7 @@ class Completed:
     def _read_history(self, store, path):
         """Later runs may have found what this one did not. Reads the index without rewriting it."""
         index, _ = _fold(store, self.scope, None)
-        records = [*index['records'], *([index['last']] if index['last'] else [])]
+        records = cohort([*index['records'], *([index['last']] if index['last'] else [])], self.plan)
         position = self.record['started'], self.id
         if newer := [row['id'] for row in records if row['complete'] and (row['started'], row['id']) > position]:
             raise ValueError(f'{path}: 더 최근에 완료한 실행이 있습니다. 그 저널을 지정하세요: {newer[-1]}')

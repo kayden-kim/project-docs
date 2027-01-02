@@ -10,7 +10,7 @@ import sys
 import time
 from xml.etree import ElementTree as xml
 
-HISTORY = os.environ.get('CART_HISTORY') or r'@HISTORY@'
+HISTORY = r'@HISTORY@'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import checks
 

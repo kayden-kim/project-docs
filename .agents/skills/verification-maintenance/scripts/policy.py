@@ -21,7 +21,7 @@ from comparison import ids, text
 from continuity import compare_conditions, condition_lines, condition_map
 from evidence import digest, read
 from gates import expand_required
-from ledger import RECENT, _archived, _read_index, history
+from ledger import _archived, _read_index, cohort, history, purpose
 from portfolio import PROBLEMS, rank_candidates
 
 
@@ -162,7 +162,7 @@ def _latest_rows(records, group):
 def _connect(store, state, source, links, owed, warnings):
     """Add what `source` closed since it was last connected. Return its deferrals, which only this run records."""
     known = next((link for link in links if link['scope'] == source), None)
-    records = history(store, source, None)
+    records = cohort(history(store, source, None), state['plan'])
     if not records:
         raise ValueError(f'{source}: 이어받을 종료 기록이 없습니다. scope_sources의 범위 ID를 확인하세요.')
     fresh = [record for record in records if known is None or record['started'] > known['until']]
@@ -170,6 +170,8 @@ def _connect(store, state, source, links, owed, warnings):
         return []
     last = fresh[-1]
     inherited = last.get('policy', {})
+    if last.get('external'):
+        state.setdefault('source_failures', []).append(last['external'])
     ancestors = {}
     for link in inherited.get('links', ()):
         ancestors |= link['ancestors'] | {link['scope']: link['until']}
@@ -269,7 +271,7 @@ def _place(state, owed, prior, approvals, inherited, report):
         entry['pending'] = pending
 
 
-def _catalogued(folder):
+def _catalogued(folder, plan):
     """Return (scope, latest started, its last complete record or its latest one) without rebuilding its index."""
     index = _read_index(folder.with_name(folder.name + '.json'))
     records = [*index['records'], *([index['last']] if index['last'] else [])]
@@ -280,10 +282,17 @@ def _catalogued(folder):
     scope = index['scope'] or read(unlisted[0])['scope']
     if digest(scope) != folder.name:
         raise ValueError('이력 폴더와 범위 ID가 다릅니다.')
-    for path in unlisted[:RECENT]:
-        records.append(_archived(path, scope)[0])
-        if records[-1]['complete']:
+    records = cohort(records, plan)
+    target = plan.get('purpose') or 'unknown'
+    for path in unlisted:
+        record = _archived(path, scope)[0]
+        if purpose(record) != target:
+            continue
+        records.append(record)
+        if record['complete']:
             break
+    if not records:
+        return None
     records.sort(key=lambda record: (record['started'], record['id']))
     return scope, records[-1]['started'], next((r for r in reversed(records) if r['complete']), records[-1])
 
@@ -318,7 +327,7 @@ def _shared(required, conditions, record):
     return ' · '.join(f'같은 {label} {_listed(names)}' for label, names in found.items() if names)
 
 
-def _overlaps(store, scope, links, required, conditions, warnings):
+def _overlaps(store, scope, links, required, conditions, warnings, plan):
     """List (scope, run, reason) of other scopes that look like an earlier name or a part of this new one."""
     skipped = {digest(name) for name in (scope, *(link['scope'] for link in links))}
     replaced, found = {}, []
@@ -332,7 +341,7 @@ def _overlaps(store, scope, links, required, conditions, warnings):
     names = {path.stem for path in (store / 'history').glob('*') if re.fullmatch('[0-9a-f]{64}', path.stem)}
     for name in sorted(names - skipped):
         try:
-            entry = _catalogued(store / 'history' / name)
+            entry = _catalogued(store / 'history' / name, plan)
             reason = entry and _shared(required, conditions, entry[2])
         except UNREADABLE as error:
             warnings.append(f'다른 범위의 이력 {name[:12]}을 읽지 못해 겹치는지 미확인: {error}')
@@ -360,6 +369,7 @@ def start(store, state, prior):
     Open work of newly connected scopes joins state['defects'] and state['candidates'], where it is sealed as usual.
     """
     plan, scope = state['plan'], state['plan']['scope']
+    prior = cohort(prior, plan)
     required, conditions = required_map(plan), condition_map(plan)
     last = prior[-1].get('policy', {}) if prior else {}
     links, owed, inherited = (list(last.get(key, ())) for key in ('links', 'owed', 'inherited'))
@@ -414,7 +424,7 @@ def start(store, state, prior):
             report(own, 'required', dict(id=key, kind='added', blocked=False, reason='단계 추가'))
     if own is None:
         approval = plan.get('scope_approval')
-        for other, run, reason in _overlaps(store, scope, links, required, conditions, warnings):
+        for other, run, reason in _overlaps(store, scope, links, required, conditions, warnings, plan):
             changes.append(dict(id='scope:' + other, kind='overlap', target='scope', scope=other, run=run,
                                 blocked=approval is None, reason=reason,
                                 **({'approval': approval} if approval else {'approve': dict(

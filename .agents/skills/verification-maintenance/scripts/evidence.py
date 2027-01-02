@@ -98,8 +98,17 @@ def validate_change(plan, item):
     if 'candidate' in item:
         identifier(item['candidate'])
     if item['goal'] not in GOALS or item.keys() - {
-            'id', 'candidate', 'change', 'goal', 'files', 'reductions', 'add', 'rounds', 'warmups', 'suites', 'replays'}:
+            'id', 'candidate', 'change', 'goal', 'files', 'reductions', 'add', 'rounds', 'warmups', 'suites', 'replays',
+            'estimate'}:
         raise ValueError('변경 명세의 목적과 필드를 확인하세요. 수동 실행 결과는 받지 않습니다.')
+    if 'estimate' in item:
+        estimate = item['estimate']
+        required = {'trial_ms', 'final_ms', 'evidence'}
+        if (not isinstance(estimate, dict) or not required <= estimate.keys() <= required | {'savings_ms'}
+                or any(type(v) is not int or v < 0 for k, v in estimate.items() if k != 'evidence')
+                or not estimate['trial_ms'] or not estimate['final_ms']):
+            raise ValueError('estimate: 실험·최종 검사 예상 시간과 산출 근거가 필요합니다.')
+        text(estimate['evidence'])
     files = ids(item['files'])
     if (not files or len({os.path.normcase(p) for p in files}) != len(files)
             or any(Path(p).anchor or '..' in Path(p).parts or '\\' in p or p == '.' or Path(p).as_posix() != p
@@ -183,6 +192,8 @@ def collect(folder, state, root, name, spec, side, warmup=False):
     """One command. The parent journal pins each result and its log separately."""
     final = side in ('final', 'required')
     budget(state, folder, final)
+    if state.get('max_commands') is not None and state['sequence'] >= state['max_commands']:
+        raise ValueError('위임받은 누적 검증 명령 수 한도에 도달했습니다.')
     run = Path(tempfile.mkdtemp(dir=folder / 'raw', prefix=name + '-'))
     output, log = run / 'result', run / 'output.log'
     result = spec.get('result')

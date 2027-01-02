@@ -27,6 +27,12 @@ CLOSED = ('.git', '.work', '.gitignore', 'deploy', 'formal-coverage.json', 'form
 ALIAS = re.compile(r'[\\:*?"<>|\x00-\x1f]|~\d+(\.|$)')
 
 
+def command_files(commands, files):
+    """Files named by an argument, an option value or the path part of a test ID."""
+    return {name for command in commands for arg in command for part in (arg, arg.partition('=')[2])
+            if (name := part.partition('::')[0].replace('\\', '/').removeprefix('./')) in files}
+
+
 def fold(path):
     """Spellings that a case-insensitive or normalizing file system opens as the same file."""
     return unicodedata.normalize('NFC', path).casefold()

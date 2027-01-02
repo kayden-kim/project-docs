@@ -42,10 +42,10 @@ def incident(name, outcome):
     return dict(id=name, outcome=outcome, evidence=f'ticket {name}')
 
 
-def saving(saved, first, last, evidence='CI log'):
+def saving(saved, first, last, evidence='CI log', changes=('run-001/a',)):
     """Savings measured from the close of a run on day `first` until day `last`. Run N starts on day N for 900 ms."""
     start, end = START + timedelta(days=first, milliseconds=900), START + timedelta(days=last)
-    return dict(saved_ms=saved, evidence=evidence, start=start.isoformat(), end=end.isoformat())
+    return dict(saved_ms=saved, evidence=evidence, start=start.isoformat(), end=end.isoformat(), changes=list(changes))
 
 
 def purpose(name, **fields):
@@ -76,7 +76,8 @@ class OperationsTest(unittest.TestCase):
         write(folder / 'raw/unit-1/output.log', f'log of {name}')
         write(folder / 'summary.md', f'# {name}')
         receipt = dict(sequence=1, path='raw/unit-1', files={'output.log': checksum(folder / 'raw/unit-1/output.log')})
-        state = dict(version=VERSION, id=name, plan=dict(scope=scope), complete=complete, started=started.isoformat(),
+        state = dict(version=VERSION, id=name, plan=dict(scope=scope, purpose='operation'), complete=complete,
+                     started=started.isoformat(),
                      updated=(started + timedelta(hours=1)).isoformat(), reserve=300,
                      deadline=(started + timedelta(hours=6)).timestamp(), changes=list(changes), probes=[receipt],
                      finals=[], outputs={'summary.md': checksum(folder / 'summary.md')}) | fields
@@ -178,8 +179,8 @@ class OperationsTest(unittest.TestCase):
                          [['run-002', 'run-003'], 1, 2, 0])
 
     def test_measured_savings_use_distinct_evidence_and_storage_excludes_shared_index(self):
-        for number, source, saved in [(1, 'week 1', 250), (2, 'week 1', 250), (32, 'week 2', 130)]:
-            self.close(number, complete=True, realized=dict(saved_ms=saved, evidence=source),
+        for number, first, source, saved in [(1, 1, 'week 1', 250), (2, 1, 'week 1', 250), (32, 2, 'week 2', 130)]:
+            self.close(number, complete=True, realized=saving(saved, first, first + 1, source, ['run-001/same']),
                        changes=[change('same', 'keep')], deadline=START.timestamp() if number == 1 else START.timestamp() + 50 * 86400)
         data = self.inspect()
         self.assertEqual(data['indicators']['realized_ms'], 380)
@@ -383,7 +384,8 @@ class OperationsTest(unittest.TestCase):
         self.close(1, complete=True, changes=[change('a', 'keep')])
         self.close(5, realized=dict(saved_ms=5000, evidence='week 1'))
         found = self.inspect()['indicators']
-        self.assertEqual((found['realized_ms'], found['net']['net_ms']), (5000, None))
+        self.assertEqual((found['realized_ms'], found['net']['net_ms']), (None, None))
+        self.assertEqual([row['reason'] for row in found['unattributed']], ['undated'])
 
         # Dating the same source later settles it.
         self.close(6, realized=saving(5000, 1, 3, 'week 1'))
@@ -419,7 +421,7 @@ class OperationsTest(unittest.TestCase):
                                               spent('fast', 'keep', 'speed', 1, 300, 500, 100),
                                               spent('worse', 'revert', 'simplify', 1, 500, 600, 40)])
         period = saving(2000, 1, 3)
-        self.close(4, realized=period | dict(changes=['fast']))
+        self.close(4, realized=period | dict(changes=['run-001/fast']))
         data = self.inspect()
         net, goals = data['indicators']['net'], data['indicators']['cost']['by_goal']
         self.assertEqual((net['net_ms'], net['optimization']['net_ms']), (1100, 1700))
@@ -431,17 +433,16 @@ class OperationsTest(unittest.TestCase):
         self.assertIn('최적화 작업만의 수지 1,700 ms', '\n'.join(lines(data)))
 
         # The repair may have changed the same total, and only an adopted optimization can be credited.
-        for names in (None, ['fix'], ['worse']):
-            with self.subTest(names):
-                self.close(4, realized=period | (dict(changes=names) if names else {}))
+        for name, whole in (('fix', 1100), ('worse', None)):
+            with self.subTest(name):
+                self.close(4, realized=period | dict(changes=['run-001/' + name]))
                 net = self.inspect()['indicators']['net']
-                self.assertIsNone(net['optimization']['net_ms'])
-                self.assertEqual(net['net_ms'], None if names == ['worse'] else 1100)
+                self.assertEqual((net['net_ms'], net['optimization']['net_ms']), (whole, None))
 
     def test_time_without_a_recorded_purpose_is_reported_apart_instead_of_shared(self):
         self.close(1, complete=True, changes=[spent('fast', 'keep', 'speed', 1, 0, 500)])
         self.close(2, changes=[change('old', 'revert', goal='speed')])
-        self.close(4, realized=saving(2000, 1, 3))
+        self.close(4, realized=saving(2000, 1, 3, changes=['run-001/fast']))
         found = self.inspect()['indicators']
         self.assertEqual(found['cost']['by_goal']['unclassified'], dict(runs=['run-002'], elapsed_ms=900, command_ms=400))
         self.assertEqual((found['net']['net_ms'], found['net']['optimization']['net_ms']), (200, None))
@@ -452,13 +453,146 @@ class OperationsTest(unittest.TestCase):
         self.close(4, plan=purpose('exercise'), realized=saving(9000, 1, 3))
         found = self.inspect()['indicators']
         self.assertEqual((found['realized_ms'], found['net']['start'], found['defects']['detected']), (None, None, None))
-        self.assertEqual([row['purpose'] for row in found['defects']['exercised']], ['exercise'])
+        self.assertEqual([row['id'] for row in found['other_purposes']['exercise']['defects']['detected']], ['I-1'])
 
         self.close(5, complete=True, plan=purpose('operation'), changes=[change('b', 'keep')])
         self.close(7, plan=purpose('exercise'))
-        self.close(9, plan=purpose('operation'), realized=saving(9000, 5, 8, 'week 2'))
+        self.close(9, plan=purpose('operation'), realized=saving(9000, 5, 8, 'week 2', ['run-005/b']))
         net = self.inspect()['indicators']['net']
         self.assertEqual((net['net_ms'], net['exercises']), (9000 - 4 * 900, ['run-001', 'run-004', 'run-007']))
+
+    def test_runs_without_a_purpose_cost_time_but_prove_nothing_about_real_use(self):
+        reductions = {'unit::copy': dict(to='unit::pay', reason='same input')}
+        self.close(1, complete=True, changes=[change('a', 'keep', reductions=reductions)])
+        for number, plan in ((2, dict(scope=SCOPE)), (3, purpose('exercise'))):
+            self.close(number, complete=True, plan=plan, changes=[change('a', 'keep', reductions=reductions)],
+                       incidents=[incident('R-1', 'reduction_regression'), incident('I-1', 'detected')],
+                       realized=saving(7000, 3.5, 3.75, f'claim {number}', [f'run-{number:03}/a']),
+                       summary=dict(defects=[DEFECT]))
+        self.close(4, incidents=[incident('R-1', 'reduction_regression')], summary=dict(defects=[DEFECT]))
+        # Only the run that saw the defect in real use can settle it there.
+        self.close(5, complete=True, plan=purpose('exercise'), summary=dict(defects=[dict(DEFECT, status='fixed')]))
+        for options in ({}, dict(quick=True)):
+            with self.subTest(options):
+                data = self.inspect(**options)
+                found, text = data['indicators'], '\n'.join(lines(data))
+                self.assertEqual((found['decisions']['counts']['deployed'], found['reductions']['tests']), (1, 1))
+                self.assertEqual((found['defects']['detected'], found['defects']['unresolved']), (None, ['D-1']))
+                self.assertEqual([(row['run'], row['earlier_reductions'], row['unclassified_reductions'])
+                                  for row in found['reductions']['regressions']], [('run-004', ['run-001'], ['run-002'])])
+                self.assertEqual([(row['evidence'], row['reason']) for row in found['unattributed']],
+                                 [('claim 2', 'unknown_purpose')])
+                self.assertEqual((found['realized_ms'], found['cost']['elapsed_ms']), (None, 5 * 900))
+                others = found['other_purposes']
+                self.assertEqual({kind: (row['decisions']['counts']['deployed'], row['defects']['unresolved'])
+                                  for kind, row in others.items()}, dict(exercise=(1, []), unknown=(1, ['D-1'])))
+                self.assertIn('목적 미기록 1회: 완료 1회 · 채택한 변경 1건', text)
+        self.assertIn('defect', self.runs()['run-004']['preserve'])
+
+    def test_a_saving_is_credited_only_to_a_change_named_with_its_run(self):
+        """A change ID repeats across runs, so a short one is never resolved by guessing."""
+        self.close(1, complete=True, changes=[change('a', 'keep')])
+        self.close(2, changes=[change('b', 'keep')])
+        self.close(3, complete=True, plan=purpose('exercise'), changes=[change('a', 'keep')])
+        for names, reason in ((['a'], 'short_changes'), (None, 'missing_changes'), (['run-002/b'], 'not_deployed'),
+                              (['run-003/a'], 'not_deployed'), (['run-009/a'], 'not_deployed'),
+                              (['run-001/a', 'run-002/b'], 'not_deployed'), (['run-001/a'], None)):
+            with self.subTest(names):
+                claim = saving(5000, 1, 4, 'week 1', names or ())
+                self.close(5, realized=claim if names else {key: claim[key] for key in claim if key != 'changes'})
+                data = self.inspect()
+                found = data['indicators']
+                self.assertEqual([row['reason'] for row in found['unattributed']], [reason] if reason else [])
+                self.assertEqual((found['realized_ms'], found['net']['net_ms']),
+                                 (None, None) if reason else (5000, 5000 - 3 * 900))
+                if reason == 'short_changes':
+                    self.assertEqual(found['unattributed'][0]['candidates'], ['run-001/a'])
+                    self.assertIn('가능한 변경 run-001/a', '\n'.join(lines(data)))
+
+        # Restating the same evidence with the run completes an old record, and another change contradicts it.
+        self.close(5, realized=saving(5000, 1, 4, 'week 1', ['a']))
+        self.close(6, realized=saving(5000, 1, 4, 'week 1'))
+        found = self.inspect()['indicators']
+        self.assertEqual((found['realized_ms'], found['unattributed'], found['realized_conflicts']), (5000, [], []))
+        self.close(7, complete=True, changes=[change('c', 'keep')])
+        self.close(6, realized=saving(5000, 1, 4, 'week 1', ['run-007/c']))
+        self.assertEqual(self.inspect()['indicators']['realized_conflicts'], ['week 1'])
+
+    def weekly(self, day, **options):
+        with mock.patch('operations.now', return_value=(START + timedelta(days=day)).isoformat()):
+            data = self.inspect(**options)
+        return data['weekly'], '\n'.join(lines(data))
+
+    def test_weeks_follow_real_operation_and_keep_three_kinds_of_time_apart(self):
+        """Day 0 is a Friday, so the first full week is that of days 3 to 9."""
+        reductions = {'unit::copy': dict(to='unit::pay', reason='same input')}
+        suite = dict(workload='all tests', elapsed_ms=300)
+        self.close(1, complete=True, changes=[change('a', 'keep', reductions=reductions)], summary=dict(
+            final_sample=suite, defects=[DEFECT]))
+        self.close(4, changes=[change('b', 'revert'), change('c', 'defer')], interruptions=1, resumes=1)
+        self.close(5, complete=True, plan=purpose('exercise'), changes=[change('x', 'keep')],
+                   incidents=[incident('X-1', 'detected')], summary=dict(final_sample=suite | dict(elapsed_ms=1)))
+        self.close(11, complete=True, changes=[change('b', 'keep')], resumes=1, realized=saving(5000, 1, 10, 'CI to day 10'),
+                   incidents=[incident('I-1', 'detected')], summary=dict(
+                       final_sample=suite | dict(elapsed_ms=200), defects=[dict(DEFECT, status='fixed')]))
+        self.close(18, incidents=[incident('R-1', 'reduction_regression'), incident('I-1', 'detected')])
+        found, text = self.weekly(20)
+        weeks = found['weeks']
+        self.assertEqual([week['partial'] for week in weeks], ['first', None, None, 'current'])
+        self.assertEqual([week['start'][:10] for week in weeks], ['2026-12-28', '2027-01-04', '2027-01-11', '2027-01-18'])
+        self.assertEqual(weeks[1]['maintenance_ms'], dict(operation=900, exercise=900, unknown=0, total=1800))
+        self.assertEqual([week['decisions']['deployed'] for week in weeks], [1, 0, 1, 0])
+        self.assertEqual([week['repeated'] for week in weeks], [0, 0, 1, 0])
+        self.assertEqual([(week['resumed'], week['recovered']) for week in weeks], [(0, 0), (1, 0), (1, 1), (0, 0)])
+        # The exercise detected nothing real, and the repeated report is not a second detection.
+        self.assertEqual([week['detected'] for week in weeks], [None, None, ['I-1'], None])
+        self.assertEqual([week['regressions'] for week in weeks], [None, None, None, ['R-1']])
+        self.assertEqual([week['defects'] for week in weeks[::2]],
+                         [dict(registered=['D-1'], fixed=[]), dict(registered=[], fixed=['D-1'])])
+        self.assertEqual([[row['median_ms'] for row in week['suites']] for week in weeks], [[300], [], [200], []])
+        measured = [[(row['saved_ms'], row['net_ms'], row['days']) for row in week['savings']] for week in weeks]
+        self.assertEqual(measured, [[], [(5000, 5000 - 3 * 900, 9.0)], [], []])
+        self.assertTrue(all(week['added_bytes'] for week in weeks))
+        self.assertEqual((found['long_term'], found['observed_weeks'], found['recent']), (False, 2, None))
+        self.assertTrue({'short_term', 'ci_latency'} <= {row['code'] for row in found['limits']})
+        self.assertIn('장기 추세를 판단하지 않음', text)
+        self.assertIn('| 2027-01-04 | 0 / 1 | 1,800 ms (연습 900 포함) |', text)
+
+        for number in (25, 32):
+            self.close(number, complete=True)
+        found, text = self.weekly(45)
+        self.assertEqual((found['long_term'], found['observed_weeks'], len(found['weeks'])), (True, 5, 8))
+        # Four full weeks end before the week under way: days 17 to 44. The last one recorded nothing.
+        recent = found['recent']
+        self.assertEqual((recent['observed'], recent['maintenance_ms'], recent['regressions'], recent['missed']), (3, 2700, 1, None))
+        self.assertIsNone(recent['net_ms'])
+        self.assertIn('최근 4주 (2027-01-18 ~ 2027-02-15, 운영 기록이 있는 주 3/4)', text)
+        self.assertIn('없는 주 2주', text)
+
+    def test_weeks_never_turn_unread_or_unpriced_runs_into_zero(self):
+        self.close(1, complete=True, changes=[change('a', 'keep')], incidents=[incident('I-1', 'missed')])
+        self.close(8, realized=saving(5000, 1, 7))
+        self.close(15, recorded=False)
+        self.run_files(16)
+        found, text = self.weekly(20)
+        self.assertEqual([week['unpriced'] for week in found['weeks']], [[], [], ['run-016'], []])
+        self.assertEqual([week['runs']['unknown'] for week in found['weeks']], [0, 0, 1, 0])
+        # The run that never closed began after this period, so it cannot change its balance.
+        self.assertEqual([row['net_ms'] for week in found['weeks'] for row in week['savings']], [5000 - 900])
+        self.assertIn('900 ms (목적 미기록 900 포함) (하한)', text)
+
+        found, _ = self.weekly(20, limit=3)
+        first = found['weeks'][0]
+        self.assertEqual((first['unread'], first['maintenance_ms']['total'], first['decisions']['deployed']), (['run-001'], 900, 1))
+        self.assertEqual([first[key] for key in ('missed', 'repeated', 'reduced_tests', 'suites', 'added_bytes')], [None] * 5)
+        self.assertEqual([week['savings'] for week in found['weeks']], [[]] * 4)
+        self.assertTrue({'partial_view', 'unread_runs', 'unattributed_savings'} <= {row['code'] for row in found['limits']})
+
+        # A quick view does not date the open run, so no balance is certain.
+        found, _ = self.weekly(20, quick=True)
+        self.assertEqual([row['net_ms'] for week in found['weeks'] for row in week['savings']], [None])
+        self.assertEqual({week['added_bytes'] for week in found['weeks']}, {None})
+        self.assertIn('unpriced_runs', [row['code'] for row in found['limits']])
 
     def test_samples_keep_cohorts_apart_and_count_attempts_that_never_closed(self):
         self.close(1, complete=True, plan=purpose('operation'), incidents=[incident('I-1', 'missed')])
@@ -533,7 +667,7 @@ class OperationsTest(unittest.TestCase):
                     data = self.inspect(**options)
                     self.assertEqual(data['selection']['recovery'], reason)
                     self.assertEqual(data['reads']['kinds']['history']['files'], 4 if reason == 'late' else 3)
-                    self.assertEqual(data['samples']['unknown']['closed'], 4 if reason == 'late' else 3)
+                    self.assertEqual(data['samples']['operation']['closed'], 4 if reason == 'late' else 3)
                     self.assertIn('종료 요약을 모두 읽었다', '\n'.join(lines(data)))
         self.assertTrue(self.runs()['run-000']['compressible'])
 
