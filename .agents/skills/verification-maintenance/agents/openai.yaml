@@ -1,0 +1,4 @@
+interface:
+  display_name: "Verification Maintenance"
+  short_description: "단위·통합·E2E와 형식·속성 검사를 최적화하고 전후 결과를 비교"
+  default_prompt: "$verification-maintenance 오늘 밤 다른 작업이 없으면 전체 검증을 유지보수해 줘. 반례를 재현해 검증 오류를 고치고 누락을 보강하며 중복 시험과 병목을 줄여 줘. 제품 결함은 수정 권한을 따로 맡긴 경우에만 고치고, 아니면 최소 재현 사례로 남겨 줘. 최적화 전후 비교 리포트를 전달해 줘."
