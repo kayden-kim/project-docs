@@ -42,6 +42,15 @@ def sampled(before, after, **changes):
                     after_samples=after) | changes
 
 
+def repaired(**changes):
+    row = defect(status='fixed') | changes
+    return dict(replay=dict(fingerprint='f', input_sha='i', rule='limit', regression=row['test'])) | row
+
+
+def conditions(**tests):
+    return {key: dict(tests=names) for key, names in tests.items()}
+
+
 def covered(layer, status, *tests):
     return dict(scenario='refund', layer=layer, status=status, tests=list(tests))
 
@@ -79,6 +88,50 @@ class PortfolioTest(unittest.TestCase):
         history = [run(1, candidates=[uncosted('held', status='defer')])]
         measured_later = analyze(run(2, candidates=[candidate('held')]), history)
         self.assertEqual((measured_later['candidates'], measured_later['deferrals'][0]['count']), ([], 2))
+
+    def test_proven_risk_orders_failures_and_gaps_without_crossing_kinds(self):
+        current = run(2, conditions=conditions(limit=['unit::limit', 'api::limit'], key=['api::key']), candidates=[
+            candidate('slow', frequency=900, tests=['unit::limit', 'api::limit', 'api::key']),
+            candidate('unlinked', 'gap', frequency=100),
+            candidate('unproven', 'gap', frequency=50, tests=['unit::a', 'unit::b', 'unit::c']),
+            candidate('sole', 'gap', tests=['api::key']),
+            candidate('proven', 'gap', tests=['unit::limit']),
+            candidate('failure', 'failure'),
+        ])
+        result = analyze(current, [run(1, defects=[repaired(test='unit::limit')])])
+        rows = {row['id']: row for row in result['candidates']}
+        self.assertEqual(list(rows), ['failure', 'proven', 'sole', 'unproven', 'unlinked', 'slow'])
+        self.assertEqual({name: (row['confirmed_defects'], row['unique_conditions']) for name, row in rows.items()}, {
+            'failure': (None, None), 'proven': (['D-1'], []), 'sole': ([], ['key']), 'unproven': ([], []),
+            'unlinked': (None, None), 'slow': (['D-1'], ['key', 'limit'])})
+        self.assertEqual((rows['slow']['daily_ms_per_defect'], rows['slow']['daily_ms_per_condition']), (90000, 45000))
+        self.assertIsNone(rows['unproven']['daily_ms_per_defect'])
+        report = markdown(result)
+        self.assertIn('확인한 결함 1개(D-1), 1개당 하루 실행 90,000 ms', report)
+        self.assertIn('- **unlinked**: 연결된 시험 기록이 없어 결함 검출과 고유 조건 미확인 · 하루 실행 10,000 ms', report)
+
+    def test_cost_candidates_compare_repeat_cost_before_evidence(self):
+        result = analyze(run(2, conditions={}, candidates=[
+            candidate('a-plain', tests=['unit::other']), candidate('proven', tests=['unit::limit']),
+            candidate('slower', frequency=2, tests=['unit::other']),
+            dict(id='uncosted', kind='cost', fingerprint='v1', status='open', reason='not measured', tests=['unit::limit']),
+        ]), [run(1, defects=[repaired(test='unit::limit')])])
+        self.assertEqual([row['id'] for row in result['candidates']], ['slower', 'proven', 'a-plain', 'uncosted'])
+        self.assertIsNone(result['candidates'][-1]['daily_ms_per_defect'])
+
+    def test_only_defects_reproduced_in_completed_earlier_runs_count_once(self):
+        history = [
+            run(1, defects=[repaired(), defect(id='no-replay', status='fixed'), defect(id='open')]),
+            run(2, complete=False, defects=[repaired(id='interrupted'), repaired(id='trial', status='verified_in_trial')]),
+            run(3, environment='linux', defects=[repaired(), repaired(
+                id='moved', test='e2e', replay=dict(fingerprint='g', input_sha='j', rule='limit', regression='checkout'))]),
+        ]
+        current = run(4, defects=[repaired(id='today')], candidates=[candidate('db', tests=['checkout'])])
+        row, = analyze(current, history)['candidates']
+        self.assertEqual((row['confirmed_defects'], row['unique_conditions']), (['D-1', 'moved'], None))
+        # An interrupted run proves neither a detection nor its absence.
+        row, = analyze(current, history[1:2])['candidates']
+        self.assertIsNone(row['confirmed_defects'])
 
     def test_unchanged_deferral_survives_reopening_attempts_until_conditions_change(self):
         history = [run(1, candidates=[candidate('db', status='defer', reason='shared server')]),
@@ -155,6 +208,32 @@ class PortfolioTest(unittest.TestCase):
         first = analyze(run(1, observations=observed(('first', 'failed'), ('retry', 'passed'))), [])
         self.assertEqual(first['tests'][0]['first_failure'], {'position': 1, 'mode': 'first'})
         self.assertIn('첫 실행 실패 → 재시도 통과', markdown(first))
+
+    def test_infrastructure_error_is_neither_a_failure_nor_cleared_by_a_pass(self):
+        for results, verdict in [
+            ([('first', 'error')], 'error'),
+            ([('first', 'error'), ('suite', 'passed')], 'error'),
+            ([('first', 'passed'), ('suite', 'error')], 'error'),
+            ([('first', 'skipped'), ('suite', 'error')], 'error'),
+            ([('first', 'expected_failure'), ('suite', 'error')], 'error'),
+            ([('first', 'error'), ('suite', 'failed')], 'failed'),
+            ([('first', 'failed'), ('retry', 'error'), ('retry', 'passed')], 'flaky'),
+        ]:
+            with self.subTest(results=results):
+                result = analyze(run(1, observations=observed(*results)), [])
+                self.assertEqual(result['tests'][0]['verdict'], verdict)
+                self.assertEqual(result['errors'], ['checkout'] if verdict == 'error' else [])
+                self.assertEqual(result['flaky'], ['checkout'] if verdict == 'flaky' else [])
+                self.assertEqual(result['tests'][0]['first_failure'] is None, verdict == 'error')
+
+        broken = run(2, observations=observed(('first', 'error')))
+        fixed = analyze(broken, [run(1, defects=[defect(status='fixed')])])
+        self.assertEqual((fixed['unresolved'], fixed['defects'][0]['action']), ([], None))
+        opened = analyze(broken, [run(1, defects=[defect()])])
+        self.assertIn('실행 환경을 복구', opened['defects'][0]['action'])
+        unseen = analyze(run(3), [broken])
+        self.assertEqual(unseen['tests'][0]['verdict'], 'unobserved')
+        self.assertIn('run-2: 실행 오류', markdown(unseen))
 
     def test_expected_failure_is_reported_and_never_resolves_a_defect(self):
         current = run(2, observations=observed(('first', 'expected_failure'), ('suite', 'skipped')))
@@ -272,6 +351,35 @@ class PortfolioTest(unittest.TestCase):
         self.assertIn('| no-investment | 50 | 20 | 1,000 | 미측정 | 계산 불가 |', report)
         self.assertEqual(analyze(run(2), [current])['savings'], [])
 
+    def test_operating_payback_needs_every_cost_and_an_uninterrupted_run(self):
+        before, after = [100, 104, 98], [50, 52, 49]
+        operating = dict(copy_ms=300, snapshot_ms=100, verify_ms=50, write_ms=20, history_ms=10, parse_ms=20)
+        uncopied = {key: value for key, value in operating.items() if key != 'copy_ms'}
+
+        def saving(name, **changes):
+            return sampled(before, after, **dict(id=name, frequency=20, investment_ms=2500) | changes)
+
+        result = analyze(run(1, measurements=[
+            saving('full', operating_ms=operating), saving('free-copy', operating_ms=operating | dict(copy_ms=0)),
+            saving('no-copy', operating_ms=uncopied), saving('no-data'),
+            saving('resumed', operating_ms=operating, resumed=True),
+            sampled(before, after, id='no-command', frequency=20, operating_ms=operating),
+            saving('unused', frequency=0, operating_ms=operating),
+        ]), [])
+        rows = {row['id']: row for row in result['savings']}
+        self.assertEqual({name: (row['operating_status'], row['payback_days'], row['operating_payback_days'])
+                          for name, row in rows.items()}, {
+            'full': ('measured', 2.5, 3.0), 'free-copy': ('measured', 2.5, 2.7), 'no-copy': ('partial', 2.5, None),
+            'no-data': ('missing', 2.5, None), 'resumed': ('resumed', None, None), 'no-command': ('partial', None, None),
+            'unused': ('measured', None, None)})
+        self.assertEqual((rows['no-copy']['operating_missing'], rows['no-command']['operating_missing']),
+                         (['copy_ms'], ['investment_ms']))
+        report = markdown(result)
+        self.assertIn('| full | 300 | 100 | 50 | 20 | 10 | 20 | 3,000 | 3.0 | 모두 측정 |', report)
+        self.assertIn('| no-copy | 미측정 | 100 | 50 | 20 | 10 | 20 | 계산 불가 | 계산 불가 | 일부 미측정: 사본 준비 |', report)
+        self.assertIn('| 운영 비용 기록 없음 |', report)
+        self.assertIn('| 중단 후 재개하여 계산하지 않음 |', report)
+
     def test_costs_remain_separate_and_only_compare_the_same_environment(self):
         result = analyze(run(3, elapsed_ms=7000, command_ms=3000), [run(1), run(2, environment='linux')])
         self.assertEqual(result['costs'], [dict(run='run-1', elapsed_ms=9000, command_ms=4000),
@@ -313,6 +421,13 @@ class PortfolioTest(unittest.TestCase):
             dict(measurements=[measured(10, 1, after_samples=[True])]),
             dict(measurements=[measured(10, 5, goal='repair')]), dict(measurements=[measured(10, 5, frequency=None)]),
             dict(measurements=[measured(10, 5, investment_ms=1.5)]),
+            dict(measurements=[measured(10, 5, resumed=1)]), dict(measurements=[measured(10, 5, operating_ms=None)]),
+            dict(measurements=[measured(10, 5, operating_ms=dict(review_ms=1))]),
+            dict(measurements=[measured(10, 5, operating_ms=dict(copy_ms=None))]),
+            dict(measurements=[measured(10, 5, operating_ms=dict(copy_ms=-1))]),
+            dict(measurements=[measured(10, 5, operating_ms=dict(copy_ms=float('nan')))]),
+            dict(candidates=[candidate('db', tests='unit::db')]), dict(candidates=[candidate('db', tests=[1])]),
+            dict(conditions=[]), dict(conditions={'limit': ['unit::limit']}), dict(conditions={'limit': {}}),
         ]:
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 analyze(run(2, **changes), [])

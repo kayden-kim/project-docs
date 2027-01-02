@@ -27,7 +27,7 @@ PLAN = dict(suites={'unit': dict(layer='unit', format='junit', command=['run']),
                     'rules': dict(layer='property', format='properties', command=['just'], result='.work/p.json')},
             coverage={'floor': dict(tests=[TEST]), 'copy': dict(tests=['unit::Cart.copy']),
                       'generated': dict(tests=[RULE]), 'retry': dict(tests=['go::shop::TestPay/retry'])})
-REPLAY = dict(rule='floor', input='case.json', repro=REPRO,
+REPLAY = dict(rule='floor', input='case.json', repro=REPRO, violation='negative charge',
               command=[sys.executable, '-B', 'replay.py', '{result}', '--case={input}'])
 CHANGE = dict(id='floor', goal='repair', files=['price.py'], replays={TEST: REPLAY})
 # Replays the recorded amounts through the price implementation of its own checkout.
@@ -38,7 +38,7 @@ total, amount = json.load(open(sys.argv[2].removeprefix('--case=')))
 failed = charge(total, amount) < 0
 with open(sys.argv[1], 'w') as report:
     report.write('<testsuite tests="1" failures="%d"><testcase classname="Cart" name="limit">%s</testcase></testsuite>'
-                 % (failed, '<failure/>' if failed else ''))
+                 % (failed, '<failure message="negative charge"/>' if failed else ''))
 sys.exit(failed)
 '''
 
@@ -51,13 +51,14 @@ def executed(spec, side, **fields):
     """The receipt that collect() returns for one replay of the default test."""
     return dict(suite='unit', side=side, command=spec['command'], format=spec['format'], interruption=None,
                 reused=False, code=int(side == 'before'),
+                violations={spec['tests'][0]: 'negative charge'} if side == 'before' else {},
                 cases={'Cart.limit': 'failed' if side == 'before' else 'passed'}) | fields
 
 
 def repaired(item=CHANGE, **fields):
     """An accepted repair with one recorded run per side."""
     row = dict(change=item, decision='keep', base='old', target='new', replays=[],
-               result=dict(before={TEST: 'failed'}, after={TEST: 'passed'}))
+               result=dict(before={TEST: 'failed'}, after={TEST: 'passed'}, violations={TEST: 'negative charge'}))
     for side, snapshot in (('before', 'old'), ('after', 'new')):
         for test, spec, witness in replay_specs(PLAN, item, {'case.json': 'sha'}):
             row['replays'].append(dict(test=test, side=side, witness=witness, run=executed(spec, side, tree=snapshot)))
@@ -135,7 +136,7 @@ class ReplayTest(unittest.TestCase):
     def test_javascript_name_filter_may_skip_other_tests_but_not_the_target(self):
         target, other = 'cart.test.ts::floor', 'cart.test.ts::copy'
         for kind in ('jest', 'vitest'):
-            spec = dict(command=['run'], format=kind, tests=[target])
+            spec = dict(command=['run'], format=kind, tests=[target], violation='negative charge')
             for side, verdict in [('before', 'failed'), ('after', 'passed'), ('final', 'passed')]:
                 for cases, accepted in [({target: verdict, other: 'skipped'}, True), ({target: 'skipped'}, False),
                                         ({target: verdict, other: 'passed'}, False), ({other: 'skipped'}, False)]:
@@ -175,11 +176,17 @@ class ReplayTest(unittest.TestCase):
     def test_regression_must_detect_the_defect_and_pass_after_the_fix(self):
         item = change(regression='unit::Cart.floor')
         passed = {'unit::Cart.floor': 'passed'}
-        verify_repairs(repaired(item, result=dict(before={TEST: 'failed'}, after={TEST: 'passed'} | passed)))
-        for before, after in [(passed, passed), ({}, {}), ({}, {'unit::Cart.floor': 'skipped'})]:
-            with self.subTest(before=before, after=after):
+        regression = 'unit::Cart.floor'
+        failed = {regression: 'failed'}
+        for before, after, reason in [(passed, passed, ''), ({}, passed, ''), ({}, {}, ''),
+                                      (failed, {}, 'negative charge'), (failed, passed, 'database offline'),
+                                      ({regression: 'error'}, passed, 'negative charge')]:
+            with self.subTest(before=before, after=after, reason=reason):
                 self.rejects(verify_repairs, repaired(item, result=dict(
-                    before={TEST: 'failed'} | before, after={TEST: 'passed'} | after)))
+                    before={TEST: 'failed'} | before, after={TEST: 'passed'} | after,
+                    violations={TEST: 'negative charge', regression: reason})))
+        verify_repairs(repaired(item, result=dict(before={TEST: 'failed'} | failed, after={TEST: 'passed'} | passed,
+                                                  violations={TEST: 'negative charge', regression: 'negative charge'})))
 
     def test_defect_is_verified_only_by_its_own_reproduction(self):
         mine = dict(id='D-1', test=TEST, repro=REPRO, status='verified_in_trial')

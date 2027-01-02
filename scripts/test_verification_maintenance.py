@@ -62,7 +62,7 @@ REDUCE = dict(id='duplicate', goal='simplify', files=['checks.py'], change='remo
               reductions={DUP: dict(to=LIMIT, reason='same 10 minus 12 and zero check')})
 REVIEW = {'floor': dict(status='direct', tests=[LIMIT], evidence='10 minus 12 still checks zero')}
 REPAIR = dict(id='repair', goal='repair', files=['price.py'], change='enforce zero floor',
-              replays={t: dict(rule='floor', input='cart.json', repro='charge(10,12)',
+              replays={t: dict(rule='floor', input='cart.json', repro='charge(10,12)', violation='charge outside allowed bound',
                                command=[sys.executable, '-B', 'reproduce.py', '{result}', '{input}', t.split('::')[1]])
                        for t in [LIMIT, DUP]})
 REPRODUCE = '''import json
@@ -71,7 +71,7 @@ from pathlib import Path
 from price import charge
 output, source, test = sys.argv[1:]
 failed = charge(*json.loads(Path(source).read_text())) != 0
-body = '<failure/>' if failed else ''
+body = '<failure message="charge outside allowed bound"/>' if failed else ''
 Path(output).write_text(f'<testsuite tests="1" failures="{int(failed)}"><testcase name="{test}">{body}</testcase></testsuite>')
 sys.exit(int(failed))
 '''
@@ -162,6 +162,121 @@ class MaintenanceTest(unittest.TestCase):
         self.assertFalse(analysis['unresolved'])
         self.assertNotIn(LIMIT, analysis['flaky'])
 
+    def test_adding_a_regression_requires_the_same_violation_with_only_the_test_on_the_defect(self):
+        (self.project / 'price.py').write_text('def charge(total, amount):\n    return total - amount\n')
+        red = self.root / 'red'
+        shutil.copytree(self.project, red)
+        check = CHECKS + '\ndef exact_floor():\n    assert charge(10, 12) == 0\n'
+        for root in (red, self.trial):
+            (root / 'checks.py').write_text(check)
+        change = deepcopy(REPAIR)
+        change['files'].append('checks.py')
+        change['replays'][LIMIT]['regression'] = 'unit::Cart.exact_floor'
+        self.cli('start', PLAN)
+        self.cli('before', change)
+        self.cli('after', self.trial, expected=1)
+        self.cli('after', self.trial, extra=('--red', str(self.trial)), expected=1)
+        self.cli('after', self.trial, extra=('--red', str(red)))
+        self.cli('accept', {'floor': REVIEW['floor'] | dict(tests=[LIMIT, DUP])})
+        for name in change['files']:
+            shutil.copyfile(self.trial / name, self.project / name)
+        self.cli('finish')
+        self.cli('check')
+        record = read(self.out / 'repair/comparison.json')
+        self.assertEqual(record['red_runs'][0]['violations']['Cart.exact_floor'], 'charge outside allowed bound')
+        self.assertEqual(record['result']['after']['unit::Cart.exact_floor'], 'passed')
+
+    def test_execution_errors_and_unrelated_assertions_cannot_prove_a_repair(self):
+        (self.project / 'price.py').write_text('def charge(total, amount):\n    return total - amount\n')
+        for run, marker in [('setup', 'error message="charge outside allowed bound"'),
+                            ('unrelated', 'failure message="different assertion"')]:
+            (self.project / 'reproduce.py').write_text(REPRODUCE.replace('failure message="charge outside allowed bound"', marker))
+            self.cli('start', PLAN, run=run)
+            self.cli('before', REPAIR, run=run, expected=1)
+            self.cli('reject', 'not a counterexample', run=run, expected=1)
+            self.cli('close', 'fix test setup', run=run, expected=1)
+            report = read(self.out.parent / run / 'repair/comparison.json')
+            self.assertEqual(report['decision'], 'revert')
+            self.assertFalse(report['runs'])
+            receipt = report['replays'][0]['run']
+            self.assertEqual(receipt['cases']['Cart.limit'], 'error' if run == 'setup' else 'failed')
+            self.assertNotEqual(receipt.get('violations', {}).get('Cart.limit'), REPAIR['replays'][LIMIT]['violation'])
+
+    def test_rejected_trial_pass_does_not_clear_a_product_failure(self):
+        (self.project / 'price.py').write_text('def charge(total, amount):\n    return total - amount\n')
+        self.cli('start', PLAN)
+        self.cli('before', REPAIR)
+        self.cli('after', self.trial)
+        self.cli('reject', 'unapproved behavior', expected=1)
+        self.cli('close', 'handoff', expected=1)
+        self.cli('start', PLAN, run='next')
+        tests = read(self.out.parent / 'next/summary.json')['analysis']['tests']
+        previous = {row['test']: row['previous']['verdict'] for row in tests}
+        self.assertEqual(previous, {LIMIT: 'failed', DUP: 'failed'})
+
+    def test_dropping_one_protected_condition_is_visible_even_when_both_shared_the_same_test(self):
+        original = deepcopy(PLAN)
+        original['coverage']['negative'] = dict(original['coverage']['floor'], observe='negative value rejected')
+        self.cli('start', original)
+        self.cli('finish')
+        self.cli('check')
+        self.cli('start', PLAN, run='narrow')
+        self.cli('finish', run='narrow', expected=1)
+        report = read(self.out.parent / 'narrow/summary.json')
+        self.assertFalse(report['ready'])
+        self.assertIn('negative', report['status'])
+        self.cli('close', 'missing approval', run='narrow', expected=1)
+        self.cli('start', PLAN | dict(condition_approvals={'negative': 'decision 101'}), run='approved')
+        self.cli('finish', run='approved')
+        self.cli('check', run='approved')
+
+    def test_gate_rechecks_the_same_final_run_without_executing_the_command_twice(self):
+        for run, case, code in [('ok', 'Cart.limit', 0), ('missing', 'Cart.missing', 1)]:
+            step = dict(kind='tests', format='junit', tests=[case], command=PLAN['suites']['unit']['command'])
+            self.cli('start', PLAN | dict(required={'gate': step}), run=run)
+            self.cli('finish', run=run, expected=code)
+            self.cli('check', run=run, expected=code)
+            report = read(self.out.parent / run / 'summary.json')
+            last = report['finals'][-1]
+            self.assertEqual(last['shared'], {'gate': 'unit'})
+            self.assertEqual([r['suite'] for r in last['runs']], ['unit'])
+            self.assertEqual(report['complete'], not code)
+            if code:
+                self.assertIn(case, report['status'])
+
+    def test_two_independent_defects_need_two_reproductions_and_a_clean_final_suite(self):
+        # The two product paths share a runner but have disjoint observation conditions.
+        plan = deepcopy(PLAN)
+        plan['coverage']['floor']['tests'] = [LIMIT]
+        plan['coverage']['second'] = dict(scenario='checkout:02', layer='unit', observe='zero after second charge', tests=[DUP])
+        plan['known_failures'] = {DUP: 'charge outside allowed bound'}
+        second = self.root / 'second'
+        shutil.copytree(self.trial, second)
+        for root in (self.project, self.trial, second):
+            (root / 'checks.py').write_text(CHECKS.replace('duplicate():\n    assert charge(10, 12)',
+                                                           'duplicate():\n    assert charge(11, 12)'))
+            (root / 'second.json').write_text('[11,12]')
+        (self.project / 'price.py').write_text('def charge(total, amount):\n    return total - amount\n')
+        (self.trial / 'price.py').write_text('def charge(total, amount):\n    return 0 if total == 10 else total - amount\n')
+        self.cli('start', plan)
+        self.cli('before', REPAIR | dict(replays={LIMIT: REPAIR['replays'][LIMIT]}))
+        self.cli('after', self.trial)
+        self.cli('accept', REVIEW)
+        first = read(self.out / 'repair/comparison.json')
+        self.assertEqual(first['result']['outstanding'], plan['known_failures'])
+        self.assertEqual(first['result']['after'][DUP], 'failed')
+        self.cli('finish', expected=1)
+        replay = REPAIR['replays'][DUP] | dict(rule='second', input='second.json', repro='charge(11,12)')
+        self.cli('before', REPAIR | dict(id='second', replays={DUP: replay}))
+        self.cli('after', second)
+        self.cli('accept', REVIEW | dict(second=dict(status='direct', tests=[DUP], evidence='11 minus 12 is zero')))
+        shutil.copyfile(second / 'price.py', self.project / 'price.py')
+        self.cli('finish')
+        self.cli('check')
+        final = read(self.out / 'summary.json')['finals'][-1]
+        self.assertEqual([item['test'] for item in final['replays']], [LIMIT, DUP])
+        self.assertEqual(final['runs'][0]['cases'], {'Cart.limit': 'passed', 'Cart.duplicate': 'passed'})
+
     def test_confirmed_coverage_survives_an_interruption_but_not_a_different_assertion(self):
         self.cli('start', PLAN)
         self.cli('before', REDUCE)
@@ -181,6 +296,7 @@ class MaintenanceTest(unittest.TestCase):
         for key, status in [('again', 'direct'), ('changed', 'partial')]:
             if key == 'changed':
                 plan['coverage']['floor']['observe'] = 'discount refused with a specific code'
+                plan['condition_approvals'] = {'floor': 'approved new rejection code'}
             self.cli('start', plan, run=key)
             self.cli('finish', run=key)
             self.cli('check', run=key)
@@ -446,7 +562,7 @@ class ComparisonTest(unittest.TestCase):
                    candidate={'id': 'limit', 'frequency': 10},
                    result=dict(coverage=PLAN['coverage'], after=cases, times={'before': [100]*3, 'after': [50]*3}))
         final = self.batch('final', 60, cases, tree='after', sequence=8)
-        state = dict(id='trial', changes=[row], plan=PLAN, started='2027-01-01T00:00:00+00:00',
+        state = dict(id='trial', changes=[row], plan=PLAN, initial='before', started='2027-01-01T00:00:00+00:00',
                      updated='2027-01-01T01:00:00+00:00', complete=True, finals=[{'runs': final}], machine=[],
                      cost={}, probes=[], defects=[], candidates=[])
         item = estimate_savings(summarize_run(state))[0]

@@ -109,6 +109,16 @@ def expand_required(plan):
             for name, spec in _steps(plan['required'])]
 
 
+def shared_steps(plan):
+    """A gate may judge the same final receipt, never a prior attempt or a different output."""
+    def identity(spec):
+        return tuple(spec['command']), spec.get('format'), spec.get('result')
+
+    suites = {identity(spec): name for name, spec in plan['suites'].items()}
+    return {name: suites[identity(spec)] for name, spec in expand_required(plan)
+            if spec['kind'] != 'command' and identity(spec) in suites}
+
+
 def _runner_issue(spec, row):
     if not spec['completion']:
         if row['inventory_hash']:

@@ -10,7 +10,7 @@ import unittest
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / '.agents/skills/verification-maintenance/scripts'))
-from comparison import baseline_issues, check_outcomes, evaluate, problem, render, validate_coverage
+from comparison import baseline_issues, check_outcomes, evaluate, problem, render, repair_outcome, validate_coverage
 
 
 LIMIT = 'unit::Cart.limit'
@@ -91,6 +91,17 @@ class OutcomeTest(unittest.TestCase):
                     suite_run(failed | {'Cart.known_gap': 'failed'}, code=1)]:
             with self.subTest(run=run):
                 self.assertIsNotNone(check_outcomes(PLAN, run, repair=True))
+
+    def test_a_go_parent_can_only_inherit_the_known_subtest_failure(self):
+        case = 'shop/cart::TestPay/again'
+        parent = 'shop/cart::TestPay'
+        known = {'go::' + case: 'amount mismatch'}
+        plan = dict(known_failures=known)
+        run = suite_run({case: 'failed', parent: 'failed'}, suite='go', format='go', code=1,
+                        violations={case: 'amount mismatch'})
+        self.assertIsNone(repair_outcome(plan, run, known))
+        run['violations'][parent] = 'another defect'
+        self.assertIn(parent, repair_outcome(plan, run, known))
 
     def test_exceptions_apply_only_to_the_suites_that_ran(self):
         plan = PLAN | dict(exceptions=EXCEPTIONS | {'browser::pay': dict(status='skipped', reason='no sandbox')})

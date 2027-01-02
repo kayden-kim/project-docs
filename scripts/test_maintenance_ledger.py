@@ -179,7 +179,7 @@ class HistoryTest(unittest.TestCase):
         self.close(1)
         self.index.unlink()
         data = json.loads(self.source(1).read_text(encoding='utf-8'))
-        for changes in (dict(complete=True), dict(scope='other'), dict(version=3)):
+        for changes in (dict(complete=True), dict(scope='other'), dict(version=999)):
             with self.subTest(changes):
                 self.source(1).write_text(json.dumps(data | changes), encoding='utf-8')
                 with self.assertRaises(ValueError):

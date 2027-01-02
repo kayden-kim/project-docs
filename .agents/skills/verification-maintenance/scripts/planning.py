@@ -35,7 +35,8 @@ DECISIONS = {
     'permissions': '수정할 시험·제품 경로, 제품 수정 승인과 보호 경로 입력. 생략하면 관찰만 허용',
     'impact': '경로마다 호출자까지 포함해 영향받는 묶음을 모두 입력. 생략하면 변경마다 전체 묶음 실행',
     'exceptions': '직접 통과가 아니어도 미리 인정할 검사별 판정과 근거 입력. 생략하면 모두 통과해야 함'}
-SOURCE = {'scope', 'conditions', 'suites', 'required', 'inventory', 'scenarios', *DECISIONS}
+SOURCE = {'scope', 'conditions', 'suites', 'required', 'inventory', 'scenarios', 'condition_approvals',
+          'known_failures', *DECISIONS}
 SUITE = {'layer', 'format', 'report', 'command', 'result'}
 # Requirements of the rule inventory, named after the workload that has to meet them.
 FLOORS = {'required_classes': 'class_hits', 'required_states': 'state_hits', 'required_test_classes': 'test_class_hits',
@@ -195,7 +196,7 @@ class Draft:
                 unknown.append(name)
                 continue
             suite, test, status = found[0]
-            if item['status'] != ('not_run' if status == 'skipped' else status):
+            if item['status'] != ('not_run' if status in ('skipped', 'error') else status):
                 conflicts.append(test)
             for tag in tags:
                 linked.setdefault((self.suites[suite]['layer'], tag), set()).add(test)
@@ -254,6 +255,7 @@ class Draft:
             if self.source.get(field) is None:
                 self.note(field, reason)
         plan = {key: self.source.get(key) for key in ('scope', 'conditions')}
+        plan.update({key: self.source[key] for key in ('condition_approvals', 'known_failures') if key in self.source})
         plan.update(suites=self.suites, required=self.source.get('required'), protected=sorted(self.protected),
                     coverage=self.coverage)
         if self.minimums:

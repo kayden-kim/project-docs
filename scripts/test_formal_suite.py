@@ -151,6 +151,17 @@ class Rule(unittest.TestCase):
         self.assertEqual((result['status'], result['collected']), ('passed', 2), result)
         self.assertFalse({'test_ids', 'test_ns'} & result.keys(), result)
 
+    def test_only_an_unambiguous_assertion_can_identify_a_counterexample(self):
+        bad = self.module('test_bad', FAILING)
+        good = self.module('test_good', PASSING.replace('report(cases=1)', 'pass'))
+        other = self.module('test_other', FAILING.replace('1, 2', '3, 4'))
+        for args in [(bad,), ('--suite', bad, good)]:
+            result, _, _ = self.run_adapter(*args)
+            self.assertEqual(result['replay'], 'test_bad.py::Broken.test_violation\nAssertionError: 1 != 2')
+        result, _, _ = self.run_adapter('--suite', bad, other)
+        self.assertEqual(result['status'], 'failed')
+        self.assertNotIn('replay', result)
+
     def test_a_module_that_did_not_run_cannot_pass_and_cannot_hide_a_violation(self):
         good = self.module('test_good', PASSING)
         violation = self.module('test_violation', FAILING)

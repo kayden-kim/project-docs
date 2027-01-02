@@ -47,7 +47,7 @@ def validate_plan(plan):
     text(plan['scope'])
     text(plan['conditions'])
     if plan.keys() - {'scope', 'conditions', 'suites', 'required', 'protected', 'coverage', 'minimums',
-                      'permissions', 'impact', 'exceptions'}:
+                      'permissions', 'impact', 'exceptions', 'known_failures', 'condition_approvals'}:
         raise ValueError('초안과 미확인 항목을 검토하고 실행 계획의 필드만 제출하세요.')
     if not plan['suites'] or not isinstance(plan['suites'], dict) or not isinstance(plan['required'], dict):
         raise ValueError('최소 한 묶음과 추가 필수 명령 목록이 필요합니다.')
@@ -67,6 +67,17 @@ def validate_plan(plan):
     validate_required(plan)
     validate_coverage(plan)
     validate_scope(plan)
+    for field in ('known_failures', 'condition_approvals'):
+        entries = plan.get(field, {})
+        if not isinstance(entries, dict):
+            raise ValueError(f'{field}: ID별 근거가 필요합니다.')
+        for key, value in entries.items():
+            text(key)
+            text(value)
+            if field == 'known_failures':
+                layer(plan, key)
+                if key in plan.get('exceptions', {}) or not any(key in row['tests'] for row in plan['coverage'].values()):
+                    raise ValueError(f'{key}: 관찰 조건에 연결된 실제 실패만 분리할 수 있습니다.')
 
 
 def validate_change(plan, item):
@@ -105,8 +116,8 @@ def environment():
 
 def snapshot(root, state):
     start = time.perf_counter()
-    revision, files = observe(root)
-    if revision != state['revision'] or environment() != state['machine']:
+    revision, files = observe(root, stats=state['cost'])
+    if revision != state.setdefault('revision', revision) or environment() != state['machine']:
         raise ValueError('기준 버전 또는 실행 환경이 달라졌습니다.')
     state['cost']['snapshot_ms'] += round((time.perf_counter() - start) * 1000, 3)
     state['cost']['snapshots'] += 1
@@ -180,6 +191,8 @@ def collect(folder, state, root, name, spec, side, warmup=False):
                    cases={}, workload={}, reused=False, files={})
     try:
         receipt.update(execute(spec['command'], root, output, log, budget(state, folder, final), folder / 'STOP'))
+        if receipt['interruption']:
+            state['interruptions'] = state.get('interruptions', 0) + 1
         if not receipt['interruption'] and 'format' in spec:
             started = time.perf_counter()
             if result == 'stdout':
@@ -223,7 +236,7 @@ def verify_raw(folder, row):
         parsed = parse_results(row['format'], output, row['cwd'])
         if row['format'] in RUNNER:
             parsed.update(runner_metadata(output, 'completion.json' in row['files']))
-        if any(row[k] != v for k, v in parsed.items()):
+        if any(row.get(key) != parsed.get(key) for key in parsed.keys() | {'timings', 'violations'}):
             raise ValueError('신고한 검사 결과와 원본 판정 불일치')
 
 

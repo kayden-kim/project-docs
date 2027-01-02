@@ -8,15 +8,15 @@ complete run of each environment, every change of a defect, the deferrals in for
 An archive is written before the index, so an interrupted close leaves an unlisted archive that the next read adds.
 """
 
-from comparison import text
+from comparison import ids, layer, text
 from evidence import digest, now, read, write
 from gates import identifier
 from portfolio import PROBLEMS, group_observations, judge
 
 
 # Journals and archives. Version 1 archives stay readable, but they never recorded a coverage attestation.
-VERSION = 2
-INDEX = 1
+VERSION = 3
+INDEX = 2
 RECENT = 30
 HEADER = ('id', 'environment', 'started', 'elapsed_ms', 'command_ms', 'complete')
 # `auto:` is reserved. Without the scheme it is a version 1 fingerprint of the whole tree, which cannot be compared.
@@ -54,7 +54,7 @@ def _archived(path, scope):
     """Return (record, seal) of one verified archive."""
     item = read(path)
     version = item.get('version') if isinstance(item, dict) else None
-    if type(version) is not int or version not in (1, VERSION):
+    if type(version) is not int or version not in (1, 2, VERSION):
         raise ValueError(f'{path}: 이력 형식이 다릅니다. 작성한 버전의 도구로 확인하세요.')
     seal, summary = item.pop('digest'), item['summary']
     if (path.resolve() != path or item['id'] != path.stem or item['scope'] != scope or summary['id'] != item['id']
@@ -62,7 +62,9 @@ def _archived(path, scope):
         raise ValueError(f'{path}: 이력 요약의 범위·ID·내용 불일치')
     complete = item['complete'] is True
     attested = summary.get('attestations', {}) if complete and version > 1 else {}
-    return dict(summary, complete=complete, attestations=attested, observations=_verdicts(summary)), seal
+    # Old journals pooled product and rejected trial observations. Do not carry a trial pass forward.
+    observations = _verdicts(summary) if version == VERSION else []
+    return dict(summary, complete=complete, attestations=attested, observations=observations), seal
 
 
 def _compact(records):
@@ -233,19 +235,46 @@ def select_candidate(state, change, base):
                          f'새 근거를 후보 ID {twin}에 기록하고 candidate로 지정하세요.')
     if any(item['candidate']['id'] == name and item['decision'] == 'keep' for item in state['changes']):
         raise ValueError(f'{name}: 이미 채택한 후보입니다.')
+    if 'tests' not in row:
+        identified = set(change.get('replays', {})) | set(change.get('reductions', {}))
+        identified.update(test for tests in change.get('add', {}).values() for test in tests)
+        if identified:
+            row = dict(row, tests=sorted(identified))
     return dict(row, basis=basis)
 
 
 def update_notes(state, notes):
-    if not isinstance(notes, dict) or not notes or notes.keys() - {'candidates', 'defects'}:
-        raise ValueError('수동 기록은 후보와 결함에만 허용됩니다.')
+    if not isinstance(notes, dict) or not notes or notes.keys() - {'candidates', 'defects', 'incidents', 'realized'}:
+        raise ValueError('수동 기록은 후보·결함과 별도 운영 근거에만 허용됩니다.')
     changes = {}
     for field, rows in notes.items():
+        if field == 'realized':
+            if (field in state or not isinstance(rows, dict) or rows.keys() != {'saved_ms', 'evidence'}
+                    or type(rows['saved_ms']) is not int):
+                raise ValueError('실제 절감량은 독립된 근거와 함께 한 번만 기록합니다.')
+            text(rows['evidence'])
+            changes[field] = rows
+            continue
+        if field == 'incidents':
+            existing = state.get(field, [])
+            if not isinstance(rows, list) or not rows:
+                raise ValueError('확인한 운영 사건과 근거를 지정하세요.')
+            for incident in rows:
+                if (not isinstance(incident, dict) or incident.keys() != {'id', 'outcome', 'evidence'}
+                        or incident['outcome'] not in ('detected', 'missed', 'reduction_regression')):
+                    raise ValueError('운영 사건별 검출·미검출·축소 후 회귀와 근거가 필요합니다.')
+                text(incident['evidence'])
+            ids([item['id'] for item in existing + rows])
+            changes[field] = existing + rows
+            continue
         keys = {identifier(row['id']) if field == 'candidates' else text(row['id']) for row in rows}
         if len(keys) != len(rows):
             raise ValueError(f'{field}: 중복 ID')
         if field == 'candidates':
             for row in rows:
+                if 'tests' in row:
+                    for test in ids(row['tests']):
+                        layer(state['plan'], test)
                 if row['status'] not in ('open', 'defer') or text(row['fingerprint']).startswith('auto:'):
                     raise ValueError('후보에 직접 기록할 수 있는 상태는 open, defer입니다. auto:는 예약 지문입니다.')
                 if row['status'] == 'open' and any(r['id'] == row['id'] and r['fingerprint'] == row['fingerprint']

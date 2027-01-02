@@ -180,6 +180,8 @@ $verification-maintenance 다른 작업이 없으면 내일 오전 6시(한국 �
 
 `--finish`가 최종 검사에 성공해도 격리 사본의 수정은 미확정이다. 원본 프로젝트 루트에서 `python <스킬 경로>/scripts/report.py <실행 ID> --check`까지 통과해야 완료된다. `.work/reports/verification-maintenance/<실행 ID>/summary.md`에서 남은 위험, 첫 실패와 재시도, 보류 이유, 실제 실행 비용과 예상 절감 시간을 확인한다. [중단과 이력](.agents/skills/verification-maintenance/references/optimization.md#중단과-이력)은 유지보수 작업에만 적용한다.
 
+실행 오류는 반례가 아니다. 새 회귀 시험은 수정 전 제품에 시험만 추가한 `--red` 사본에서도 같은 위반을 검출해야 한다. 보호 조건의 소실은 시험 수가 같아도 완료를 막는다. [운영·보관 현황](.agents/skills/verification-maintenance/references/optimization.md#운영과-보관)은 `--operations`로 확인한다. 실험 비용과 실제 검출, 기각한 사본과 원본의 결과를 구분하며 파일을 삭제하지 않는다.
+
 ## 형식 검증 적용
 
 **평소에는 일반 테스트와 프로젝트의 필수 검사만 실행한다.** 형식 검증과 속성 검사는 따로 선택할 수 있다. 입력 조합이나 경계값을 놓치기 쉽다면 속성 검사를, 동시 요청이나 장애 복구 순서가 중요하다면 형식 검증을 제안한다. [위험 수준](docs/how-to/AGENTS.md#검증-도입-수준)만으로 검사를 추가하거나 실행하지 않는다.

@@ -26,20 +26,25 @@ def javascript(*items, name='/work/app/a.test.ts', status='passed', **summary):
 
 
 def playwright(*tests, **changes):
-    """One describe block. Each test is a title, project, outcome, the status of every attempt and the expected one."""
+    """One describe block. Each test is a title, project, outcome, its attempts and the expected status.
+
+    An attempt is a status, or its whole result.
+    """
     stats = {name: sum(test[2] == name for test in tests) for name in ('expected', 'unexpected', 'flaky', 'skipped')}
     specs = [{'title': title, 'file': 'pay.spec.ts', 'tests': [{
         'projectName': project, 'status': outcome, 'expectedStatus': expected[0] if expected else 'passed',
-        'results': [{'status': status, 'retry': retry} for retry, status in enumerate(attempts)]}]}
+        'results': [{'retry': retry, **(attempt if isinstance(attempt, dict) else {'status': attempt})}
+                    for retry, attempt in enumerate(attempts)]}]}
         for title, project, outcome, attempts, *expected in tests]
     return {'config': {'shard': None}, 'errors': [], 'stats': stats,
             'suites': [{'title': 'pay.spec.ts', 'specs': [], 'suites': [{'title': 'pay', 'specs': specs}]}], **changes}
 
 
 def go(*events):
-    """Each event is an action, a package and optionally a test and its output."""
+    """Each event is an action, a package and optionally a test, its output and a dict of other fields."""
     return '\n'.join(json.dumps({key: value for key, value in zip(('Action', 'Package', 'Test', 'Output'), event)
-                                 if value is not None}) for event in events)
+                                 if value is not None and not isinstance(value, dict)}
+                                | (event[-1] if isinstance(event[-1], dict) else {})) for event in events)
 
 
 def receipt(kind, checks):
@@ -70,8 +75,26 @@ class ReaderTest(unittest.TestCase):
 
     def cases(self, kind, report):
         result = self.parse(kind, report)
-        self.assertEqual(result, {'cases': result['cases'], 'workload': {}, 'reused': False})
+        self.assertEqual((result['workload'], result['reused']), ({}, False))
         return result['cases']
+
+    def judged(self, kind, report, root=None):
+        """The verdict and violation of each test."""
+        result = self.parse(kind, report, root)
+        violations = result.get('violations', {})
+        failed = {test for test, status in result['cases'].items() if status == 'failed'}
+        self.assertLessEqual(violations.keys(), failed)
+        return {test: (status, violations.get(test)) for test, status in result['cases'].items()}
+
+    def junit(self, *failures):
+        """One test for each element, named by its position."""
+        rows = ''.join(f'<testcase classname="A" name="{index}">{body}</testcase>'
+                       for index, body in enumerate(failures))
+        found = self.judged('junit', f'<testsuite>{rows}</testsuite>')
+        return [found[f'A.{index}'] for index in range(len(failures))]
+
+    def timings(self, kind, report):
+        return self.parse(kind, report).get('timings', {})
 
     def rejected(self, kind, **reports):
         for name, report in reports.items():
@@ -91,14 +114,106 @@ class ReaderTest(unittest.TestCase):
             <testcase classname="shop.Cart" name="later"><skipped/></testcase>
             <testcase classname="shop.Cart" name="sync"><flakyFailure/></testcase>
             <testcase classname="shop.Disabled" name=""><skipped/></testcase></testsuite></testsuites>'''), {
-                'shop.Cart.adds': 'passed', 'shop.Cart.price': 'failed', 'shop.Cart.store': 'failed',
+                'shop.Cart.adds': 'passed', 'shop.Cart.price': 'failed', 'shop.Cart.store': 'error',
                 'shop.Cart.later': 'skipped', 'shop.Cart.sync': 'flaky', 'shop.Disabled': 'skipped'})
         # Gradle writes one test case for each attempt.
         self.assertEqual(self.cases('junit', '''<testsuite tests="2" failures="1">
             <testcase classname="A" name="t"><failure/></testcase><testcase classname="A" name="t"/></testsuite>'''),
             {'A.t': 'flaky'})
         self.assertEqual(self.cases('junit', '<testsuites errors="1"><testsuite name="setup" errors="1"><error/>'
-                                             '</testsuite></testsuites>'), {'setup': 'failed'})
+                                             '</testsuite></testsuites>'), {'setup': 'error'})
+
+    def test_junit_errors_are_never_violations(self):
+        # A failure of the suite itself is no verdict about a test either.
+        self.assertEqual(self.judged('junit', '''<testsuites><testsuite name="setup"><failure message="no database"/>
+            </testsuite><testsuite name="s"><testcase classname="A" name="t"/></testsuite></testsuites>'''),
+            {'A.t': ('passed', None), 'setup': ('error', None)})
+        self.assertEqual(self.junit('<error message="AssertionError: 1 != 2"/>',
+                                    '<failure message="1 != 2"/><error message="teardown"/>',
+                                    '<failure message="1 != 2"/><skipped type="todo"/>'),
+                         [('error', None), ('error', None), ('skipped', None)])
+        # pytest writes the teardown error of a failed test as a second record. The failure stays proven.
+        report = '''<testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="1" tests="1">
+            <testcase classname="a" name="t" time="0.021"><failure message="assert 1 == 3"/></testcase>
+            <testcase classname="a" name="t" time="0.030"><error message="failed on teardown"/></testcase>
+            </testsuite></testsuites>'''
+        self.assertEqual(self.judged('junit', report), {'a.t': ('failed', 'assert 1 == 3')})
+        self.assertEqual(self.timings('junit', report), {'a.t': {'duration_ms': 51.0}})
+        # A class that failed as a whole has no test that refuted anything.
+        self.assertEqual(self.judged('junit', '<testsuite><testcase classname="A" name=""><failure message="x"/>'
+                                              '</testcase></testsuite>'), {'A': ('failed', None)})
+
+    def test_junit_violations_are_what_the_report_says(self):
+        for failure, violation in (
+                ('<failure message=" negative balance "/>', 'negative balance'),
+                ('<failure message="AssertionError: price&#10;assert 1 == 2"/>', 'AssertionError: price'),
+                ('<failure message="ValueError: x">stack</failure>', 'ValueError: x'),
+                ('<failure type="AssertionError"/>', None),
+                ('<failure>\n  java.lang.AssertionError: lost\n\tat shop.Cart.add(Cart.java:3)</failure>',
+                 'java.lang.AssertionError: lost'),
+                ('<failure>Traceback (most recent call last):\n  File "/w/test_a.py", line 3, in test\n'
+                 '    self.assertEqual(1, 2)\nAssertionError: 1 != 2</failure>', 'AssertionError: 1 != 2'),
+                # GoogleTest puts the position first, and the values below.
+                ('<failure message="/w/cart_test.cc:10&#10;Expected equality of these values:&#10;  total&#10;'
+                 '    Which is: 3&#10;  4" type=""/>', 'Expected equality of these values: total Which is: 3 4'),
+                # cargo-nextest names only the position in the message.
+                ('<failure message="thread \'t\' (71) panicked at src/lib.rs:5:9" '
+                 'type="test failure with exit code 101">'
+                 "thread 't' (71) panicked at src/lib.rs:5:9:\nassertion `left == right` failed\n  left: 1\n right: 2\n"
+                 'note: run with RUST_BACKTRACE=1</failure>', 'assertion `left == right` failed left: 1 right: 2'),
+                ('<failure message="assert &lt;Cart object at 0x7f21ab&gt; is None"/>',
+                 'assert <Cart object at 0x> is None'),
+                # Nothing here says what was violated.
+                ('<failure/>', None), ('<failure message=" " type="">\n</failure>', None),
+                ('<failure message="Failed" type="">=== RUN TestA</failure>', None),
+                ('<failure type="test timeout"/>', None), ('<failure type="test abort (leaked handles)"/>', None),
+                ('<failure message="test passed on attempt 2/3" type="flaky failure"/><flakyFailure/>', None),
+                ('<failure message="Failed: Timeout (&gt;1.0s) from pytest-timeout."/>', None),
+                ('<failure message="[XPASS(strict)] bug 8">[XPASS(strict)] bug 8</failure>', None),
+                ('<failure type="test failure with exit code 101"/>', None)):
+            with self.subTest(failure):
+                self.assertEqual(self.junit(failure), [('failed', violation)])
+        long = self.junit(f'<failure message="{"x" * 5000}"/>')[0][1]
+        self.assertLess(len(long), 1000)
+        self.assertNotEqual(long, self.junit(f'<failure message="{"x" * 4999}y"/>')[0][1])
+
+    def test_violations_compare_equal_between_checkouts(self):
+        found = []
+        for name in ('before', 'after'):
+            root = self.path.parent / name
+            report = f'''<testsuite><testcase name="t"><failure message="lost {root / 'data' / 'a.json'}"/></testcase>
+                </testsuite>'''
+            found.append(self.judged('junit', report, root)['t'])
+        self.assertEqual(found[0], found[1])
+        self.assertIn('a.json', found[0][1])
+
+    def test_repeated_failures_have_a_violation_only_when_they_agree(self):
+        for second, violation in (('1 != 2', '1 != 2'), ('1 != 3', None), ('', None)):
+            with self.subTest(second):
+                self.assertEqual(self.judged('junit', f'''<testsuite><testcase name="t"><failure message="1 != 2"/>
+                    </testcase><testcase name="t"><failure message="{second}"/></testcase></testsuite>'''),
+                    {'t': ('failed', violation)})
+
+    def test_junit_times_cover_the_attempts_that_the_report_shows(self):
+        self.assertEqual(self.timings('junit', '''<testsuite>
+            <testcase name="once" time="0.5"/><testcase name="grouped" time="1,234.5"/>
+            <testcase name="flaky" time="0.2"><flakyFailure time="0.1"/><flakyError time="0.3"/></testcase>
+            <testcase name="failing" time="0.1"><failure/><rerunFailure time="0.2"/></testcase>
+            <testcase name="untimed" time="0.2"><flakyFailure/></testcase>
+            <testcase name="never"/><testcase name="later" time="0"><skipped/></testcase>
+            <testcase name="comma" time="0,5"/><testcase name="nan" time="nan"/><testcase name="below" time="-1"/>
+            </testsuite>'''), {
+                'once': {'duration_ms': 500.0}, 'grouped': {'duration_ms': 1234500.0},
+                'flaky': {'duration_ms': 600.0, 'attempts': 3, 'retry_ms': 500.0},
+                'failing': {'duration_ms': 300.0, 'attempts': 2, 'retry_ms': 200.0},
+                'untimed': {'attempts': 2, 'retry_ms': 200.0}})
+        # Each record of pytest-rerunfailures is one attempt.
+        self.assertEqual(self.timings('junit', '''<testsuites name="pytest tests"><testsuite name="pytest">
+            <testcase name="rerun" time="0.1"/><testcase name="rerun" time="0.2"/>
+            <testcase name="lost" time="0.1"/><testcase name="lost" time="0.3"><failure message="assert 0"/></testcase>
+            </testsuite></testsuites>'''), {
+                'rerun': {'duration_ms': 300.0, 'attempts': 2, 'retry_ms': 200.0},
+                'lost': {'duration_ms': 400.0, 'attempts': 2, 'retry_ms': 300.0}})
 
     def test_junit_expected_failures_and_disabled_tests_are_not_passes(self):
         # pytest counts an xfail as skipped, and reports a strict unexpected pass as a failure.
@@ -127,7 +242,7 @@ class ReaderTest(unittest.TestCase):
             <testcase classname="test_a" name="test_down"/>
             <testcase classname="test_a" name="test_down"><error/></testcase>
             <testcase classname="test_a" name="test_p[1]"/></testsuite></testsuites>'''),
-            {'test_a.test_rerun': 'flaky', 'test_a.test_down': 'failed', 'test_a.test_p[1]': 'passed'})
+            {'test_a.test_rerun': 'flaky', 'test_a.test_down': 'error', 'test_a.test_p[1]': 'passed'})
 
     def test_junit_rejects_partial_and_ambiguous_reports(self):
         case = '<testcase classname="A" name="t"/>'
@@ -160,10 +275,66 @@ class ReaderTest(unittest.TestCase):
                 failed = javascript(('price', 'failed', {}), status='failed')
                 self.assertEqual(self.cases(kind, failed), {'/work/app/a.test.ts::cart > price': 'failed'})
                 # A file that cannot load has no failed assertion to report.
-                self.assertEqual(self.cases(kind, javascript(status='failed')), {'/work/app/a.test.ts': 'failed'})
+                self.assertEqual(self.cases(kind, javascript(status='failed')), {'/work/app/a.test.ts': 'error'})
+                # A hook that failed after its tests passed is not one of them.
+                self.assertEqual(self.cases(kind, javascript(('adds', 'passed', {}), status='failed', success=False)), {
+                    '/work/app/a.test.ts::cart > adds': 'passed', '/work/app/a.test.ts': 'error'})
         pending = javascript(('later', 'pending', {}))
         self.assertEqual(self.cases('jest', pending), {'/work/app/a.test.ts::cart > later': 'skipped'})
         self.rejected('vitest', unfinished=pending)
+
+    def test_jest_and_vitest_failures_are_violations_only_when_an_assertion_raised_them(self):
+        stack = '\n    at Object.toBe (/work/app/a.test.ts:4:25)\n    at new Promise (<anonymous>)'
+        equal = 'Error: expect(received).toBe(expected) // Object.is equality'
+        hidden = 'Error: Property failed after 1 tests\n{ seed: 3, path: "0:1:0", endOnFailure: true }\n' \
+                 'Counterexample: [5]\nShrunk 2 time(s)'
+        for messages, expected in (
+                ([f'{equal}\n\nExpected: 2\nReceived: 1{stack}'], ('failed', f'{equal} Expected: 2 Received: 1')),
+                (['\x1b[31mAssertionError: expected 1 to be 2 // Object.is equality\x1b[39m' + stack],
+                 ('failed', 'AssertionError: expected 1 to be 2 // Object.is equality')),
+                (['assert.strictEqual(received, expected)\n\nExpected value to strictly be equal to:\n  2\n'
+                  'Received:\n  1' + stack], ('failed', 'assert.strictEqual(received, expected) '
+                                       'Expected value to strictly be equal to: 2 Received: 1')),
+                # The proven violation stays when a hook breaks afterwards.
+                (['TypeError: client is undefined' + stack, 'AssertionError: lost' + stack],
+                 ('failed', 'AssertionError: lost')),
+                ([hidden + '\nGot AssertionError: expected false to be true' + stack],
+                 ('failed', 'AssertionError: expected false to be true')),
+                ([hidden + '\nGot error: Property failed by returning false'],
+                 ('failed', 'error: Property failed by returning false')),
+                # The report does not say whether an assertion raised these.
+                ([hidden + '\n\nHint: Increase the verbosity level' + stack], ('failed', None)),
+                (['Error: broken rule' + stack], ('failed', None)), ([], ('failed', None)), ([''], ('failed', None)),
+                (['Error: broken rule', 'TypeError: client is undefined'], ('failed', None)),
+                ([f'{equal}\n\nMatcher error: received value must be a number' + stack], ('failed', None)),
+                # Each of these broke before a verdict.
+                (["TypeError: Cannot read properties of null (reading 'x')" + stack], ('error', None)),
+                (['TypeError: expect(...).toBeBig is not a function' + stack], ('error', None)),
+                (['Error: thrown: "Exceeded timeout of 50 ms for a test.\nAdd a timeout value"' + stack],
+                 ('error', None)),
+                (['TestTimeoutError: Test timed out in 50ms.\nIf this is a long test' + stack], ('error', None)),
+                (['Error: Hook timed out in 10000ms.' + stack], ('error', None)),
+                ([hidden + '\nGot TypeError: null has no x'], ('error', None))):
+            for kind in ('jest', 'vitest'):
+                with self.subTest(kind=kind, messages=messages):
+                    report = javascript(('t', 'failed', {'failureMessages': messages}), status='failed')
+                    self.assertEqual(self.judged(kind, report), {'/work/app/a.test.ts::cart > t': expected})
+        unexpected = javascript(('t', 'failed', {'failing': True, 'failureMessages': [
+            'Error: Failing test passed even though it was supposed to fail.' + stack]}), status='failed')
+        self.assertEqual(self.judged('jest', unexpected), {'/work/app/a.test.ts::cart > t': ('failed', None)})
+
+    def test_jest_times_the_last_attempt_and_vitest_all_of_them(self):
+        report = javascript(('once', 'passed', {'invocations': 1, 'duration': 5}),
+                            ('twice', 'passed', {'invocations': 2, 'duration': 106}),
+                            ('thrice', 'failed', {'invocations': 3, 'duration': 1}),
+                            ('later', 'pending', {'invocations': 1, 'duration': None}), status='failed')
+        self.assertEqual(self.timings('jest', report), {
+            '/work/app/a.test.ts::cart > once': {'duration_ms': 5, 'attempts': 1, 'retry_ms': 0},
+            '/work/app/a.test.ts::cart > twice': {'attempts': 2, 'retry_ms': 106},
+            '/work/app/a.test.ts::cart > thrice': {'attempts': 3}})
+        report = javascript(('sync', 'passed', {'duration': 214.5, 'failureMessages': ['AssertionError: first']}),
+                            ('unmeasured', 'passed', {}), ('later', 'skipped', {'duration': 0}))
+        self.assertEqual(self.timings('vitest', report), {'/work/app/a.test.ts::cart > sync': {'duration_ms': 214.5}})
 
     def test_jest_failing_tests_are_expected_failures(self):
         # Jest counts a `test.failing` that failed as passed, and one that passed as failed.
@@ -196,7 +367,7 @@ class ReaderTest(unittest.TestCase):
                             ('복구', 'chromium', 'flaky', ['failed', 'passed']), ('보류', 'chromium', 'skipped', []),
                             ('순서', 'chromium', 'expected', ['passed', 'passed']))
         self.assertEqual(self.cases('playwright', report), {
-            'chromium::pay.spec.ts::pay > 완료': 'passed', 'webkit::pay.spec.ts::pay > 완료': 'failed',
+            'chromium::pay.spec.ts::pay > 완료': 'passed', 'webkit::pay.spec.ts::pay > 완료': 'error',
             'chromium::pay.spec.ts::pay > 복구': 'flaky', 'chromium::pay.spec.ts::pay > 보류': 'skipped',
             'chromium::pay.spec.ts::pay > 순서': 'flaky'})
 
@@ -212,6 +383,51 @@ class ReaderTest(unittest.TestCase):
                       skipped=playwright(('완료', '', 'expected', ['skipped'], 'skipped')),
                       timed_out=playwright(('완료', '', 'expected', ['timedOut'], 'timedOut')))
 
+    def test_playwright_judges_each_attempt_by_its_own_errors(self):
+        def failed(*messages):
+            return {'status': 'failed', 'errors': [{'message': message} for message in messages]}
+
+        source = '\n\n  2 | let n;\n> 3 | expect(1).toBe(2)\n    |           ^'
+        equal = '\x1b[2mexpect(\x1b[22mreceived).toBe(expected) // Object.is equality\n\n' \
+                'Expected: \x1b[32m2\x1b[39m\nReceived: 1' + source
+        value = 'expect(received).toBe(expected) // Object.is equality Expected: 2 Received: 1'
+        located = "Error: expect(locator).toHaveText(expected) failed\n\nLocator: getByText('합계')\n" \
+                  'Expected: "3"\nReceived: "4"\nTimeout: 5000ms\n\nCall log:\n  - 9 × locator resolved to <b>4</b>'
+        crash = 'Error: worker process exited unexpectedly (code=3, signal=null)'
+        for attempts, expected in (
+                ([failed('Error: ' + equal)], ('failed', 'Error: ' + value)),
+                ([failed(located)], ('failed', "Error: expect(locator).toHaveText(expected) failed Locator: "
+                                               "getByText('합계') Expected: \"3\" Received: \"4\"")),
+                ([{'status': 'failed', 'error': {'message': 'Error: ' + equal}}], ('failed', 'Error: ' + value)),
+                # A violation that one attempt proved stays proven when the next one breaks.
+                ([failed('Error: ' + equal), {'status': 'timedOut'}], ('failed', 'Error: ' + value)),
+                ([failed('Error: ' + equal), failed(located)], ('failed', None)),
+                ([failed('Error: ' + equal), failed('Error: broken rule')], ('failed', None)),
+                ([failed('Error: locator.click: Target closed' + source)], ('failed', None)),
+                (['failed'], ('failed', None)),
+                ([failed("TypeError: Cannot read properties of null (reading 'x')" + source)], ('error', None)),
+                ([failed("Error: browserType.launch: Executable doesn't exist at /b/chrome")], ('error', None)),
+                ([failed('Error: page.goto: net::ERR_CONNECTION_REFUSED at http://localhost/')], ('error', None)),
+                ([failed(crash), failed(crash)], ('error', None)), ([], ('error', None)),
+                # An assertion that was still waiting when the test ran out of time has no verdict.
+                ([{'status': 'timedOut', 'errors': [{'message': 'Test timeout of 80ms exceeded.'},
+                                                    {'message': 'Error: ' + equal}]}], ('error', None))):
+            with self.subTest(attempts=attempts):
+                report = playwright(('완료', '', 'unexpected', attempts))
+                self.assertEqual(self.judged('playwright', report), {'pay.spec.ts::pay > 완료': expected})
+
+    def test_playwright_times_every_attempt(self):
+        report = playwright(('완료', '', 'expected', [{'status': 'passed', 'duration': 40}]),
+                            ('복구', '', 'flaky', [{'status': 'failed', 'duration': 61},
+                                                 {'status': 'failed', 'duration': 50},
+                                                 {'status': 'passed', 'duration': 57}]),
+                            ('일부', '', 'flaky', ['failed', {'status': 'passed', 'duration': 57}]),
+                            ('보류', '', 'skipped', [{'status': 'skipped', 'duration': 0}]))
+        self.assertEqual(self.timings('playwright', report), {
+            'pay.spec.ts::pay > 완료': {'duration_ms': 40, 'attempts': 1, 'retry_ms': 0},
+            'pay.spec.ts::pay > 복구': {'duration_ms': 168, 'attempts': 3, 'retry_ms': 107},
+            'pay.spec.ts::pay > 일부': {'attempts': 2, 'retry_ms': 57}})
+
     def test_playwright_rejects_partial_runs_and_unsupported_passes(self):
         one = ('완료', 'chromium', 'expected', ['passed'])
         self.rejected('playwright', setup_error=playwright(one, errors=[{'message': 'stopped early'}]),
@@ -226,15 +442,73 @@ class ReaderTest(unittest.TestCase):
                   ('pass', 'm/ok', 'TestA'), ('run', 'm/ok', 'TestS'), ('skip', 'm/ok', 'TestS'), ('pass', 'm/ok')]
         expected = {'m/ok::TestA': 'passed', 'm/ok::TestA/x': 'passed', 'm/ok::TestS': 'skipped'}
         self.assertEqual(self.cases('go', go(*passed, ('start', 'm/none'), ('skip', 'm/none'))), expected)
-        cached = self.parse('go', go(*passed[:-1], ('output', 'm/ok', None, 'ok  \tm/ok\t(cached)\n'), passed[-1]))
+        # The time of a cached test belongs to the earlier run.
+        cached = self.parse('go', go(*passed[:-4], ('pass', 'm/ok', 'TestA', {'Elapsed': 3}), *passed[-3:-1],
+                                     ('output', 'm/ok', None, 'ok  \tm/ok\t(cached)\n'), passed[-1]))
         self.assertEqual(cached, {'cases': expected, 'workload': {}, 'reused': True})
         # A compile error and os.Exit fail the package without a failed test event.
         broken = go(('build-fail',), ('start', 'm/bad'), ('fail', 'm/bad'),
                     ('start', 'm/exit'), ('run', 'm/exit', 'TestE'), ('fail', 'm/exit'))
-        self.assertEqual(self.cases('go', broken), {'m/bad': 'failed', 'm/exit::TestE': 'failed'})
+        self.assertEqual(self.cases('go', broken), {'m/bad': 'error', 'm/exit::TestE': 'error'})
         retry = [('run', 'm', 'TestR'), ('fail', 'm', 'TestR'), ('fail', 'm'),
                  ('start', 'm'), ('run', 'm', 'TestR'), ('pass', 'm', 'TestR'), ('pass', 'm')]
         self.assertEqual(self.cases('go', go(*retry)), {'m::TestR': 'flaky'})
+        timed = [(*event, {'Elapsed': 0.25}) if event[0] in ('pass', 'fail') else event for event in retry]
+        self.assertEqual(self.timings('go', go(*timed)),
+                         {'m::TestR': {'duration_ms': 500.0, 'attempts': 2, 'retry_ms': 250.0}})
+
+    def go_judged(self, *events, verdict='fail'):
+        """Judge the events of TestA, which ends with this verdict."""
+        report = go(('run', 'm', 'TestA'), *events, (verdict, 'm', 'TestA'), (verdict, 'm'))
+        return self.judged('go', report)
+
+    def test_go_violations_are_declared_or_marked_by_the_runner(self):
+        def line(text, kind=None):
+            return 'output', 'm', 'TestA', text, {'OutputType': kind} if kind else {}
+
+        attribute = ('attr', 'm', 'TestA', {'Key': 'formal.violation', 'Value': 'keys=[0 0]'})
+        error = line('    a_test.go:3: got 1 want 2\n', 'error')
+        for events, violation in (
+                # The position may move, and a log line is no error.
+                ([line('    a_test.go:2: note\n'), error, line('    a_test.go:9: second\n', 'error')], 'got 1 want 2'),
+                ([attribute, error], 'keys=[0 0]'),
+                # testify starts with an empty line and the trace.
+                ([line('    a_test.go:4: \n', 'error'), *(line(f'        \t{text}\n', 'error-continue') for text in (
+                    'Error Trace:\t/w/a_test.go:4', '            \t/w/b_test.go:8', 'Error:      \tNot equal: ',
+                    '            \texpected: 1', '            \tactual  : 2'))],
+                 'Error: Not equal: expected: 1 actual : 2'),
+                # Before Go 1.27 an error looks like a log line. t.Fail says nothing in any version.
+                ([line('    a_test.go:3: got 1 want 2\n')], None), ([], None)):
+            with self.subTest(events):
+                self.assertEqual(self.go_judged(*events), {'m::TestA': ('failed', violation)})
+        for verdict in ('pass', 'skip'):
+            with self.assertRaises(ValueError):
+                self.go_judged(attribute, verdict=verdict)
+
+    def test_go_panics_are_errors_even_when_a_subtest_reports_them(self):
+        panic = [('output', 'm', 'TestA', 'panic: nil map [recovered, repanicked]\n'), ('output', 'm', 'TestA', '\n'),
+                 ('output', 'm', 'TestA', 'goroutine 9 [running]:\n')]
+        subtest = [('run', 'm', 'TestA/in'), ('fail', 'm', 'TestA/in')]
+        error = ('output', 'm', 'TestA', '    a_test.go:3: lost\n', {'OutputType': 'error'})
+        self.assertEqual(self.go_judged(*panic), {'m::TestA': ('error', None)})
+        self.assertEqual(self.go_judged(*subtest, *panic),
+                         {'m::TestA': ('error', None), 'm::TestA/in': ('error', None)})
+        # A violation reported before the panic stays proven, and printing the word is no panic.
+        self.assertEqual(self.go_judged(error, *panic), {'m::TestA': ('failed', 'lost')})
+        self.assertEqual(self.go_judged(panic[0]), {'m::TestA': ('failed', None)})
+
+    def test_go_parents_repeat_the_verdict_of_their_subtests(self):
+        def subtest(name, *events):
+            return [('run', 'm', name), *((action, 'm', name, *rest) for action, *rest in events), ('fail', 'm', name)]
+
+        error = ('output', '    a_test.go:3: lost\n', {'OutputType': 'error'})
+        panic = [('output', 'panic: nil map\n'), ('output', 'goroutine 9 [running]:\n')]
+        self.assertEqual(self.go_judged(*subtest('TestA/x/y', error), *subtest('TestA/x')), {
+            'm::TestA': ('failed', None), 'm::TestA/x': ('failed', None), 'm::TestA/x/y': ('failed', 'lost')})
+        self.assertEqual(self.go_judged(*subtest('TestA/x/y', *panic), *subtest('TestA/x')), {
+            'm::TestA': ('error', None), 'm::TestA/x': ('error', None), 'm::TestA/x/y': ('error', None)})
+        self.assertEqual(self.go_judged(*subtest('TestA/x', *panic), *subtest('TestA/y', error))['m::TestA'],
+                         ('failed', None))
 
     def test_go_rejects_unfinished_and_repeated_runs(self):
         run, done, package = ('run', 'm', 'TestA'), ('pass', 'm', 'TestA'), ('pass', 'm')
@@ -273,11 +547,35 @@ class ReaderTest(unittest.TestCase):
             'pay/slow': ({}, {'status': 'not_run', 'collected': 0, 'executed': 0}, {}),
             'pay/order': ({'states': 7}, {'status': 'failed'}, {})}))
         self.assertEqual(result['cases'], {'pay/model': 'passed', 'pay/order': 'failed', 'pay/proof': 'passed',
-                                           'pay/slow': 'skipped'})
+                                           'pay/slow': 'error'})
         self.assertTrue(result['reused'])
         self.assertEqual(result['workload']['pay/model'],
                          model | {'checked_predicates': ['DepositLast', 'TaxFirst'], 'collected': 1})
         self.assertEqual(result['workload']['pay/proof'], proof | {'collected': 1})
+
+    def test_receipts_call_only_marked_tests_skipped(self):
+        for collected, executed, skipped, status in ((2, 1, 1, 'skipped'), (1, 0, 1, 'skipped'), (3, 1, 1, 'error'),
+                                                     (2, 2, 0, 'error'), (0, 0, 0, 'error')):
+            counts = {'status': 'not_run', 'collected': collected, 'executed': executed, 'skipped': skipped}
+            for kind in ('formal', 'properties'):
+                with self.subTest(kind=kind, **counts):
+                    self.assertEqual(self.cases_of(kind, counts), {'a': (status, None)})
+
+    def cases_of(self, kind, item):
+        return self.judged(kind, receipt(kind, {'a': ({}, item, {})}))
+
+    def test_receipts_name_the_violation_but_not_the_replay_command(self):
+        trace = 'Invariant NoDoubleRefund is violated.\nState 1: <Initial predicate>\n/\\ seen = {}'
+        for item, design, implementation in (
+                ({'replay': trace}, 'Invariant NoDoubleRefund is violated.', 'Invariant NoDoubleRefund is violated.'),
+                ({'replay': 'go test ./...\nm::TestA: keys=[0 0]\nm::TestB: x'}, None, 'm::TestA: keys=[0 0]'),
+                ({'violation': 'negative balance\nat /w/a.py:3', 'replay': trace},
+                 'negative balance', 'negative balance'),
+                ({'replay': 'go test ./...'}, None, None), ({'reason': '테스트 1개 실패'}, None, None), ({}, None, None)):
+            for kind, violation in (('formal', design), ('properties', implementation)):
+                with self.subTest(kind=kind, item=item):
+                    self.assertEqual(self.cases_of(kind, item | {'status': 'failed'}), {'a': ('failed', violation)})
+        self.rejected('formal', number=receipt('formal', {'a': ({}, {'status': 'failed', 'violation': 3}, {})}))
 
     def test_receipts_need_a_whole_run_and_a_consistent_origin(self):
         one = {'cases': 3}

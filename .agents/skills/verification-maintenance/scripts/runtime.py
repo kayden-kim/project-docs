@@ -19,6 +19,7 @@ import time
 LOCK = '.work/verification-maintenance.lock'
 POLL_SECONDS = 0.1
 CLEANUP_SECONDS = 10
+READ_BYTES = 1 << 18
 # A hook or another Git command may export these and silently redirect us to a different repository.
 GIT_REDIRECTS = {'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_PREFIX'}
 BATCH_SYNTAX = frozenset('%!^&|<>"\r\n')
@@ -29,9 +30,21 @@ if os.name == 'nt' and GIT.parent.name.lower() == 'cmd':
                 if (p := GIT.parent.parent / arch / 'bin/git.exe').is_file()), GIT)
 
 
-def _git(root, *args, codes=(0,)):
+def _spend(stats, **amounts):
+    """Add to the caller's counters, when it keeps any."""
+    if stats is not None:
+        for key, amount in amounts.items():
+            stats[key] = round(stats.get(key, 0) + amount, 3)
+
+
+def _git(root, *args, codes=(0,), stats=None):
     env = {key: value for key, value in os.environ.items() if key not in GIT_REDIRECTS}
-    result = subprocess.run([GIT, *args], cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+    start = time.perf_counter()
+    try:
+        result = subprocess.run([GIT, *args], cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                timeout=15)
+    finally:
+        _spend(stats, git_calls=1, git_ms=(time.perf_counter() - start) * 1000)
     # An unreadable directory is only a warning to Git, but it hides inputs from the listing.
     if result.returncode not in codes or result.stderr:
         detail = result.stderr.decode('utf-8', 'replace').strip()
@@ -43,7 +56,7 @@ def revision(root):
     return _git(root, 'rev-parse', '--verify', '--quiet', 'HEAD', codes=(0, 1)).decode().strip() or 'unborn'
 
 
-def _head(path):
+def _head(path, stats=None):
     """Resolve a work tree root and its revision with one Git process."""
     try:
         root = os.path.realpath(path, strict=True)
@@ -52,7 +65,7 @@ def _head(path):
     if not os.path.isdir(root):
         raise ValueError(f'저장소 루트는 폴더여야 합니다: {path}')
     output = _git(root, 'rev-parse', '--is-inside-work-tree', '--show-prefix', '--verify', '--quiet', 'HEAD',
-                  codes=(0, 1))
+                  codes=(0, 1), stats=stats)
     # The blank second line is the empty prefix of a root. An unborn HEAD prints nothing after it.
     match = re.fullmatch(rb'true\n\n(?:([0-9a-f]+)\n)?', output)
     if not match:
@@ -66,14 +79,39 @@ def _linked(info):
     return stat.S_ISLNK(info.st_mode) or bool(tag and tag == stat.IO_REPARSE_TAG_MOUNT_POINT)
 
 
-def _file_digest(path, mode):
-    with open(path, 'rb', buffering=0) as source:
-        before = os.fstat(source.fileno())
-        digest = hashlib.file_digest(source, lambda: hashlib.sha256(f'{mode}\0'.encode())).hexdigest()
-        after = os.fstat(source.fileno())
+def _open_regular(path):
+    """Open and describe a regular file with one path lookup. Return two Nones for anything else.
+
+    The type and mode come from the descriptor that is read, so a later swap of the path cannot mix two files.
+    """
+    try:
+        descriptor = _open_entry(path)
+    except OSError:
+        return None, None
+    try:
+        info = os.fstat(descriptor)
+        # Windows opens a link itself here, and fstat does not report it as one.
+        if stat.S_ISREG(info.st_mode) and not (
+                getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            descriptor, opened = None, descriptor
+            return opened, info
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+    return None, None
+
+
+def _file_digest(descriptor, before, mode, path):
+    digest, size = hashlib.sha256(f'{mode}\0'.encode()), 0
+    # Read to the end rather than to the reported size, which is only a hint for the buffer.
+    step = min(before.st_size + 1, READ_BYTES)
+    while chunk := os.read(descriptor, step):
+        digest.update(chunk)
+        size += len(chunk)
+    after = os.fstat(descriptor)
     if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
         raise ValueError(f'읽는 동안 파일이 변경되었습니다: {path}')
-    return digest
+    return digest.hexdigest(), size
 
 
 def _link_digest(root, path, names):
@@ -85,51 +123,85 @@ def _link_digest(root, path, names):
     return hashlib.sha256(b'120000\0' + json.dumps([os.readlink(path), relative]).encode()).hexdigest()
 
 
-def observe(root: Path) -> tuple[str, dict[str, str]]:
+def _fingerprint(root, path, name, modes, folders):
+    """Return an entry's fingerprint and the bytes read, None for a link, or None if the entry is absent.
+
+    `folders` collects the parents already known not to be links during this observation.
+    """
+    descriptor, info = _open_regular(path)
+    try:
+        if descriptor is None:
+            try:
+                info = os.lstat(path)
+            except (FileNotFoundError, NotADirectoryError):
+                return None
+        # Both lookups follow links in every component but the last.
+        folder = name.rpartition('/')[0]
+        while folder and folder not in folders:
+            if _linked(os.lstat(path[:len(path) - len(name) + len(folder)])):
+                raise ValueError(f'링크된 폴더를 거치는 입력입니다: {name}')
+            folders.add(folder)
+            folder = folder.rpartition('/')[0]
+        if stat.S_ISLNK(info.st_mode):
+            return _link_digest(root, path, modes), None
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f'일반 파일이 아닌 입력입니다: {name}')
+        if descriptor is None:
+            # An unreadable file fails again here. A Windows cloud placeholder needs this ordinary open.
+            descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0))
+            info = os.fstat(descriptor)
+        # Windows has no executable bit on disk, and Git may check a symlink out as a plain file.
+        # Only the index keeps those modes.
+        mode = modes[name] or '100644'
+        if os.name != 'nt':
+            mode = '100755' if info.st_mode & stat.S_IXUSR else '100644'
+        return _file_digest(descriptor, info, mode, path)
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+
+
+def observe(root: Path, stats: dict | None = None) -> tuple[str, dict[str, str]]:
     """Return the revision, as `revision` does, and the fingerprints of `tree` with two Git processes.
 
     Every call reads every file. Size and times cannot prove that content is unchanged, and a command
     that ran since the last call may have changed anything, so no earlier result is reused.
-    """
-    root, head = _head(root)
-    modes = {}
-    # -t puts a tag before every record, so the name of an untracked file cannot pass for an index entry.
-    for record in _git(root, 'ls-files', '-t', '-s', '-co', '--exclude-standard', '-z').split(b'\0'):
-        if record.startswith(b'? '):
-            modes[record[2:].decode('utf-8')] = None
-        elif record:
-            meta, name = record.split(b'\t', 1)
-            modes[name.decode('utf-8')] = meta.split(b' ')[1].decode('ascii')
 
-    result, folders = {}, set()
-    for name, mode in sorted(modes.items()):
-        if name.endswith('/') or mode == '160000':
-            raise ValueError(f'하위 저장소의 내용은 관찰할 수 없습니다: {name}')
-        path = os.path.join(root, name)
-        try:
+    `stats` accumulates the cost in place, also when the observation fails: `git_calls`, `git_ms`,
+    `hashed_files` and `hashed_bytes` for regular files read, tracked or not, and `hash_ms` for all
+    work after Git.
+    """
+    root, head = _head(root, stats)
+    # -t puts a tag before every record, so the name of an untracked file cannot pass for an index entry.
+    listing = _git(root, 'ls-files', '-t', '-s', '-co', '--exclude-standard', '-z', stats=stats)
+    start = time.perf_counter()
+    modes, result, folders = {}, {}, set()
+    hashed_files = hashed_bytes = 0
+    try:
+        for record in listing.split(b'\0'):
+            if record.startswith(b'? '):
+                modes[record[2:].decode('utf-8')] = None
+            elif record:
+                meta, name = record.split(b'\t', 1)
+                modes[name.decode('utf-8')] = meta.split(b' ')[1].decode('ascii')
+
+        prefix = os.path.join(root, '')
+        for name in sorted(modes):
+            if name.endswith('/') or modes[name] == '160000':
+                raise ValueError(f'하위 저장소의 내용은 관찰할 수 없습니다: {name}')
             try:
-                info = os.lstat(path)
-            except (FileNotFoundError, NotADirectoryError):
+                found = _fingerprint(root, prefix + name, name, modes, folders)
+            except OSError as error:
+                raise ValueError(f'입력을 관찰할 수 없습니다: {name}: {error}') from error
+            if found is None:
                 continue
-            # lstat follows links in every component but the last.
-            folder = name.rpartition('/')[0]
-            while folder and folder not in folders:
-                if _linked(os.lstat(os.path.join(root, folder))):
-                    raise ValueError(f'링크된 폴더를 거치는 입력입니다: {name}')
-                folders.add(folder)
-                folder = folder.rpartition('/')[0]
-            if stat.S_ISLNK(info.st_mode):
-                result[name] = _link_digest(root, path, modes)
-            elif stat.S_ISREG(info.st_mode):
-                # Windows has no executable bit on disk, and Git may check a symlink out as a plain file.
-                # Only the index keeps those modes.
-                if os.name != 'nt':
-                    mode = '100755' if info.st_mode & stat.S_IXUSR else '100644'
-                result[name] = _file_digest(path, mode or '100644')
-            else:
-                raise ValueError(f'일반 파일이 아닌 입력입니다: {name}')
-        except OSError as error:
-            raise ValueError(f'입력을 관찰할 수 없습니다: {name}: {error}') from error
+            result[name], size = found
+            if size is not None:
+                hashed_files += 1
+                hashed_bytes += size
+    finally:
+        _spend(stats, hashed_files=hashed_files, hashed_bytes=hashed_bytes,
+               hash_ms=(time.perf_counter() - start) * 1000)
     return head, result
 
 
@@ -173,6 +245,10 @@ if os.name == 'nt':
     _kernel.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
     _kernel.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
     _kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    _kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                    wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    _kernel.CreateFileW.restype = wintypes.HANDLE
+    INVALID_HANDLE = ctypes.c_void_p(-1).value
     _resume = ctypes.WinDLL('ntdll').NtResumeProcess
     _resume.argtypes = (wintypes.HANDLE,)
     _resume.restype = ctypes.c_long
@@ -181,6 +257,18 @@ if os.name == 'nt':
         if not value:
             raise ctypes.WinError(ctypes.get_last_error())
         return value
+
+    def _open_entry(path):
+        """Open for reading without following a link in the last component."""
+        # GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE as in open(), OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT.
+        handle = _kernel.CreateFileW(path, 0x80000000, 0x3, None, 3, 0x00200000, None)
+        if handle == INVALID_HANDLE:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_NOINHERIT)
+        except OSError:
+            _kernel.CloseHandle(handle)
+            raise
 
     def _running(pid):
         # Job handles are not inherited. After a crash Windows terminates the job on close.
@@ -247,6 +335,10 @@ if os.name == 'nt':
                 _kernel.CloseHandle(job)
 else:
     import fcntl
+
+    def _open_entry(path):
+        """Open for reading without following a link in the last component or waiting for a FIFO writer."""
+        return os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
 
     def _running(pid):
         try:

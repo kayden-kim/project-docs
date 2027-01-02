@@ -103,6 +103,14 @@ def judge(name, path, collect_ids, timed):
     if failed:
         if result.errors or result.skipped or result.expectedFailures:
             return dict(status='failed', reason='위반과 함께 실행 오류 또는 건너뛴 시험·하위 사례가 있습니다', **counts), ids
+        if len(result.failures) == 1:
+            case, trace = result.failures[0]
+            # A receipt without a specific assertion cannot prove which counterexample was repaired.
+            marker = case.failureException.__name__ + ': '
+            failures = [line for line in trace.splitlines() if line.startswith(marker)]
+            if len(failures) == 1:
+                method = case.id().removeprefix(f'{name}.')
+                counts['replay'] = f'{Path(path).name}::{method}\n{failures[0].strip()}'
         return dict(status='failed', **counts), ids
     if result.errors or result.unexpectedSuccesses:
         return dict(status='not_run', reason='테스트 준비·실행 오류 또는 예상하지 않은 성공', **counts), ids
@@ -258,6 +266,9 @@ def suite_properties(selection, extra, contract, root, timed):
     if problems:
         return dict(status='failed' if failed else 'not_run', reason='; '.join(problems), **counts)
     if failed:
+        violations = [item.get('replay') for item in results.values() if item['status'] == 'failed']
+        if len(violations) == 1 and violations[0]:
+            counts['replay'] = violations[0]
         return dict(status='failed', **counts)
     ids = [f'{label}::{name}' for label, item in results.items() for name in item['test_ids']]
     if all('test_ns' in item for item in results.values()):

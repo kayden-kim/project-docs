@@ -5,6 +5,7 @@
 
 from _thread import interrupt_main
 from datetime import datetime, timedelta
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import tempfile
 from threading import Thread
 import time
 import unittest
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / '.agents/skills/verification-maintenance/scripts'
 sys.dont_write_bytecode = True
@@ -127,6 +129,95 @@ class TreeTest(Repository):
                  'commit', '-qm', 'base')
         self.assertEqual(observe(self.root), (self.git('rev-parse', 'HEAD'), files))
         self.assertEqual(revision(self.root), observe(self.root)[0])
+
+    def test_fingerprint_covers_every_byte(self):
+        # Text mode would drop \r and stop at \x1a. The large file needs several reads.
+        contents = {'empty': b'', 'small': b'a\r\n\x1a\0b', 'large': b'line\r\n\x1a\0' * 100_000 + b'end'}
+        for name, content in contents.items():
+            (self.root / name).write_bytes(content)
+        files = tree(self.root)
+        self.assertEqual({name: files[name] for name in contents},
+                         {name: hashlib.sha256(b'100644\0' + content).hexdigest()
+                          for name, content in contents.items()})
+
+    def test_cost_accumulates_without_changing_the_observation(self):
+        self.write('tracked.py', 'rate = 1')
+        self.write('deleted.py', 'gone')
+        self.git('add', '.')
+        (self.root / 'deleted.py').unlink()
+        self.write('src/untracked.py', 'rate = 22')
+        self.write('.work/ignored.log', 'not an input')
+        size = sum((self.root / name).stat().st_size for name in ('.gitignore', 'tracked.py', 'src/untracked.py'))
+
+        expected = observe(self.root)
+        stats = {'snapshots': 7}
+        self.assertEqual(observe(self.root, stats), expected)
+        first = dict(stats)
+        self.assertEqual(observe(self.root, stats=stats), expected)
+        self.assertEqual([(seen['hashed_files'], seen['hashed_bytes'], seen['git_calls'], seen['snapshots'])
+                          for seen in (first, stats)], [(3, size, 2, 7), (6, 2 * size, 4, 7)])
+        for key in ('git_ms', 'hash_ms'):
+            self.assertGreater(first[key], 0)
+            self.assertGreater(stats[key], first[key])
+
+    def test_failed_observation_still_reports_its_cost(self):
+        subprocess.run(['git', 'init', '-q', self.root / 'nested'], check=True)
+        stats = {}
+        with self.assertRaises(ValueError):
+            observe(self.root, stats)
+        self.assertEqual((stats['git_calls'], stats['hashed_files']), (2, 1))
+
+    def test_change_during_the_read_is_rejected(self):
+        path, read = self.write('rate.py', 'rate = 1'), os.read
+
+        def grow(descriptor, size):
+            chunk = read(descriptor, size)
+            if chunk == b'rate = 1':
+                with path.open('ab') as stream:
+                    stream.write(b'0')
+            return chunk
+
+        with mock.patch.object(os, 'read', grow), self.assertRaises(ValueError):
+            tree(self.root)
+
+    def test_unreadable_input_is_not_mistaken_for_a_deleted_one(self):
+        path = self.write('secret.txt', 'content')
+        if os.name == 'nt':
+            import _winapi
+            # No sharing: every other open for reading fails until this handle closes.
+            handle = _winapi.CreateFile(str(path), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, 0, 0)
+            self.addCleanup(_winapi.CloseHandle, handle)
+        elif os.geteuid() == 0:
+            self.skipTest('root는 권한과 관계없이 파일을 읽습니다')
+        else:
+            path.chmod(0)
+        with self.assertRaises(ValueError):
+            tree(self.root)
+
+    def test_input_behind_a_linked_folder_is_rejected(self):
+        self.write('src/rate.py', 'rate = 1')
+        self.write('other/rate.py', 'rate = 1')
+        self.git('add', '.')
+        self.assertIn('src/rate.py', tree(self.root))
+        source = self.root / 'src'
+        (source / 'rate.py').unlink()
+        source.rmdir()
+        if os.name == 'nt':
+            import _winapi
+            _winapi.CreateJunction(str(self.root / 'other'), str(source))
+        else:
+            source.symlink_to('other', target_is_directory=True)
+        with self.assertRaises(ValueError):
+            tree(self.root)
+
+    @unittest.skipIf(os.name == 'nt', 'Windows 작업 트리에는 FIFO를 만들 수 없습니다')
+    def test_fifo_is_rejected_without_waiting_for_a_writer(self):
+        path = self.write('pipe', 'regular')
+        self.git('add', 'pipe')
+        path.unlink()
+        os.mkfifo(path)
+        with self.assertRaises(ValueError):
+            tree(self.root)
 
     @unittest.skipUnless(os.name == 'nt', 'POSIX에서는 디스크의 권한과 링크를 직접 읽습니다')
     def test_index_only_modes_are_inputs_on_windows(self):

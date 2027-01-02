@@ -6,12 +6,13 @@
 
 The maintenance skill may not import the project, so it repeats part of scripts/formal_contract.py. One real
 `formal-verify` of the example ledger supplies the evidence. Both sides must agree on each edit of it, except where
-a test names the stricter rule of the maintenance run.
+a test names the stricter rule of the maintenance run. The reports of ordinary test tools are judged the same way by
+scripts/formal_native.py, which reduces a whole report to one verdict.
 """
 
 from contextlib import chdir, redirect_stderr, redirect_stdout
 import copy
-from io import StringIO
+from io import BytesIO, StringIO, TextIOWrapper
 import json
 import os
 from pathlib import Path
@@ -29,7 +30,8 @@ sys.path.insert(0, str(SCRIPTS.parent / '.agents/skills/verification-maintenance
 import formal
 import formal_bench
 import formal_coverage
-from formal_contract import workload_volume
+import formal_native
+from formal_contract import validate_counts, workload_volume
 from evidence import collect
 from gates import expand_required, gate_issue, validate_required
 from readers import parse_results
@@ -117,8 +119,8 @@ VERIFY = [sys.executable, '-B', str(SCRIPTS / 'formal_verify.py')]
 PROPERTIES = {'kind': 'properties', 'command': VERIFY, 'tests': ['ledger/first', 'ledger/orders'], 'completion': True,
               'result': '.work/reports/formal/properties.json'}
 FORMAL = PROPERTIES | {'kind': 'formal', 'tests': ['ledger/model'], 'result': '.work/reports/formal/formal.json'}
-# The same verdict in both vocabularies.
-VERDICTS = {'passed': 'passed', 'failed': 'failed', 'not_run': 'skipped'}
+# The same verdict in both vocabularies, unless every test without a verdict was marked to be skipped.
+VERDICTS = {'passed': 'passed', 'failed': 'failed', 'not_run': 'error'}
 # Where a batch keeps the record and the measurements of each check.
 MODEL, FIRST, ORDERS = ('results', 'ledger/model'), ('properties', 'ledger/first'), ('properties', 'ledger/orders')
 WORK = ('run', 'workload')
@@ -143,6 +145,15 @@ def drop(*path):
             data = data[parent]
         del data[key]
     return edit
+
+
+def go_events(*events):
+    """Each event of package m is an action, optionally a test, and optionally a dict of other fields."""
+    rows = []
+    for action, *rest in events:
+        fields = rest.pop() if rest and isinstance(rest[-1], dict) else {}
+        rows.append(json.dumps({'Action': action, 'Package': 'm'} | ({'Test': rest[0]} if rest else {}) | fields))
+    return '\n'.join(rows)
 
 
 def recorded(check, *change):
@@ -300,6 +311,27 @@ class ContractTest(unittest.TestCase):
                     if 'checked_predicates' in expected:
                         expected['checked_predicates'] = sorted(expected['checked_predicates'])
                     self.assertEqual(work, expected)
+
+    def test_a_check_whose_missing_tests_were_all_skipped_is_not_broken(self):
+        native, reader = self.judged(
+            'properties', put(*FIRST, 'status', 'not_run'), put(*FIRST, 'reason', 'skipped'),
+            put(*FIRST, 'executed', 0), put(*FIRST, 'skipped', 1),
+            lambda batch: batch['properties']['ledger/first'].pop('test_ns', None))
+        self.assertEqual(native['ledger/first']['status'], 'not_run')
+        self.assertEqual(reader['cases']['ledger/first'], 'skipped')
+
+    def test_a_failed_check_names_the_violation_that_the_project_recorded(self):
+        for source, check, replay, violation in (
+                ('formal', MODEL, 'Invariant CountedOnce is violated.\nState 1: <Initial predicate>',
+                 'Invariant CountedOnce is violated.'),
+                ('properties', ORDERS, 'go test ./...\nm::TestA: keys=[0, 0]', 'm::TestA: keys=[0, 0]'),
+                ('properties', ORDERS, 'test_bad.py::Broken.test_violation\nAssertionError: 1 != 2', 'AssertionError: 1 != 2'),
+                ('formal', MODEL, 'python check.py', None), ('properties', ORDERS, 'python check.py', None)):
+            with self.subTest(source=source, replay=replay):
+                native, reader = self.judged(source, put(*check, 'status', 'failed'), put(*check, 'replay', replay))
+                self.assertEqual(native[check[1]]['replay'], replay)
+                self.assertEqual(reader['cases'][check[1]], 'failed')
+                self.assertEqual(reader.get('violations', {}), {check[1]: violation} if violation else {})
 
     def refused(self, source, **cases):
         for name, edits in cases.items():
@@ -500,6 +532,147 @@ class ContractTest(unittest.TestCase):
                 self.assertFalse((root / formal.OUTPUT / 'completion.json').exists())
                 self.assertNotEqual(row['code'], 0)
                 self.assertIsNotNone(issue)
+
+
+class ReportContractTest(unittest.TestCase):
+    """Only the start of the tool is replaced: both sides read the bytes that it would have written."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name).resolve()
+        env = {key: value for key, value in os.environ.items() if not key.startswith('FORMAL_')}
+        self.enterContext(patch.dict(os.environ, env | {
+            'FORMAL_RESULT': str(self.folder / 'result.json'), 'FORMAL_CHECK_ID': 'ledger/native',
+            'FORMAL_COLLECT_IDS': '1'}, clear=True))
+
+    def judged(self, mode, raw, *, code=1):
+        """The result of the project's adapter and of the maintenance reader. None is a refusal."""
+        def execute(argv, env, on_line=None):
+            if on_line:
+                for line in raw.splitlines():
+                    on_line(line)
+            else:
+                Path(argv[-1]).write_text(raw, encoding='utf-8')
+            return code
+
+        command = ['go', 'test', './...'] if mode == 'go' else ['tool', '{report}']
+        with (patch.object(formal_native, 'execute', execute), redirect_stderr(StringIO()),
+              redirect_stdout(TextIOWrapper(BytesIO(), encoding='utf-8'))):
+            formal_native.main([mode, '--', *command])
+        native = formal.read(self.folder / 'result.json')
+        validate_counts(native, 'ledger/native')
+        path = self.folder / 'report'
+        path.write_text(raw, encoding='utf-8')
+        try:
+            reader = parse_results(mode, path)
+        except ValueError:
+            reader = None
+        return native, reader
+
+    def agree(self, mode, reports):
+        for name, (expected, raw) in reports.items():
+            with self.subTest(name, mode=mode):
+                native, reader = self.judged(mode, raw, code=int(expected != 'passed'))
+                statuses = set(reader['cases'].values()) if reader else set()
+                verdict = ('failed' if 'failed' in statuses else 'passed' if statuses == {'passed'} else 'not_run')
+                self.assertEqual((native['status'], verdict), (expected, expected))
+                # An error is never offered as a counterexample.
+                failed = {test for test, status in reader['cases'].items() if status == 'failed'} if reader else set()
+                self.assertLessEqual((reader or {}).get('violations', {}).keys(), failed)
+
+    def test_junit_failures_errors_and_mixed_evidence_get_the_same_verdict(self):
+        def case(name, body=''):
+            return f'<testcase classname="shop.Cart" name="{name}">{body}</testcase>'
+
+        def suite(*cases, **fields):
+            attributes = ''.join(f' {name}="{value}"' for name, value in fields.items())
+            return f'<testsuite name="shop"{attributes}>{"".join(cases)}</testsuite>'
+
+        failure, error = '<failure message="1 != 2"/>', '<error message="no database"/>'
+        self.agree('junit', {
+            'pass': ('passed', suite(case('adds'), case('pays'), tests=2)),
+            'failure': ('failed', suite(case('adds'), case('pays', failure), tests=2, failures=1)),
+            'error': ('not_run', suite(case('adds'), case('pays', error), tests=2, errors=1)),
+            'failure and error in one test': ('not_run', suite(case('pays', failure + error), tests=1)),
+            'failure beside the error of another test': ('failed', suite(case('adds', error), case('pays', failure))),
+            'teardown error after a failure': ('failed', suite(case('pays', failure), case('pays', error))),
+            'error of the suite': ('not_run', suite(case('adds'), error, tests=1, errors=1)),
+            'failure of the suite': ('not_run', suite(case('adds'), failure, tests=1, failures=1)),
+            'failing todo': ('not_run', suite(case('later', failure + '<skipped type="todo"/>'))),
+            'skipped': ('not_run', suite(case('adds'), case('later', '<skipped/>'))),
+            'expected failure': ('not_run', suite(case('known', '<skipped type="pytest.xfail"/>'))),
+            'missing test': ('not_run', suite(case('adds'), tests=2)),
+            'no test': ('not_run', suite()),
+            'truncated': ('not_run', suite(case('pays', failure))[:-5])})
+
+    def test_go_declared_violations_and_crashes_get_the_same_verdict(self):
+        run, failed, package = ('run', 'TestA'), ('fail', 'TestA'), ('fail',)
+        declared = 'attr', 'TestA', {'Key': 'formal.violation', 'Value': 'keys=[0, 0]'}
+        panic = [('output', 'TestB', {'Output': text}) for text in ('panic: nil map\n', 'goroutine 9 [running]:\n')]
+        reports = {
+            'pass': ('passed', go_events(run, ('pass', 'TestA'), ('pass',))),
+            'declared violation': ('failed', go_events(run, declared, failed, package)),
+            'violation of a subtest': ('failed', go_events(
+                run, ('run', 'TestA/x'), (declared[0], 'TestA/x', declared[2]), ('fail', 'TestA/x'), failed, package)),
+            'violation beside a panic': ('failed', go_events(
+                run, declared, failed, ('run', 'TestB'), *panic, ('fail', 'TestB'), package)),
+            'panic': ('not_run', go_events(('run', 'TestB'), *panic, ('fail', 'TestB'), package)),
+            'exit inside a test': ('not_run', go_events(run, package)),
+            'build': ('not_run', '{"Action": "build-fail", "ImportPath": "m"}\n'
+                      + go_events(('start',), ('fail', {'FailedBuild': 'm'}))),
+            'skipped': ('not_run', go_events(run, ('skip', 'TestA'), ('pass',))),
+            'violation of a passing test': ('not_run', go_events(run, declared, ('pass', 'TestA'), ('pass',)))}
+        self.agree('go', reports)
+        native, reader = self.judged('go', reports['declared violation'][1])
+        self.assertEqual(reader['violations'], {'m::TestA': 'keys=[0, 0]'})
+        self.assertIn('m::TestA: keys=[0, 0]', native['replay'])
+
+    def test_a_failed_test_has_the_id_that_a_mutation_record_names(self):
+        # `failed_id` must be one of the `test_ids` that the normal run of the same check collected.
+        reports = {
+            'junit': ('<testsuite><testcase classname="shop.Cart" name="adds"/>'
+                      '<testcase classname="shop.Cart" name="pays">{}</testcase></testsuite>', '', '<failure/>'),
+            'go': (go_events(('run', 'TestA'), ('pass', 'TestA'), ('run', 'TestB'), ('VERDICT', 'TestB'), ('VERDICT',)),
+                   'pass', 'fail')}
+        for mode, (raw, passed, failed) in reports.items():
+            with self.subTest(mode):
+                place = '{}' if mode == 'junit' else 'VERDICT'
+                native, reader = self.judged(mode, raw.replace(place, passed), code=0)
+                self.assertCountEqual(native['test_ids'], reader['cases'])
+                _, reader = self.judged(mode, raw.replace(place, failed))
+                failures = [test for test, status in reader['cases'].items() if status == 'failed']
+                self.assertEqual(len(failures), 1)
+                self.assertIn(failures[0], native['test_ids'])
+
+    def test_maintenance_also_reports_what_the_adapter_cannot_use(self):
+        # The adapter has no verdict for a retry, which it takes for a pass.
+        native, reader = self.judged('junit', '<testsuite><testcase name="sync"><flakyFailure/></testcase></testsuite>',
+                                     code=0)
+        self.assertEqual((native['status'], reader['cases']), ('passed', {'sync': 'flaky'}))
+        # A property has to declare its violation. An ordinary Go test only calls t.Error.
+        native, reader = self.judged('go', go_events(
+            ('run', 'TestA'), ('output', 'TestA', {'Output': '    a_test.go:3: got 1 want 2\n', 'OutputType': 'error'}),
+            ('fail', 'TestA'), ('fail',)))
+        self.assertEqual(native['status'], 'not_run')
+        self.assertEqual((reader['cases'], reader['violations']),
+                         ({'m::TestA': 'failed'}, {'m::TestA': 'got 1 want 2'}))
+
+    def test_the_reader_works_without_the_project(self):
+        skill = Path(sys.modules['readers'].__file__).resolve()
+        shutil.copyfile(skill, self.folder / 'readers.py')
+        report = self.folder / 'report'
+        report.write_text('<testsuite><testcase name="pays" time="0.5"><failure message="1 != 2"/></testcase>'
+                          '<testcase name="store"><error/></testcase></testsuite>', encoding='utf-8')
+        code = ('import json, sys; sys.path.insert(0, "."); from readers import parse_results; '
+                'print(json.dumps([parse_results("junit", "report"), '
+                '[getattr(module, "__file__", None) or "" for module in list(sys.modules.values())]]))')
+        proc = subprocess.run([sys.executable, '-I', '-B', '-c', code], cwd=self.folder, check=True,
+                              capture_output=True, text=True, encoding='utf-8')
+        result, files = json.loads(proc.stdout)
+        self.assertEqual(result, parse_results('junit', report))
+        self.assertEqual(result['cases'], {'pays': 'failed', 'store': 'error'})
+        self.assertEqual([file for file in files if Path(file).parent in (SCRIPTS, skill.parent)], [])
 
 
 if __name__ == '__main__':
