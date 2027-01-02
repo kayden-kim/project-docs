@@ -26,12 +26,12 @@ def javascript(*items, name='/work/app/a.test.ts', status='passed', **summary):
 
 
 def playwright(*tests, **changes):
-    """One describe block. Each test is a title, project, outcome and the status of every attempt."""
+    """One describe block. Each test is a title, project, outcome, the status of every attempt and the expected one."""
     stats = {name: sum(test[2] == name for test in tests) for name in ('expected', 'unexpected', 'flaky', 'skipped')}
     specs = [{'title': title, 'file': 'pay.spec.ts', 'tests': [{
-        'projectName': project, 'status': outcome, 'expectedStatus': 'passed',
+        'projectName': project, 'status': outcome, 'expectedStatus': expected[0] if expected else 'passed',
         'results': [{'status': status, 'retry': retry} for retry, status in enumerate(attempts)]}]}
-        for title, project, outcome, attempts in tests]
+        for title, project, outcome, attempts, *expected in tests]
     return {'config': {'shard': None}, 'errors': [], 'stats': stats,
             'suites': [{'title': 'pay.spec.ts', 'specs': [], 'suites': [{'title': 'pay', 'specs': specs}]}], **changes}
 
@@ -48,10 +48,11 @@ def receipt(kind, checks):
     for name, (workload, item, run) in checks.items():
         rows[name] = {'status': 'passed', 'collected': 1, 'executed': 1, 'skipped': 0, 'evidence': '1.log', **item,
                       'run': {'id': 'run-1', 'scope': kind, 'origin': 'executed', 'revision': 'v1',
-                              'duration_ms': 12.5, 'workload': workload, **run}}
+                              'observed': True, 'duration_ms': 12.5, 'workload': workload, **run}}
     origins = [row['run']['origin'] for row in rows.values()]
     data = {'revision': 'v1', 'inventory_hash': None, 'results': {}, 'properties': {}, axis: rows,
-            'metrics': {'executed': origins.count('executed'), 'reused': origins.count('reused'), 'excluded': 0}}
+            'metrics': {'executed': origins.count('executed'), 'reused': origins.count('reused'), 'excluded': 0,
+                        'target': None}}
     if kind == 'properties':
         data['selection'] = {'mode': 'all', 'groups': ['properties']}
     return data
@@ -99,6 +100,25 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(self.cases('junit', '<testsuites errors="1"><testsuite name="setup" errors="1"><error/>'
                                              '</testsuite></testsuites>'), {'setup': 'failed'})
 
+    def test_junit_expected_failures_and_disabled_tests_are_not_passes(self):
+        # pytest counts an xfail as skipped, and reports a strict unexpected pass as a failure.
+        self.assertEqual(self.cases('junit', '''<testsuites name="pytest tests">
+            <testsuite name="pytest" errors="0" failures="1" skipped="1" tests="3">
+            <testcase classname="test_a" name="test_known"><skipped type="pytest.xfail" message="bug 7"/></testcase>
+            <testcase classname="test_a" name="test_fixed"><failure message="[XPASS(strict)] bug 8"/></testcase>
+            <testcase classname="test_a" name="test_ok"/></testsuite></testsuites>'''), {
+                'test_a.test_known': 'expected_failure', 'test_a.test_fixed': 'failed', 'test_a.test_ok': 'passed'})
+        self.assertEqual(self.cases('junit', '''<testsuite tests="2" skipped="2">
+            <testcase classname="A" name="known"><skipped type="XFAIL" message="expected failure: 1"/></testcase>
+            <testcase classname="A" name="later"><skipped type="pytest.skip" message="xfail"/></testcase>
+            </testsuite>'''), {'A.known': 'expected_failure', 'A.later': 'skipped'})
+        # GoogleTest and CTest write a disabled test without any child element.
+        self.assertEqual(self.cases('junit', '''<testsuite tests="3" disabled="2" skipped="0">
+            <testcase classname="A" name="runs" status="run" result="completed"/>
+            <testcase classname="A" name="DISABLED_t" status="notrun" result="suppressed"/>
+            <testcase classname="A" name="off" status="disabled"/></testsuite>'''), {
+                'A.runs': 'passed', 'A.DISABLED_t': 'skipped', 'A.off': 'skipped'})
+
     def test_pytest_reruns_are_visible_although_the_report_hides_their_failure(self):
         # Subtests also count in `tests`, so it can exceed the recorded cases.
         self.assertEqual(self.cases('junit', '''<testsuites name="pytest tests">
@@ -145,6 +165,16 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(self.cases('jest', pending), {'/work/app/a.test.ts::cart > later': 'skipped'})
         self.rejected('vitest', unfinished=pending)
 
+    def test_jest_failing_tests_are_expected_failures(self):
+        # Jest counts a `test.failing` that failed as passed, and one that passed as failed.
+        self.assertEqual(self.cases('jest', javascript(
+            ('known', 'passed', {'failing': True, 'invocations': 1}), ('adds', 'passed', {'failing': False}),
+            ('sync', 'passed', {'failing': True, 'invocations': 2, 'retryReasons': ['passed first']}))), {
+                '/work/app/a.test.ts::cart > known': 'expected_failure', '/work/app/a.test.ts::cart > adds': 'passed',
+                '/work/app/a.test.ts::cart > sync': 'flaky'})
+        fixed = javascript(('known', 'failed', {'failing': True}), status='failed')
+        self.assertEqual(self.cases('jest', fixed), {'/work/app/a.test.ts::cart > known': 'failed'})
+
     def test_jest_and_vitest_reject_contradictions(self):
         one = ('adds', 'passed', {})
         for kind in ('jest', 'vitest'):
@@ -169,6 +199,18 @@ class ReaderTest(unittest.TestCase):
             'chromium::pay.spec.ts::pay > 완료': 'passed', 'webkit::pay.spec.ts::pay > 완료': 'failed',
             'chromium::pay.spec.ts::pay > 복구': 'flaky', 'chromium::pay.spec.ts::pay > 보류': 'skipped',
             'chromium::pay.spec.ts::pay > 순서': 'flaky'})
+
+    def test_playwright_expected_failures_are_not_passes(self):
+        report = playwright(('알려진 결함', '', 'expected', ['failed'], 'failed'),
+                            ('고친 결함', '', 'unexpected', ['passed'], 'failed'),
+                            ('재시도', '', 'flaky', ['passed', 'failed'], 'failed'),
+                            ('보류', '', 'skipped', ['skipped'], 'skipped'))
+        self.assertEqual(self.cases('playwright', report), {
+            'pay.spec.ts::pay > 알려진 결함': 'expected_failure', 'pay.spec.ts::pay > 고친 결함': 'failed',
+            'pay.spec.ts::pay > 재시도': 'flaky', 'pay.spec.ts::pay > 보류': 'skipped'})
+        self.rejected('playwright', unexpected_pass=playwright(('완료', '', 'expected', ['passed'], 'failed')),
+                      skipped=playwright(('완료', '', 'expected', ['skipped'], 'skipped')),
+                      timed_out=playwright(('완료', '', 'expected', ['timedOut'], 'timedOut')))
 
     def test_playwright_rejects_partial_runs_and_unsupported_passes(self):
         one = ('완료', 'chromium', 'expected', ['passed'])
@@ -236,6 +278,31 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(result['workload']['pay/model'],
                          model | {'checked_predicates': ['DepositLast', 'TaxFirst'], 'collected': 1})
         self.assertEqual(result['workload']['pay/proof'], proof | {'collected': 1})
+
+    def test_receipts_need_a_whole_run_and_a_consistent_origin(self):
+        one = {'cases': 3}
+        for kind in ('formal', 'properties'):
+            # A tool that cannot list all of its inputs still gives a fresh verdict.
+            fresh = self.parse(kind, receipt(kind, {'a': (one, {}, {'observed': False})}))
+            self.assertEqual((fresh['cases'], fresh['reused']), ({'a': 'passed'}, False))
+            target = receipt(kind, {'a': (one, {}, {})})
+            target['metrics']['target'] = 'pay'
+            unknown = receipt(kind, {'a': (one, {}, {})})
+            del unknown['properties' if kind == 'properties' else 'results']['a']['run']['observed']
+            self.rejected(kind, target=target, unknown_inputs=unknown,
+                          unobserved_reuse=receipt(kind, {'a': (one, {}, {'origin': 'reused', 'observed': False})}),
+                          executed_elsewhere=receipt(kind, {'a': (one, {}, {'source_revision': 'v0'})}),
+                          other_batch=receipt(kind, {'a': (one, {}, {'batch_id': 'run-0'})}))
+        moved = {'origin': 'reused', 'id': 'earlier', 'source_revision': 'v0'}
+        self.assertTrue(self.parse('formal', receipt('formal', {'a': (one, {}, moved)}))['reused'])
+        self.rejected('formal', same_version=receipt('formal', {'a': (one, {}, moved | {'source_revision': 'v1'})}),
+                      batch=receipt('formal', {'a': (one, {}, {'batch_id': 'run-1'})}))
+        batch = receipt('properties', {'a': (one, {}, {'batch_id': 'run-1'})})
+        self.assertEqual(self.parse('properties', batch)['cases'], {'a': 'passed'})
+        self.rejected('properties', reused=receipt('properties', {'a': (one, {}, {'origin': 'reused'})}))
+        for mode in ('changed', 'subsystem', 'no_changes'):
+            batch['selection']['mode'] = mode
+            self.rejected('properties', **{mode: batch})
 
     def test_receipts_reject_partial_mixed_and_unsupported_passes(self):
         for kind, other in (('formal', 'properties'), ('properties', 'formal')):

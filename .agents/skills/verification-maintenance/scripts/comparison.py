@@ -6,6 +6,16 @@ from statistics import median
 LAYERS = ('unit', 'integration', 'e2e', 'property', 'formal')
 GOALS = {'speed': '시간 단축', 'simplify': '시험 간소화', 'repair': '결함 수정', 'coverage': '조건 보강'}
 
+# One of these says how much a property or formal check really explored.
+EXTENT = ('cases', 'states', 'proofs')
+# Set by the check's own settings. The other counts depend on what a run reached before it stopped.
+CONFIGURED = ('collected', 'depth_limit', 'sequence_limit', 'concurrency', 'bounds')
+NAMES = ('checked_predicates', 'test_ids')
+INNER = ('test_ids', 'test_cases', 'test_class_hits')
+# Counts where more is stronger, with the number of names that lead to each count.
+COUNTS = (dict.fromkeys((*EXTENT, 'depth', 'max_sequence', *CONFIGURED[:-1]), 0)
+          | {'class_hits': 1, 'state_hits': 1, 'test_cases': 1, 'test_class_hits': 2})
+
 
 def text(value):
     if not isinstance(value, str) or not value.strip() or value.strip() != value or '\n' in value:
@@ -26,6 +36,31 @@ def layer(plan, test):
     return plan['suites'][suite]['layer']
 
 
+def positive(value, names):
+    if not names:
+        return type(value) is int and value > 0
+    return (isinstance(value, dict) and bool(value)
+            and all(text(name) and positive(count, names - 1) for name, count in value.items()))
+
+
+def validate_minimums(plan):
+    minimums = plan.get('minimums', {})
+    if not isinstance(minimums, dict):
+        raise ValueError('minimums: 검사 ID별 최소 작업량이 필요합니다.')
+    for test, limits in minimums.items():
+        layer(plan, test)
+        if not isinstance(limits, dict) or not limits:
+            raise ValueError(f'{test}: 비어 있지 않은 최소 작업량이 필요합니다.')
+        for field, value in limits.items():
+            if field == 'bounds':
+                text(value)
+            elif field in NAMES:
+                if not ids(value):
+                    raise ValueError(f'{test}.{field}: 비어 있지 않은 ID 배열이 필요합니다.')
+            elif field not in COUNTS or not positive(value, COUNTS[field]):
+                raise ValueError(f'{test}.{field}: 알 수 없는 항목이거나 양의 정수 하한이 아닙니다.')
+
+
 def validate_coverage(plan):
     if not isinstance(plan['coverage'], dict) or not plan['coverage']:
         raise ValueError('시나리오별로 보존할 조건을 지정하세요.')
@@ -43,6 +78,122 @@ def validate_coverage(plan):
             raise ValueError(f'{key}: 회귀 검사가 조건에 연결되지 않았습니다.')
     for test in ids(plan.get('protected', [])):
         layer(plan, test)
+    validate_minimums(plan)
+
+
+def facts(work):
+    """Flatten one workload to {path: value}. Builds, waits and discarded inputs are costs, not coverage."""
+    found = {}
+    for field, value in work.items():
+        if field in NAMES:
+            found.update(((field, name), 1) for name in value)
+        elif field == 'children':
+            found.update(((field, child['kind'], child['id']), child.get('count', 0))
+                         for child in value if child['kind'] not in ('build', 'wait'))
+        elif isinstance(value, dict):
+            for name, count in value.items():
+                if isinstance(count, dict):
+                    found.update(((field, name, key), number) for key, number in count.items())
+                else:
+                    found[field, name] = count
+        else:
+            found[field,] = 0 if field == 'rejected' else value
+    return found
+
+
+def short(path, measured, floor):
+    """An unmeasured value never meets a floor. Text and unknown fields have no order, so they must be equal."""
+    if measured is None:
+        return True
+    ordered = path[0] in COUNTS or path[0] in NAMES or path[0] == 'children'
+    return measured < floor if ordered and type(measured) is type(floor) else measured != floor
+
+
+def minimum_issues(plan, workload, cases):
+    """Check the floors fixed in plan['minimums'] against one measured run, keyed by full suite::case IDs."""
+    issues = []
+    for test, limits in plan.get('minimums', {}).items():
+        if cases.get(test) != 'passed':
+            issues.append(f"{test}: 최소 조건을 확인할 통과 판정 없음 ({cases.get(test, '미수집')})")
+        measured = facts(workload.get(test, {}))
+        for path, floor in facts(limits).items():
+            value = measured.get(path)
+            if short(path, value, floor):
+                issues.append(f"{test}: 최소 조건 미달 또는 미확인: {'.'.join(path)} "
+                              f"(실측 {'미확인' if value is None else value}, 필요 {floor})")
+    return issues
+
+
+def unmeasured(plan, test, workload):
+    """JUnit and similar reports name a property test without saying how many inputs it judged."""
+    return (plan['suites'][test.partition('::')[0]]['layer'] in ('property', 'formal')
+            and not workload.get(test, {}).keys() & set(EXTENT))
+
+
+def allowed_floors(plan, change, test, status):
+    """Floors that may replace the earlier measurement of this check. Text bounds can only change this way."""
+    planned = facts(plan.get('minimums', {}).get(test, {}))
+    if change['goal'] == 'simplify':
+        return planned if change.get('reductions', {}).get(test, {}).get('to') == test else {}
+    if change['goal'] == 'repair':
+        # A failing run stops early or counts shrinking, but its settings are still the policy to keep.
+        return {p: v for p, v in planned.items() if p[0] not in CONFIGURED} if status == 'failed' else {}
+    return {p: v for p, v in planned.items() if p[0] == 'bounds'}
+
+
+def workload_delta(plan, change, before, after):
+    """Return the unexplained losses, and the changes allowed by a floor fixed before the run."""
+    (left, volume), (right, next_volume) = before, after
+    reductions = change.get('reductions', {})
+    issues, reduced = [], []
+    for test, work in volume.items():
+        target = reductions.get(test, {}).get('to', test)
+        old, new = facts(work), facts(next_volume.get(target, {}))
+        floors = allowed_floors(plan, change, test, left.get(test))
+        # A check with one inner test may be replaced under another name. Several need their own witnesses.
+        renamed = None
+        if target != test:
+            previous = {path[1] for path in old if path[0] in INNER}
+            replacements = {path[1] for path in new if path[0] in INNER}
+            if len(previous) == len(replacements) == 1:
+                renamed = replacements.pop()
+        lost = []
+        for path, value in old.items():
+            key = (path[0], renamed, *path[2:]) if renamed and path[0] in INNER else path
+            now = new.get(key)
+            if not short(path, now, value):
+                continue
+            item = f"{'.'.join(path)} {value} → {'미확인' if now is None else now}"
+            if path in floors and not short(path, now, floors[path]):
+                reduced.append(f'{test}: {item} (사전 하한 {floors[path]})')
+            else:
+                lost.append(item)
+        if lost:
+            issues.append(f'{test}: 설명되지 않은 작업량·도달 근거 감소: ' + ', '.join(lost))
+    for old, replacement in reductions.items():
+        for test, measured in ((old, volume), (replacement['to'], next_volume)):
+            if unmeasured(plan, test, measured):
+                issues.append(f'{test}: 간소화한 형식·속성 검사의 실제 탐색·판정량 미확인')
+    if change['goal'] == 'repair':
+        for test, status in left.items():
+            if status != 'failed' or plan['suites'][test.partition('::')[0]]['layer'] not in ('property', 'formal'):
+                continue
+            work = next_volume.get(test, {})
+            extent = next((name for name in EXTENT if name in work or name in volume.get(test, {})), 'collected')
+            if unmeasured(plan, test, next_volume):
+                issues.append(f'{test}: 수정한 형식·속성 검사의 실제 탐색·판정량 미확인')
+            elif extent not in plan.get('minimums', {}).get(test, {}):
+                issues.append(f'{test}: 실패로 일찍 끝난 검사의 계획량을 알 수 없음 (minimums의 {extent} 필요)')
+    return issues, reduced
+
+
+def strengthened(test, volume, next_volume):
+    """An existing check counts as an addition only when it measured more than before."""
+    if test not in volume:
+        return False
+    old = facts(volume[test])
+    return any(path[0] != 'rejected' and path[0] not in CONFIGURED and value and short(path, old.get(path), value)
+               for path, value in facts(next_volume.get(test, {})).items())
 
 
 def timing(before, after, goal):
@@ -155,26 +306,29 @@ def evaluate(plan, change, runs):
     right, next_volume = expected.get('after', ({}, {}))
     if goal == 'speed' and (left != right or volume != next_volume):
         issues.append('판정 대상·건수 또는 실제 작업량 불일치')
-    if goal == 'speed' and any(not {'cases', 'proofs', 'states'} & work.keys() for work in volume.values()):
+    if goal == 'speed' and any(unmeasured(plan, test, volume) for test in left):
         issues.append('형식·속성 검사의 실제 탐색·판정량 미확인')
-    if goal != 'speed':
-        for test, work in volume.items():
-            replacement = change.get('reductions', {}).get(test, {}).get('to', test)
-            after_work = next_volume.get(replacement, {})
-            if work != after_work and (test not in change.get('reductions', {}) or
-                                      test in plan.get('protected', [])):
-                issues.append(f'{test}: 설명되지 않은 검사 작업량 변경')
+    reduced = []
+    if goal != 'speed' and left and right:
+        losses, reduced = workload_delta(plan, change, expected['before'], expected['after'])
+        issues.extend(losses)
+    for side, (cases, workload) in expected.items():
+        # A repair or an addition may start below the floor; its result may not.
+        if side == 'after' or goal in ('speed', 'simplify'):
+            issues.extend(f'{side}: {issue}' for issue in minimum_issues(plan, workload, cases))
     if goal == 'repair' and ('failed' not in left.values() or not any(
             left.get(t) == 'failed' and right.get(t) == 'passed'
             for row in plan['coverage'].values() for t in row['tests'])):
         issues.append('같은 검사에서 수정 전 실패와 수정 후 통과를 확인할 수 없음')
-    if goal == 'coverage' and not any(set(v) - set(plan['coverage'][k]['tests']) for k, v in change.get('add', {}).items()):
+    if goal == 'coverage' and not any(
+            test not in plan['coverage'][key]['tests'] or strengthened(test, volume, next_volume)
+            for key, tests in change.get('add', {}).items() for test in tests):
         issues.append('추가 검사의 근거 없음')
     coverage = coverage_delta(plan, change, left, right, issues) if left and right else {}
     result = timing(sides['before'], sides['after'], goal) if not issues else '비교 불가'
     if goal == 'speed' and result != '단축':
         issues.append('속도 개선 미확인: ' + result)
-    return dict(times=sides, before=left, after=right, coverage=coverage,
+    return dict(times=sides, before=left, after=right, coverage=coverage, reduced=reduced,
                 timing=result, issues=list(dict.fromkeys(issues)))
 
 
@@ -210,7 +364,8 @@ def render(record):
     lines += ['', '| 항목 | 변경 전 | 변경 후 |', '|---|---|---|',
               f"| 입력 지문 | {record['base']} | {record.get('target') or '미확인'} |",
               f'| 경과 ms 중앙값 (범위, 회차) | {durations(a)} | {durations(b)} |']
-    for label, status in [('통과', 'passed'), ('실패', 'failed'), ('건너뜀', 'skipped'), ('불안정', 'flaky')]:
+    for label, status in [('통과', 'passed'), ('실패', 'failed'), ('예상된 실패', 'expected_failure'),
+                          ('건너뜀', 'skipped'), ('불안정', 'flaky')]:
         counts = [list(result[k].values()).count(status) if result[k] else '미확인' for k in ('before', 'after')]
         lines.append(f'| {label} | {counts[0]} | {counts[1]} |')
     if a and b and result['timing'] != '비교 불가':
@@ -224,4 +379,6 @@ def render(record):
         lines.append('| ' + ' | '.join(cell(x or '미확인') for x in cells) + ' |')
     for old, replacement in change.get('reductions', {}).items():
         lines += ['', f"- {old} → {replacement['to']}: {replacement['reason']}"]
+    if reduced := result.get('reduced'):  # Absent in a run that started with an older version of this tool.
+        lines += ['', '계획의 사전 하한으로 허용한 작업량 변경:', '', *(f'- {item}' for item in reduced)]
     return '\n'.join(lines) + '\n'

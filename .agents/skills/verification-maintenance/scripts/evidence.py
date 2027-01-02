@@ -6,12 +6,12 @@ import json
 import os
 from pathlib import Path
 import platform
-import re
 import shutil
 import tempfile
 import time
 
 from comparison import GOALS, LAYERS, ids, layer, text, validate_coverage
+from gates import RUNNER, command, identifier, validate_required
 from readers import FORMATS, decode, parse_results
 from runtime import execute, revision, tree
 
@@ -42,37 +42,27 @@ def write(path, value):
     os.replace(fp.name, path)
 
 
-def identifier(name):
-    if not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', text(name)):
-        raise ValueError(f'영문 소문자·숫자로 시작하는 실행 ID가 필요합니다: {name}')
-    return name
-
-
-def command(args):
-    if not isinstance(args, list) or not args or not all(text(arg) for arg in args):
-        raise ValueError('명령은 비어 있지 않은 인수 배열이어야 합니다.')
-    return args
-
-
 def validate_plan(plan):
     text(plan['scope'])
     text(plan['conditions'])
+    if plan.keys() - {'scope', 'conditions', 'suites', 'required', 'protected', 'coverage', 'minimums'}:
+        raise ValueError('초안과 미확인 항목을 검토하고 실행 계획의 필드만 제출하세요.')
     if not plan['suites'] or not isinstance(plan['suites'], dict) or not isinstance(plan['required'], dict):
         raise ValueError('최소 한 묶음과 추가 필수 명령 목록이 필요합니다.')
     for name, spec in plan['suites'].items():
         identifier(name)
         command(spec['command'])
+        if spec.keys() - {'layer', 'command', 'format', 'result'}:
+            raise ValueError(f'{name}: 지원하지 않는 검증 묶음 필드')
         if spec['format'] not in FORMATS or spec['layer'] not in LAYERS:
             raise ValueError(f'{name}: 결과 형식 또는 검증 계층 확인 필요')
-        if spec['format'] in ('formal', 'properties') and spec['layer'] != {'formal': 'formal', 'properties': 'property'}[spec['format']]:
+        if RUNNER.get(spec['format'], spec['layer']) != spec['layer']:
             raise ValueError('설계·구현 검사 계층이 일치하지 않습니다.')
         if 'result' in spec:
             path = Path(text(spec['result']))
-            if path.is_absolute() or '..' in path.parts:
+            if path.anchor or '..' in path.parts:
                 raise ValueError('프로젝트 내부의 원본 경로가 필요합니다.')
-    for name, args in plan['required'].items():
-        identifier(name)
-        command(args)
+    validate_required(plan)
     validate_coverage(plan)
 
 
@@ -80,9 +70,15 @@ def validate_change(plan, item):
     identifier(item['id'])
     text(item['change'])
     speed = item['goal'] == 'speed'
-    if item['goal'] not in GOALS or item.keys() - {'id', 'change', 'goal', 'files', 'reductions', 'add', 'rounds', 'warmups'}:
+    if 'candidate' in item:
+        identifier(item['candidate'])
+    if item['goal'] not in GOALS or item.keys() - {
+            'id', 'candidate', 'change', 'goal', 'files', 'reductions', 'add', 'rounds', 'warmups'}:
         raise ValueError('변경 명세의 목적과 필드를 확인하세요. 수동 실행 결과는 받지 않습니다.')
-    if not ids(item['files']) or any(Path(p).is_absolute() or '..' in Path(p).parts for p in item['files']):
+    files = ids(item['files'])
+    if (not files or len({os.path.normcase(p) for p in files}) != len(files)
+            or any(Path(p).anchor or '..' in Path(p).parts or '\\' in p or p == '.' or Path(p).as_posix() != p
+                   for p in files)):
         raise ValueError('변경할 프로젝트 내 파일 목록을 먼저 고정하세요.')
     for key, minimum in [('rounds', 3 if speed else 1), ('warmups', 1 if speed else 0)]:
         val = item.setdefault(key, minimum)
@@ -103,10 +99,18 @@ def environment():
     return [platform.platform(), platform.machine(), platform.python_version(), digest(platform.node()), os.cpu_count()]
 
 
-def fingerprint(root, state):
+def snapshot(root, state):
+    start = time.perf_counter()
     if revision(root) != state['revision'] or environment() != state['machine']:
         raise ValueError('기준 버전 또는 실행 환경이 달라졌습니다.')
-    return digest(tree(root))
+    files = tree(root)
+    state['cost']['snapshot_ms'] += round((time.perf_counter() - start) * 1000, 3)
+    state['cost']['snapshots'] += 1
+    return files
+
+
+def fingerprint(root, state):
+    return digest(snapshot(root, state))
 
 
 def budget(state, folder, final=False):
@@ -123,6 +127,30 @@ def signature(path):
     return stat.st_ino, stat.st_mtime_ns, stat.st_size
 
 
+def runner_metadata(output, completion):
+    data = read(output)
+    fields = {'inventory_hash': data.get('inventory_hash')}
+    if completion:
+        decision = read(output.with_name('completion.json'))
+        summary = read(output.with_name('summary.json'))
+        axes = {'formal': summary, 'properties': summary['properties']}
+        selected = 'properties' if 'selection' in data else 'formal'
+        if (not all(isinstance(axis, dict) for axis in axes.values())
+                or not isinstance(decision, dict) or not isinstance(decision.get('reports'), dict)
+                or decision['reports'].keys() != {key for key, axis in axes.items() if axis['results']}
+                or data['revision'] != summary['revision'] or data['inventory_hash'] != summary['inventory_hash']
+                or data[selected if selected == 'properties' else 'results'] != axes[selected]['results']):
+            raise ValueError('완료 판정의 범위·버전 또는 집계한 검사 결과가 이번 실행과 다릅니다.')
+        fields['completion'] = decision
+    return fields
+
+
+def copy_fresh(source, output, old):
+    if not source.is_file() or source.resolve() != source or signature(source) == old:
+        raise ValueError(f'이번 명령의 새 실행 결과가 없습니다: {source}')
+    shutil.copyfile(source, output)
+
+
 def collect(folder, state, root, name, spec, side, warmup=False):
     """One command. The parent journal pins each result and its log separately."""
     final = side in ('final', 'required')
@@ -137,24 +165,37 @@ def collect(folder, state, root, name, spec, side, warmup=False):
         if source.is_relative_to(folder):
             raise ValueError('유지보수 기록은 시험 결과로 사용할 수 없습니다.')
         old = signature(source)
-    receipt = dict(suite=name, side=side, warmup=warmup, command=spec['command'], cwd=str(root),
+        if spec.get('completion'):
+            decision = source.with_name('completion.json')
+            summary = root / '.work/reports/formal-coverage/summary.json'
+            previous = signature(decision), signature(summary)
+    state['sequence'] += 1
+    receipt = dict(sequence=state['sequence'], suite=name, side=side, warmup=warmup,
+                   command=spec['command'], cwd=str(root),
                    format=spec.get('format'), path=run.relative_to(folder).as_posix(),
                    cases={}, workload={}, reused=False, files={})
     try:
         receipt.update(execute(spec['command'], root, output, log, budget(state, folder, final), folder / 'STOP'))
         if not receipt['interruption'] and 'format' in spec:
+            started = time.perf_counter()
             if result == 'stdout':
                 shutil.copyfile(log, output)
             elif source is not None:
-                if not source.is_file() or source.resolve() != source or signature(source) == old:
-                    raise ValueError(f'이번 명령의 새 실행 결과가 없습니다: {result}')
-                shutil.copyfile(source, output)
+                copy_fresh(source, output, old)
             if output.is_dir() and spec['format'] == 'junit' and output.resolve() == output:
                 receipt['files'].update({'result/' + f.name: checksum(f) for f in output.glob('*.xml')})
             else:
                 receipt['files']['result'] = checksum(output)
             receipt.update(parse_results(spec['format'], output, root))
-    except (OSError, ValueError) as exc:
+            if spec['format'] in RUNNER:
+                if spec.get('completion'):
+                    for path, prior in zip((decision, summary), previous):
+                        saved = run / path.name
+                        copy_fresh(path, saved, prior)
+                        receipt['files'][path.name] = checksum(saved)
+                receipt.update(runner_metadata(output, spec.get('completion')))
+            receipt['parse_ms'] = round((time.perf_counter() - started) * 1000, 3)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         receipt['error'] = str(exc)
         if 'code' not in receipt:
             receipt.update(code=None, elapsed_ms=0, interruption='launch')
@@ -176,6 +217,8 @@ def verify_raw(folder, row):
                 {'result/' + f.name for f in output.glob('*.xml')} != set(row['files']) - {'output.log'}):
             raise ValueError('실행 결과 경로 또는 파일 목록 변경')
         parsed = parse_results(row['format'], output, row['cwd'])
+        if row['format'] in RUNNER:
+            parsed.update(runner_metadata(output, 'completion.json' in row['files']))
         if any(row[k] != v for k, v in parsed.items()):
             raise ValueError('신고한 검사 결과와 원본 판정 불일치')
 

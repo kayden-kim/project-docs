@@ -2,9 +2,13 @@
 
     from readers import FORMATS, parse_results
     parse_results('junit', Path('before/junit.xml'))
-    # {'cases': {id: 'passed'|'failed'|'skipped'|'flaky'}, 'workload': {id: {...}}, 'reused': bool}
+    # {'cases': {id: 'passed'|'failed'|'skipped'|'flaky'|'expected_failure'}, 'workload': {id: {...}},
+    #  'reused': bool}
 
-A test that needed a second attempt is `flaky`, never `passed`. A malformed, contradictory or partial report,
+A test that needed a second attempt is `flaky`, never `passed`. A test marked to fail that did fail is
+`expected_failure`, because its assertion does not hold; one that passes unexpectedly keeps the verdict of its
+runner. Only marks in the report count: Vitest `test.fails`, Jest `test.failing` before version 30 and a
+non-strict pytest XPASS are written as ordinary passes. A malformed, contradictory or partial report,
 and an ID that names two tests, is a ValueError instead of a shorter list. A file, suite or package that failed
 outside its tests is a failed case of its own. `workload` holds the volume of formal and property checks without
 any time, and is empty for other formats. `reused` means that at least one verdict came from an earlier run.
@@ -20,11 +24,15 @@ from xml.etree import ElementTree
 
 SUITES = ('testsuites', 'testsuite')
 RETRIED = {'flakyFailure', 'flakyError', 'rerunFailure', 'rerunError'}
+XFAIL = {'pytest.xfail', 'XFAIL'}  # The type of <skipped> in pytest and unittest-xml-reporting.
+NOT_RUN = {'notrun', 'disabled'}  # GoogleTest and CTest mark a disabled test only in its status attribute.
 # Jest reports a skipped test as pending. In Vitest pending means that the test never finished.
 JEST = {'passed': 'passed', 'failed': 'failed', 'pending': 'skipped', 'skipped': 'skipped',
         'disabled': 'skipped', 'todo': 'skipped'}
 VITEST = {'passed': 'passed', 'failed': 'failed', 'skipped': 'skipped', 'todo': 'skipped'}
 PLAYWRIGHT = {'expected': 'passed', 'unexpected': 'failed', 'flaky': 'flaky', 'skipped': 'skipped'}
+# What an `expected` outcome proves depends on the status that the test was expected to end with.
+EXPECTED = {'passed': 'passed', 'failed': 'expected_failure'}
 GO = {'pass': 'passed', 'fail': 'failed', 'skip': 'skipped'}
 # The runner says `failed` only for a violation. Anything without a verdict is `not_run`.
 RECEIPT = {'passed': 'passed', 'failed': 'failed', 'not_run': 'skipped'}
@@ -93,8 +101,10 @@ def junit_case(case):
         status = 'failed'
     elif tags & RETRIED:
         status = 'flaky'
+    elif any(child.tag == 'skipped' and child.get('type') in XFAIL for child in case):
+        status = 'expected_failure'
     else:
-        status = 'skipped' if 'skipped' in tags else 'passed'
+        status = 'skipped' if 'skipped' in tags or case.get('status') in NOT_RUN else 'passed'
     # Surefire reports a class that failed or was disabled as a whole without a test name.
     if not case.get('name') and status == 'passed':
         raise ValueError('이름 없는 시험이 통과로 기록됐습니다')
@@ -122,6 +132,8 @@ def junit_file(path, cases):
             if declared < len({test for test, _ in rows}) or (declared > len(rows) and not pytest):
                 raise ValueError(f'{where}: 선언한 시험 수({declared})와 기록한 시험 수({len(rows)})가 다릅니다')
         found = {status for _, status in rows}
+        if 'expected_failure' in found:
+            found.add('skipped')  # The summary counts an expected failure as skipped.
         if not broken.isdisjoint(suite.iter()):
             found.add('failed')
         for status, names in (('failed', ('failures', 'errors')), ('skipped', ('skipped', 'disabled'))):
@@ -166,6 +178,8 @@ def javascript(path, root, *, statuses):
             if status == 'passed' and (item.get('invocations', 1) != 1 or item.get('retryReasons')
                                        or item.get('failureMessages')):
                 status = 'flaky'
+            elif status == 'passed' and item.get('failing'):
+                status = 'expected_failure'  # Jest inverts the verdict of `test.failing`.
             add(cases, test, status)
         if outcome == 'failed' and not violated:
             add(cases, source, 'failed')  # Load, compile or hook failure.
@@ -200,10 +214,10 @@ def playwright(path, root):
                 totals[outcome] += 1
                 status = PLAYWRIGHT[outcome]
                 if status == 'passed':
-                    if not attempts or attempts[-1] != item['expectedStatus']:
-                        raise ValueError(f'{test}: 통과를 뒷받침하는 실행 결과가 없습니다')
-                    if len(attempts) > 1:
-                        status = 'flaky'
+                    expected = item['expectedStatus']
+                    if expected not in EXPECTED or not attempts or attempts[-1] != expected:
+                        raise ValueError(f'{test}: 기대한 판정을 뒷받침하는 실행 결과가 없습니다')
+                    status = 'flaky' if len(attempts) > 1 else EXPECTED[expected]
                 add(cases, test, status)
         for child in suite.get('suites', ()):
             visit(child, [*titles, child['title']])
@@ -312,6 +326,9 @@ def receipt(path, root, *, axis):
     metrics = data['metrics']
     if count(metrics['excluded'], 'excluded'):
         raise ValueError(f"일부만 실행한 기록입니다: 제외한 검사 {metrics['excluded']}개")
+    # A change or subsystem selection excludes nothing it counts, yet it says nothing about the other checks.
+    if metrics.get('target') is not None or implementation and data['selection']['mode'] != 'all':
+        raise ValueError('일부만 선택한 기록입니다. 전체 실행 결과가 필요합니다')
     scopes = ('properties', 'properties-extended') if implementation else ('formal',)
     cases, workload, origins, runs, reused = {}, {}, Counter(), set(), False
     for check, item in data[axis].items():
@@ -325,6 +342,13 @@ def receipt(path, root, *, axis):
         if (origin not in ('executed', 'reused') or origin == 'reused' and status != 'passed'
                 or run['scope'] not in scopes or run['revision'] != data['revision']):
             raise ValueError(f'{check}: 이번 실행 기록의 범위·버전·출처와 맞지 않습니다')
+        # An incomplete input trace leaves a fresh verdict valid, but that verdict cannot be reused.
+        if type(run['observed']) is not bool or origin == 'reused' and (implementation or not run['observed']):
+            raise ValueError(f'{check}: 입력을 모두 관찰한 설계 검사만 재사용할 수 있습니다')
+        if 'source_revision' in run and (origin != 'reused' or run['source_revision'] in (None, data['revision'])):
+            raise ValueError(f'{check}: 원본 버전은 다른 버전의 결과를 재사용할 때만 기록합니다')
+        if 'batch_id' in run and (not implementation or run['batch_id'] != run['id']):
+            raise ValueError(f'{check}: 실행 묶음(batch_id)이 이번 구현 실행과 다릅니다')
         origins[origin] += 1
         if origin == 'executed':
             runs.add((run['id'], run['scope']))

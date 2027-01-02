@@ -6,6 +6,7 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+from statistics import median
 import sys
 import unittest
 
@@ -36,6 +37,11 @@ def measured(before, after, **changes):
     return dict(id='browser', workload='checkout-20', before_ms=before, after_ms=after, accepted=True) | changes
 
 
+def sampled(before, after, **changes):
+    return measured(round(median(before)), round(median(after)), goal='speed', before_samples=before,
+                    after_samples=after) | changes
+
+
 def covered(layer, status, *tests):
     return dict(scenario='refund', layer=layer, status=status, tests=list(tests))
 
@@ -54,6 +60,25 @@ class PortfolioTest(unittest.TestCase):
                          ['failure', 'gap', 'parallel', 'frequent', 'rare'])
         self.assertEqual((result['candidates'][2]['daily_critical_ms'], result['candidates'][2]['daily_wall_ms']),
                          (1000, 10000))
+
+    def test_unknown_costs_are_shown_without_a_cost_rank(self):
+        def uncosted(name, kind='cost', status='open'):
+            return dict(id=name, kind=kind, fingerprint='v1', status=status, reason='cost not measured')
+
+        result = analyze(run(1, candidates=[
+            uncosted('a-cost'), candidate('free', frequency=0), uncosted('failure', 'failure'),
+            uncosted('held', status='defer'), uncosted('finished', status='done'),
+        ]), [])
+        self.assertEqual([row['id'] for row in result['candidates']], ['failure', 'free', 'a-cost'])
+        self.assertIsNone(result['candidates'][-1]['daily_wall_ms'])
+        self.assertEqual(result['deferred'], ['held'])
+        report = markdown(result)
+        self.assertIn('| 1 | 실패·반례 | failure | cost not measured | 미확인 | 미확인 | 미확인 | 미확인 |', report)
+        self.assertIn('| 순위 없음 | 반복 비용 | a-cost |', report)
+        # Measuring the cost later does not reopen the same deferral.
+        history = [run(1, candidates=[uncosted('held', status='defer')])]
+        measured_later = analyze(run(2, candidates=[candidate('held')]), history)
+        self.assertEqual((measured_later['candidates'], measured_later['deferrals'][0]['count']), ([], 2))
 
     def test_unchanged_deferral_survives_reopening_attempts_until_conditions_change(self):
         history = [run(1, candidates=[candidate('db', status='defer', reason='shared server')]),
@@ -75,6 +100,16 @@ class PortfolioTest(unittest.TestCase):
         finished = run(4, candidates=[candidate('db', status='done')])
         recurred = analyze(run(5, candidates=[candidate('db')]), [*history, finished])
         self.assertEqual([row['id'] for row in recurred['candidates']], ['db'])
+
+    def test_deferrals_remain_outstanding_without_resubmission(self):
+        history = [run(1, candidates=[candidate('db', status='defer', reason='shared server', fingerprint='db-v1'),
+                                      candidate('cache', status='defer')]),
+                   run(2, candidates=[candidate('cache', status='done')])]
+        result = analyze(run(3, candidates=[candidate('browser', status='defer')]), history)
+        self.assertEqual({row['id']: (row['fingerprint'], row['count'], row['carried']) for row in result['deferrals']},
+                         {'db': ('db-v1', 1, True), 'browser': ('v1', 1, False)})
+        self.assertEqual(result['deferred'], ['db', 'browser'])
+        self.assertIn('| db | 반복 비용 | shared server | db-v1 | 1 | run-1 | 이전 보류 유지 |', markdown(result))
 
     def test_coverage_keeps_layers_separate_and_reports_lost_checks(self):
         history = [run(1, coverage=[covered('unit', 'direct', 'amount', 'limit'), covered('e2e', 'direct', 'recovery')]),
@@ -102,6 +137,8 @@ class PortfolioTest(unittest.TestCase):
             ([('first', 'failed'), ('retry', 'failed')], False),
             ([('first', 'passed'), ('suite', 'passed')], False),
             ([('first', 'passed'), ('suite', 'skipped')], False),
+            ([('first', 'expected_failure'), ('suite', 'passed')], True),
+            ([('first', 'expected_failure'), ('suite', 'expected_failure')], False),
         ]:
             with self.subTest(results=results):
                 result = analyze(run(1, observations=observed(*results)), [])
@@ -109,6 +146,17 @@ class PortfolioTest(unittest.TestCase):
         first = analyze(run(1, observations=observed(('first', 'failed'), ('retry', 'passed'))), [])
         self.assertEqual(first['tests'][0]['first_failure'], {'position': 1, 'mode': 'first'})
         self.assertIn('첫 실행 실패 → 재시도 통과', markdown(first))
+
+    def test_expected_failure_is_reported_and_never_resolves_a_defect(self):
+        current = run(2, observations=observed(('first', 'expected_failure'), ('suite', 'skipped')))
+        for status in ('open', 'fixed'):
+            with self.subTest(status=status):
+                result = analyze(current, [run(1, defects=[defect(status=status)])])
+                self.assertEqual(result['tests'][0]['verdict'], 'expected_failure')
+                self.assertIsNotNone(result['defects'][0]['action'])
+                self.assertIn('예상된 실패 (통과 아님)', markdown(result))
+        failed = analyze(run(1, observations=observed(('first', 'expected_failure'), ('suite', 'failed'))), [])
+        self.assertEqual(failed['tests'][0]['verdict'], 'failed')
 
     def test_previous_instability_remains_visible_after_a_pass_or_missing_result(self):
         history = [run(1, observations=observed(('first', 'failed'), ('retry', 'passed')))]
@@ -140,30 +188,80 @@ class PortfolioTest(unittest.TestCase):
         self.assertEqual(reopened['unresolved'], ['D-1'])
         self.assertTrue(reopened['defects'][0]['reopened'])
 
-    def test_improvement_regression_requires_accepted_results_for_the_same_work(self):
-        history = [run(1, measurements=[measured(100, 50)]),
-                   run(2, environment='linux', measurements=[measured(20, 10)]),
-                   run(3, measurements=[measured(50, 5, accepted=False)])]
+    def test_trial_verification_and_recurrence_stay_unresolved_across_runs(self):
+        history = [run(1, defects=[defect()]), run(2, defects=[defect(status='verified_in_trial')])]
+        passed = observed(('first', 'passed'))
+        trial = analyze(history[1], history[:1])
+        self.assertEqual((trial['unresolved'], trial['defects'][0]['carried']), (['D-1'], False))
+        self.assertIn('--check', trial['defects'][0]['action'])
+
+        carried = analyze(run(3, observations=passed), history)
+        self.assertEqual((carried['unresolved'], carried['defects'][0]['status']), (['D-1'], 'verified_in_trial'))
+        self.assertIn('이전 실행의 사본', carried['defects'][0]['action'])
+
+        history += [run(3, defects=[defect(status='fixed')]), run(4, defects=[defect(status='reopened')])]
+        self.assertEqual(analyze(history[2], history[:2])['unresolved'], [])
+        recurred = analyze(run(5, observations=passed), history)
+        self.assertEqual((recurred['unresolved'], recurred['defects'][0]['reopened']), (['D-1'], True))
+        self.assertIn('run-1 미해결 → run-2 미해결: 격리 사본에서만 수정 확인 → run-3 수정 완료 → run-4 미해결: 수정 뒤 재발',
+                      markdown(recurred))
+
+    def test_trend_needs_repeated_separated_samples_of_the_same_accepted_work(self):
+        history = [run(1, measurements=[sampled([100, 104, 98], [50, 52, 49])]),
+                   run(2, environment='linux', measurements=[sampled([20, 21, 22], [10, 11, 12])]),
+                   run(3, measurements=[sampled([50, 51, 52], [5, 6, 7], accepted=False)])]
         for current, status, difference in [
-            (measured(80, 60), 'regressed', 30), (measured(50, 40), 'held', 0),
-            (measured(80, 60, workload='checkout-40'), 'new', None),
+            (sampled([80, 82, 79], [60, 61, 59]), 'regressed', 30),
+            (sampled([51, 300, 50], [40, 41, 39]), 'held', None),
+            (sampled([70, 300, 52], [40, 41, 39]), 'held', None),
+            (sampled([41, 40, 42], [30, 31, 32]), 'faster', -9),
+            (sampled([80, 82], [60, 61]), 'insufficient', None),
+            (measured(80, 60), 'insufficient', None),
+            (sampled([80, 82, 79], [60, 61, 59], workload='checkout-40'), 'new', None),
         ]:
             with self.subTest(current=current):
-                trend = analyze(run(4, measurements=[current]), history)['measurements'][-1]
+                result = analyze(run(4, measurements=[current]), history)
+                trend = result['measurements'][-1]
                 self.assertEqual((trend['status'], trend['since_previous_ms']), (status, difference))
-        rejected = analyze(run(4, measurements=[measured(80, 60, accepted=False)]), history)
+                self.assertEqual('| 회귀 의심 |' in markdown(result), status == 'regressed')
+        rejected = analyze(run(4, measurements=[sampled([80, 82, 79], [60, 61, 59], accepted=False)]), history)
         self.assertEqual(rejected['measurements'][0]['status'], 'unchecked')
         self.assertEqual(rejected['rejected_measurements'], ['browser'])
 
-    def test_later_final_suite_rechecks_previous_optimization_only_at_equal_volume(self):
-        history = [run(1, measurements=[measured(100, 50)], final_sample=dict(workload='checkout-20', elapsed_ms=55))]
-        current = run(2, final_sample=dict(workload='checkout-20', elapsed_ms=90))
+    def test_final_suite_time_never_judges_an_individual_improvement(self):
+        history = [run(1, measurements=[sampled([100, 104, 98], [50, 52, 49])],
+                       final_sample=dict(workload='checkout-20', elapsed_ms=55))]
+        current = run(2, final_sample=dict(workload='checkout-20', elapsed_ms=900))
         result = analyze(current, history)
-        self.assertEqual(result['measurements'][0]['since_previous_ms'], 40)
-        self.assertEqual(result['measurements'][0]['status'], 'regressed')
-        self.assertEqual([row['elapsed_ms'] for row in result['final_samples']], [55, 90])
+        self.assertEqual((result['measurements'][0]['status'], result['measurements'][0]['since_previous_ms']),
+                         ('unchecked', None))
+        self.assertEqual([row['elapsed_ms'] for row in result['final_samples']], [55, 900])
         current['final_sample']['workload'] = 'checkout-30'
-        self.assertEqual(analyze(current, history)['measurements'][0]['status'], 'unchecked')
+        self.assertEqual([row['elapsed_ms'] for row in analyze(current, history)['final_samples']], [900])
+
+    def test_savings_need_a_confirmed_speedup_and_known_frequency(self):
+        before, after = [100, 104, 98], [50, 52, 49]
+        current = run(1, measurements=[
+            sampled(before, after, frequency=20, investment_ms=2500),
+            sampled(before, after, id='no-investment', frequency=20),
+            sampled(before, after, id='no-frequency', investment_ms=2500),
+            sampled(before, after, id='unused', frequency=0, investment_ms=2500),
+            sampled(before, [50, 99, 49], id='noisy', frequency=20, investment_ms=2500),
+            sampled(before, after, id='simpler', goal='simplify', frequency=20, investment_ms=2500),
+            measured(100, 50, id='no-samples', goal='speed', frequency=20, investment_ms=2500),
+            sampled(before, after, id='rejected', accepted=False, frequency=20, investment_ms=2500),
+        ])
+        result = analyze(current, [])
+        rows = {row['id']: row for row in result['savings']}
+        self.assertEqual({name: (row['daily_saved_ms'], row['payback_days']) for name, row in rows.items()},
+                         {'browser': (1000, 2.5), 'no-investment': (1000, None)} | dict.fromkeys(
+                             ('no-frequency', 'unused', 'noisy', 'simpler', 'no-samples'), (None, None)))
+        self.assertEqual({name for name, row in rows.items() if row['reason']},
+                         {'no-frequency', 'unused', 'noisy', 'simpler', 'no-samples'})
+        report = markdown(result)
+        self.assertIn('| browser | 50 | 20 | 1,000 | 2,500 | 2.5 |', report)
+        self.assertIn('| no-investment | 50 | 20 | 1,000 | 미측정 | 계산 불가 |', report)
+        self.assertEqual(analyze(run(2), [current])['savings'], [])
 
     def test_costs_remain_separate_and_only_compare_the_same_environment(self):
         result = analyze(run(3, elapsed_ms=7000, command_ms=3000), [run(1), run(2, environment='linux')])
@@ -192,6 +290,8 @@ class PortfolioTest(unittest.TestCase):
             dict(started='2027-01-02T01:00:00+09:00'), dict(started='yesterday'), dict(coverage=None),
             dict(candidates=['db']), dict(candidates=[{'id': 'db'}]), dict(candidates=[candidate('db', kind='slow')]),
             dict(candidates=[candidate('db', setup_ms=101)]), dict(candidates=[candidate('db', critical_ms=101)]),
+            dict(candidates=[candidate('db', frequency=None)]),
+            dict(candidates=[dict(id='db', kind='cost', fingerprint='v1', status='defer', reason='slow', wall_ms=100)]),
             dict(candidates=[candidate('db'), candidate('db')]), dict(candidates=[candidate('db', reason=' ')]),
             dict(coverage=[covered('unit', 'direct')]), dict(coverage=[covered('unit', 'missing', 'amount')]),
             dict(coverage=[covered('unit', 'unknown'), covered('unit', 'unknown')]),
@@ -199,6 +299,11 @@ class PortfolioTest(unittest.TestCase):
             dict(observations=observed(('first', ['passed']))), dict(defects=[defect(status='closed')]),
             dict(measurements=[measured(0, 10)]), dict(measurements=[measured(10, 5, accepted=1)]),
             dict(measurements=[measured(10, 5), measured(10, 4)]),
+            dict(measurements=[measured(10, 5, before_samples=[])]),
+            dict(measurements=[measured(10, 5, before_samples=[10, 11, 12])]),
+            dict(measurements=[measured(10, 1, after_samples=[True])]),
+            dict(measurements=[measured(10, 5, goal='repair')]), dict(measurements=[measured(10, 5, frequency=None)]),
+            dict(measurements=[measured(10, 5, investment_ms=1.5)]),
         ]:
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 analyze(run(2, **changes), [])

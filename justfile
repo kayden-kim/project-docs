@@ -69,6 +69,8 @@ verify: docs-check properties _verify-native
     @uv run --script scripts/test_formal_effort.py
     @uv run --script scripts/test_formal_ci.py
     @uv run --script scripts/test_maintenance_readers.py
+    @uv run --script scripts/test_maintenance_gates.py
+    @uv run --script scripts/test_maintenance_planning.py
     @uv run --script scripts/test_maintenance_runtime.py
     @uv run --script scripts/test_maintenance_portfolio.py
     @uv run --script scripts/test_verification_maintenance.py

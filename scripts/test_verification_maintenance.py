@@ -20,7 +20,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(SKILL))
 from comparison import evaluate, timing, validate_review
 from evidence import read, validate_change
-from report import main
+from report import main, summarize_run
 
 
 # This program runs actual assertions against the price implementation in its own checkout.
@@ -77,8 +77,8 @@ class MaintenanceTest(unittest.TestCase):
         self.out = self.project / '.work/reports/verification-maintenance/night'
         self.change = self.out / 'duplicate/comparison.json'
 
-    def cli(self, action, arg=None, *, expected=0, external=False, extra=()):
-        args = ['night', '--' + action]
+    def cli(self, action, arg=None, *, expected=0, external=False, extra=(), run='night'):
+        args = [run, '--' + action]
         if isinstance(arg, dict):
             data = self.root / (action + '.json')
             data.write_text(json.dumps(arg), encoding='utf-8')
@@ -124,13 +124,22 @@ class MaintenanceTest(unittest.TestCase):
         self.cli('before', dict(id='repair', goal='repair', files=['price.py'], change='enforce zero floor'))
         self.cli('after', self.trial)
         self.cli('accept', {'floor': REVIEW['floor'] | dict(tests=[LIMIT, DUP])})
-        self.cli('notes', {'defects': [dict(id='D-1', test=LIMIT, repro='charge(10,12)', status='fixed')]})
+        defect = dict(id='D-1', test=LIMIT, repro='charge(10,12)')
+        self.cli('notes', {'defects': [dict(defect, status='fixed')]}, expected=1)
+        self.cli('notes', {'defects': [dict(defect, status='verified_in_trial')]})
         shutil.copyfile(self.trial / 'price.py', self.project / 'price.py')
         self.cli('finish')
+        before = read(self.out / 'summary.json')
+        self.assertFalse(before['complete'])
+        self.assertEqual(before['analysis']['unresolved'], ['D-1'])
+        self.assertEqual(before['analysis']['defects'][0]['status'], 'verified_in_trial')
+        self.cli('check')
         report = read(self.out / 'repair/comparison.json')
         self.assertEqual((report['result']['before'][LIMIT], report['result']['after'][LIMIT]), ('failed', 'passed'))
         analysis = read(self.out / 'summary.json')['analysis']
         self.assertEqual(analysis['defects'][0]['id'], 'D-1')
+        self.assertEqual(analysis['defects'][0]['status'], 'fixed')
+        self.assertFalse(analysis['unresolved'])
         self.assertNotIn(LIMIT, analysis['flaky'])
 
     def test_tampered_log_or_declared_count_cannot_replace_the_fixed_baseline(self):
@@ -163,7 +172,7 @@ class MaintenanceTest(unittest.TestCase):
         self.assertIn(DUP, read(self.change)['result']['before'])
 
     def test_unlisted_change_and_failed_required_command_block_completion(self):
-        plan = PLAN | dict(required={'gate': [sys.executable, '-c', 'raise SystemExit(3)']})
+        plan = PLAN | dict(required={'gate': dict(kind='command', command=[sys.executable, '-c', 'raise SystemExit(3)'])})
         self.cli('start', plan)
         (self.out / 'unreported').mkdir()
         self.cli('finish', expected=2)
@@ -202,6 +211,7 @@ class MaintenanceTest(unittest.TestCase):
                                          evidence='one passed and one not_run must fail the receipt')})
         shutil.copyfile(self.trial / 'checks.py', self.project / 'checks.py')
         self.cli('finish')
+        self.cli('check')
         self.assertEqual(read(self.out / 'summary.json')['analysis']['coverage'][1]['layers']['unit']['status'], 'direct')
 
     def test_unplanned_source_edit_does_not_enter_an_experiment(self):
@@ -213,6 +223,85 @@ class MaintenanceTest(unittest.TestCase):
         self.assertNotIn('target', read(self.change))
         self.cli('defer', 'another file changed', expected=1)
         self.assertIn('another file changed', self.change.with_suffix('.md').read_text(encoding='utf-8'))
+
+    def test_unapplied_repair_cannot_resolve_a_defect_in_the_next_run(self):
+        (self.project / 'price.py').write_text('def charge(total, amount):\n    return total - amount\n')
+        self.cli('start', PLAN)
+        self.cli('before', dict(id='repair', goal='repair', files=['price.py'], change='restore zero floor'))
+        self.cli('after', self.trial)
+        self.cli('accept', {'floor': REVIEW['floor'] | dict(tests=[LIMIT, DUP])})
+        self.cli('notes', {'defects': [dict(id='D-1', test=LIMIT, repro='charge(10,12)', status='verified_in_trial')]})
+        self.cli('finish', expected=1)
+        self.cli('close', 'not applied', expected=1)
+        self.cli('start', PLAN, run='next')
+        analysis = read(self.out.parent / 'next/summary.json')['analysis']
+        self.assertEqual(analysis['unresolved'], ['D-1'])
+        self.assertEqual(analysis['defects'][0]['status'], 'verified_in_trial')
+
+    def test_same_candidate_with_new_change_id_needs_new_evidence(self):
+        self.cli('start', PLAN)
+        self.cli('before', REDUCE)
+        self.cli('defer', 'shared fixture', expected=1)
+        self.cli('close', 'handoff', expected=1)
+        self.cli('start', PLAN, run='next')
+        change = dict(REDUCE, id='second-try', candidate='duplicate')
+        self.cli('before', change, run='next', expected=1)
+        out = self.out.parent / 'next'
+        self.assertEqual(list((out / 'raw').iterdir()), [])
+        self.assertEqual(read(out / 'summary.json')['analysis']['deferred'], ['duplicate'])
+        changed = dict(id='duplicate', kind='cost', status='open', reason='fixture isolated', fingerprint='fixture-v2')
+        self.cli('notes', dict(candidates=[changed]), run='next')
+        self.cli('before', change, run='next')
+        self.assertEqual(read(out / 'second-try/comparison.json')['result']['before'][LIMIT], 'passed')
+
+    def test_probe_and_change_are_reported_in_launch_order(self):
+        self.cli('start', PLAN)
+        self.cli('probe', {'mode': 'first', 'suite': 'unit'})
+        self.cli('before', REDUCE)
+        self.cli('probe', {'mode': 'isolated', 'suite': 'unit'})
+        tests = read(self.out / 'summary.json')['analysis']['tests']
+        observed = next(t for t in tests if t['test'] == LIMIT)['observations']
+        self.assertEqual([r['mode'] for r in observed], ['first', 'suite', 'isolated'])
+
+    def test_lost_raw_after_interruption_allows_only_unfinished_close(self):
+        self.cli('start', PLAN)
+        self.cli('before', REDUCE)
+        journal = self.project / '.work/verification-maintenance/night.json'
+        state = read(journal)
+        state['interrupted'] = True
+        damaged = json.dumps(state)
+        journal.write_text(damaged)
+        raw = self.out / read(self.change)['runs'][0][0]['path'] / 'result'
+        raw.unlink()
+        self.cli('resume', expected=2)
+        self.cli('close', 'missing receipt', expected=1)
+        self.assertEqual(journal.read_text(), damaged)
+        self.assertIn('missing receipt', (self.out / 'interrupted.md').read_text(encoding='utf-8'))
+        self.cli('check', expected=2)
+        self.cli('start', PLAN, run='next')
+
+    def test_unknown_journal_version_cannot_resume_or_feed_history(self):
+        self.cli('start', PLAN)
+        journal = self.project / '.work/verification-maintenance/night.json'
+        journal.write_text(json.dumps(dict(read(journal), version=999)))
+        self.cli('resume', expected=2)
+        self.cli('close', 'unknown format', expected=1)
+        self.cli('start', PLAN, run='next')
+        self.assertEqual(read(self.out.parent / 'next/summary.json')['analysis']['compared_runs'], 0)
+
+    def test_grouped_successful_exit_without_mandatory_case_is_not_completion(self):
+        tests = dict(kind='tests', format='junit', tests=['Cart.missing'],
+                     command=[sys.executable, '-B', 'run.py', '{result}', 'mandatory'])
+        plan = PLAN | dict(required={'release': dict(kind='group', steps={
+            'build': dict(kind='command', command=[sys.executable, '-B', '-c', 'import price']), 'api': tests})})
+        self.cli('start', plan)
+        self.cli('finish', expected=1)
+        self.cli('check', expected=1)
+        summary = read(self.out / 'summary.json')
+        self.assertFalse(summary['ready'])
+        gates = summary['finals'][-1]['runs'][1:]
+        self.assertEqual([r['code'] for r in gates], [0, 0])
+        self.assertIn('Cart.missing', gates[1]['error'])
 
     def test_bad_inputs_and_old_manual_reports_do_not_create_evidence(self):
         for plan in [PLAN | dict(suites={}), dict(scope='Checkout', before={'passed': 5}),
@@ -249,6 +338,26 @@ class ComparisonTest(unittest.TestCase):
                           dict(cases={'Cart.limit': 'skipped'}), dict(cases={'Cart.limit': 'flaky'})]]]:
             self.assertTrue(evaluate(PLAN, change, altered)['issues'])
 
+    def test_payback_counts_only_measured_commands_and_excludes_resumed_work(self):
+        from portfolio import estimate_savings
+        cases = {'Cart.limit': 'passed', 'Cart.duplicate': 'passed'}
+        runs = [self.batch(side, ms, cases, tree=side, sequence=n, warmup=n < 2)
+                for n, (side, ms) in enumerate([('before', 200), ('after', 120)]
+                                                + [('before', 100), ('after', 50)] * 3)]
+        row = dict(change={'goal': 'speed'}, decision='keep', target='after', runs=runs,
+                   candidate={'id': 'limit', 'frequency': 10},
+                   result=dict(coverage=PLAN['coverage'], after=cases, times={'before': [100]*3, 'after': [50]*3}))
+        final = self.batch('final', 60, cases, tree='after', sequence=8)
+        state = dict(id='trial', changes=[row], plan=PLAN, started='2027-01-01T00:00:00+00:00',
+                     updated='2027-01-01T01:00:00+00:00', complete=True, finals=[{'runs': final}], machine=[],
+                     cost={}, probes=[], defects=[], candidates=[])
+        item = estimate_savings(summarize_run(state))[0]
+        self.assertEqual((item['investment_ms'], item['daily_saved_ms'], item['payback_days']), (770, 500, 1.54))
+        row['resumed'] = True
+        item = estimate_savings(summarize_run(state))[0]
+        self.assertIsNone(item['payback_days'])
+        self.assertEqual(item['daily_saved_ms'], 500)
+
     def test_every_removed_and_protected_test_requires_an_actual_witness(self):
         a = self.batch('before', 200, {'Cart.limit': 'passed', 'Cart.duplicate': 'passed', 'other': 'passed'})
         b = self.batch('after', 100, {'Cart.limit': 'passed', 'other-new': 'passed'})
@@ -273,6 +382,171 @@ class ComparisonTest(unittest.TestCase):
         after.append(after[0] | dict(suite='browser', cases={'login': 'passed'}))
         change = REDUCE | dict(rounds=1, reductions={'browser::recover': dict(to=LIMIT, reason='cheaper')})
         self.assertIn('관찰 계층', str(evaluate(plan, change, [before, after])['issues']))
+
+    # The fields that scripts/formal_contract.py accepts, plus `collected` and `test_ids` from the receipt reader.
+    CHECK = 'check::orders/refund'
+    GENERATED = {'cases': 1000, 'rejected': 4, 'class_hits': {'retry': 300, 'partial': 80}, 'max_sequence': 12,
+                 'sequence_limit': 20, 'concurrency': 3, 'test_cases': {'t.cancel': 400, 't.refund': 600},
+                 'test_class_hits': {'t.cancel': {'retry': 100}, 't.refund': {'retry': 200, 'partial': 80}},
+                 'children': [{'kind': 'build', 'id': 'jar'}, {'kind': 'scenario', 'id': 'late', 'count': 5}],
+                 'collected': 2, 'test_ids': ['t.cancel', 't.refund']}
+    MODEL = {'states': 310, 'depth': 12, 'depth_limit': 20, 'state_hits': {'retried': 9}, 'collected': 1,
+             'checked_predicates': ['NoDoublePay', 'RetryEnds'], 'bounds': 'orders 2, requests 3'}
+
+    def compare(self, goal, before, after, *, minimums=None, kind='property', failed=False, **change):
+        """Evaluate one change of a single property or formal check from its measured workloads."""
+        plan = dict(suites={'check': dict(layer=kind)}, protected=[], minimums={self.CHECK: minimums} if minimums else {},
+                    coverage={'refund': dict(scenario='refund:01', layer=kind, observe='one refund', tests=[self.CHECK],
+                                             regressions=[self.CHECK] if failed else [])})
+        if goal == 'simplify':
+            change.setdefault('reductions', {self.CHECK: dict(to=self.CHECK, reason='fewer equal inputs')})
+        rounds = 3 if goal == 'speed' else 1
+        a = self.batch('before', 100, {'orders/refund': 'failed' if failed else 'passed'}, suite='check',
+                       code=int(failed), workload={'orders/refund': before} if before else {})
+        b = self.batch('after', 40, {'orders/refund': 'passed'}, suite='check',
+                       workload={'orders/refund': after} if after else {})
+        return evaluate(plan, dict(goal=goal, rounds=rounds) | change, [a, b] * rounds)
+
+    def test_speed_of_a_generated_check_needs_the_same_known_volume(self):
+        self.assertEqual(self.compare('speed', self.GENERATED, self.GENERATED)['issues'], [])
+        # Kotest and other JUnit reports show that the property passed, not how many inputs it judged.
+        for kind in ('property', 'formal'):
+            for work in ({}, {'collected': 1}):
+                self.assertIn('판정량 미확인', str(self.compare('speed', work, work, kind=kind)['issues']))
+        for change in [dict(cases=1001), dict(rejected=5), dict(max_sequence=13)]:
+            self.assertIn('작업량 불일치',
+                          str(self.compare('speed', self.GENERATED, self.GENERATED | change)['issues']))
+
+    def test_simplifying_a_check_in_place_cannot_lose_what_it_measured(self):
+        from formal_contract import validate_workload
+        for work in (self.GENERATED, self.MODEL):
+            timed = {k: v for k, v in work.items() if k not in ('collected', 'test_ids')}
+            if 'children' in timed:
+                timed['children'] = [child | dict(duration_ns=1) for child in timed['children']]
+            validate_workload(timed, 'fixture')
+        # Removing a repeated build or filtering fewer inputs is the intended saving.
+        cheaper = self.GENERATED | dict(rejected=0, children=self.GENERATED['children'][1:])
+        self.assertEqual(self.compare('simplify', self.GENERATED, cheaper)['issues'], [])
+        cases = [(self.GENERATED, change) for change in [
+            dict(cases=999), dict(class_hits={'retry': 380}), dict(class_hits={'retry': 380, 'partial': 0}),
+            dict(test_ids=['t.refund', 't.other']), dict(test_cases={'t.cancel': 1, 't.refund': 999}),
+            dict(test_class_hits={'t.cancel': {'retry': 0}, 't.refund': {'retry': 300, 'partial': 80}}),
+            dict(max_sequence=3), dict(sequence_limit=12), dict(concurrency=1), dict(collected=1), dict(children=[])]]
+        cases += [(self.MODEL, change) for change in [
+            dict(states=300), dict(depth=11), dict(depth_limit=12), dict(state_hits={'retried': 0}),
+            dict(checked_predicates=['NoDoublePay']), dict(bounds='orders 2, requests 1')]]
+        for before, change in cases:
+            with self.subTest(change=change):
+                issues = self.compare('simplify', before, before | change)['issues']
+                self.assertEqual(len(issues), 1, issues)
+                self.assertIn(next(iter(change)), issues[0])
+        self.assertIn('미확인', str(self.compare('simplify', {}, {})['issues']))
+
+    def test_only_a_floor_fixed_in_the_plan_allows_less_exploration(self):
+        floor = {'states': 200, 'depth': 10}
+        smaller = self.MODEL | floor
+        result = self.compare('simplify', self.MODEL, smaller, minimums=floor, kind='formal')
+        self.assertEqual(result['issues'], [])
+        self.assertIn('states 310 → 200', str(result['reduced']))
+        for minimums, after in [(None, smaller), ({'states': 200}, smaller), (floor, smaller | dict(states=199)),
+                                (floor, smaller | dict(state_hits={'retried': 8})),
+                                (floor, {k: v for k, v in smaller.items() if k != 'depth'}),
+                                (floor | {'checked_predicates': ['NoDoublePay']},
+                                 smaller | dict(checked_predicates=['NoDoublePay']))]:
+            with self.subTest(minimums=minimums, after=after):
+                self.assertTrue(self.compare('simplify', self.MODEL, after, minimums=minimums, kind='formal')['issues'])
+        # The floor belongs to the reduced check. Another goal or an undeclared reduction cannot use it.
+        for goal, change in [('coverage', dict(add={'refund': [self.CHECK]})), ('simplify', dict(reductions={}))]:
+            self.assertIn('states 310 → 200', str(self.compare(goal, self.MODEL, smaller, minimums=floor,
+                                                             kind='formal', **change)['issues']))
+
+    def test_replacement_check_must_measure_at_least_as_much(self):
+        plan = dict(suites={'check': dict(layer='property')},
+                    coverage={'refund': dict(layer='property', tests=[self.CHECK, 'check::orders/copy'])})
+        change = dict(goal='simplify', rounds=1,
+                      reductions={'check::orders/copy': dict(to=self.CHECK, reason='same inputs and balance check')})
+        kept = {'cases': 100, 'class_hits': {'retry': 30}, 'collected': 1, 'test_ids': ['t.refund']}
+        for copy, accepted in [(dict(test_ids=['t.copy']), True), (dict(test_ids=['t.copy'], cases=101), False),
+                               (dict(test_ids=['t.copy'], class_hits={'partial': 1}), False),
+                               (dict(test_ids=['t.copy', 't.extra']), False),
+                               (dict(test_ids=['t.copy'], test_class_hits={'t.copy': {'retry': 30}}), False)]:
+            before = self.batch('before', 90, {'orders/refund': 'passed', 'orders/copy': 'passed'}, suite='check',
+                                workload={'orders/refund': kept, 'orders/copy': kept | copy})
+            after = self.batch('after', 50, {'orders/refund': 'passed'}, suite='check', workload={'orders/refund': kept})
+            with self.subTest(copy=copy):
+                self.assertEqual(not evaluate(plan, change, [before, after])['issues'], accepted)
+
+    def test_repaired_check_must_finish_the_exploration_that_failure_cut_short(self):
+        early = {'cases': 37, 'class_hits': {'retry': 2}, 'sequence_limit': 20, 'collected': 1,
+                 'test_ids': ['t.refund']}
+        full = early | {'cases': 1000, 'class_hits': {'retry': 310}}
+        floor = {'cases': 1000}
+        self.assertEqual(self.compare('repair', early, full, minimums=floor, failed=True)['issues'], [])
+        for minimums, after in [(None, full), (None, early), (floor, full | dict(cases=999)), (floor, {}),
+                                (floor, full | dict(class_hits={'retry': 0})), (floor, full | dict(test_ids=['t.other'])),
+                                (floor | {'sequence_limit': 5}, full | dict(sequence_limit=5))]:
+            with self.subTest(minimums=minimums, after=after):
+                self.assertTrue(self.compare('repair', early, after, minimums=minimums, failed=True)['issues'])
+        # Shrinking can make a failing run judge more inputs than the plan asks for.
+        shrunk = early | {'cases': 1400}
+        self.assertEqual(self.compare('repair', shrunk, full, minimums=floor, failed=True)['issues'], [])
+        self.assertIn('미확인', str(self.compare('repair', {}, {}, failed=True)['issues']))
+        self.assertIn('미확인', str(self.compare('repair', {}, {'collected': 1}, minimums={'collected': 1},
+                                               failed=True)['issues']))
+
+    def test_coverage_may_grow_a_check_but_not_trade_one_condition_for_another(self):
+        add = dict(add={'refund': [self.CHECK]}, kind='formal')
+        more = self.MODEL | dict(states=900, checked_predicates=['NoDoublePay', 'RefundOnce', 'RetryEnds'])
+        self.assertEqual(self.compare('coverage', self.MODEL, more, **add)['issues'], [])
+        self.assertIn('추가 검사', str(self.compare('coverage', self.MODEL, self.MODEL, **add)['issues']))
+        for extra in [dict(depth_limit=30), dict(rejected=20), dict(state_hits={'retried': 9, 'retry': 0})]:
+            self.assertIn('추가 검사', str(self.compare('coverage', self.MODEL, self.MODEL | extra, **add)['issues']))
+        traded = more | dict(checked_predicates=['NoDoublePay', 'RefundOnce'])
+        self.assertIn('RetryEnds', str(self.compare('coverage', self.MODEL, traded, **add)['issues']))
+        # Text bounds have no order, so the plan must name the new ones.
+        wider = more | dict(bounds='orders 3, requests 3')
+        self.assertIn('bounds', str(self.compare('coverage', self.MODEL, wider, **add)['issues']))
+        planned = {'bounds': wider['bounds']}
+        self.assertEqual(self.compare('coverage', self.MODEL, wider, minimums=planned, **add)['issues'], [])
+
+    def test_final_floor_needs_a_direct_pass_and_every_measurement(self):
+        from comparison import minimum_issues
+        plan = dict(minimums={self.CHECK: {'cases': 1000, 'class_hits': {'retry': 300}, 'test_ids': ['t.refund'],
+                                           'test_class_hits': {'t.refund': {'partial': 80}}}})
+        passed, work = {self.CHECK: 'passed'}, {self.CHECK: self.GENERATED}
+        self.assertEqual(minimum_issues(plan, work, passed), [])
+        self.assertEqual(minimum_issues({}, {}, {}), [])
+        for status in ('failed', 'skipped', 'flaky', 'expected_failure'):
+            self.assertEqual(len(minimum_issues(plan, work, {self.CHECK: status})), 1)
+        self.assertEqual(len(minimum_issues(plan, work, {})), 1)
+        self.assertEqual(len(minimum_issues(plan, {}, passed)), 4)
+        self.assertIn('class_hits.retry', str(minimum_issues(
+            plan, {self.CHECK: self.GENERATED | dict(class_hits={'retry': 299})}, passed)))
+
+    def test_plan_rejects_floors_that_cannot_be_checked(self):
+        from comparison import validate_coverage
+        validate_coverage(PLAN | dict(minimums={}))
+        validate_coverage(PLAN | dict(minimums={LIMIT: {
+            'cases': 1, 'state_hits': {'retried': 1}, 'test_class_hits': {'t': {'retry': 1}},
+            'checked_predicates': ['Sum'], 'bounds': 'N = 3'}}))
+        for minimums in [[], {LIMIT: {}}, {LIMIT: 5}, {'absent::x': {'cases': 1}}, {'Cart.limit': {'cases': 1}},
+                         *({LIMIT: limits} for limits in [
+                             {'cases': 0}, {'cases': True}, {'cases': '9'}, {'elapsed_ms': 5}, {'class_hits': {}},
+                             {'class_hits': {'retry': 0}}, {'class_hits': 3}, {'test_class_hits': {'t': 3}},
+                             {'checked_predicates': []}, {'bounds': 3}])]:
+            with self.subTest(minimums=minimums), self.assertRaises(ValueError):
+                validate_coverage(PLAN | dict(minimums=minimums))
+
+    def test_expected_failure_is_counted_apart_and_blocks_a_verdict(self):
+        from comparison import render
+        cases = {'Cart.limit': 'passed', 'Cart.duplicate': 'expected_failure'}
+        change = dict(id='go', change='faster setup', files=['checks.py'], goal='speed', rounds=3)
+        result = evaluate(PLAN, change, [self.batch('before', 100, cases), self.batch('after', 40, cases)] * 3)
+        self.assertTrue(result['issues'])
+        text = render(dict(change=change, result=result, decision='open', scope='checkout', conditions='fixed cart',
+                           reason='waiting', revision='r', base='b', coverage=PLAN['coverage']))
+        self.assertIn('| 통과 | 1 | 1 |', text)
+        self.assertIn('| 예상된 실패 | 1 | 1 |', text)
 
 
 if __name__ == '__main__':

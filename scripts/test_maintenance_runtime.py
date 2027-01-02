@@ -18,7 +18,7 @@ import unittest
 SCRIPTS = Path(__file__).resolve().parents[1] / '.agents/skills/verification-maintenance/scripts'
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(SCRIPTS))
-from runtime import execute, locked, tree
+from runtime import confirm_stopped, execute, locked, tree
 
 
 HOLDER = '''import os, sys
@@ -172,7 +172,8 @@ class ExecuteTest(Temporary):
     def test_command_gets_literal_arguments_and_a_fresh_result_path(self):
         literal = '$(exit) %PATH% & "quoted" | *'
         result = self.run_python(REPORT, literal, '--json={result}')
-        self.assertEqual(result.keys(), {'code', 'elapsed_ms', 'started', 'ended', 'interruption'})
+        self.assertGreaterEqual(result['spawn_ms'], 0)
+        self.assertLessEqual(result['spawn_ms'], result['elapsed_ms'] + 1)
         self.assertEqual((result['code'], result['interruption']), (3, None))
         self.assertGreater(result['elapsed_ms'], 0)
         started, ended = (datetime.fromisoformat(result[key]) for key in ('started', 'ended'))
@@ -208,6 +209,17 @@ class ExecuteTest(Temporary):
         result = execute(['./launch.cmd', 'plain'], self.root, self.output, self.log, 10, self.stop)
         self.assertEqual(result['code'], 0)
         self.assertEqual(self.log.read_text().strip(), 'plain')
+
+    def test_recovery_waits_for_orphan_to_exit(self):
+        marker = self.root / 'RUNNING'
+        with subprocess.Popen([sys.executable, '-c', 'input()'], stdin=subprocess.PIPE,
+                              start_new_session=os.name != 'nt') as proc:
+            marker.write_text(str(proc.pid))
+            with self.assertRaises(ValueError):
+                confirm_stopped(marker)
+            proc.communicate(b'\n', timeout=5)
+        confirm_stopped(marker)
+        self.assertFalse(marker.exists())
 
     def test_existing_stop_prevents_the_start(self):
         self.stop.touch()

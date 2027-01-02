@@ -164,6 +164,19 @@ if os.name == 'nt':
             raise ctypes.WinError(ctypes.get_last_error())
         return value
 
+    def _running(pid):
+        # Job handles are not inherited. After a crash Windows terminates the job on close.
+        _kernel.OpenProcess.restype = wintypes.HANDLE
+        handle = _kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            if ctypes.get_last_error() == 87:  # ERROR_INVALID_PARAMETER: no such process.
+                return False
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return _kernel.WaitForSingleObject(wintypes.HANDLE(handle), 0) != 0
+        finally:
+            _kernel.CloseHandle(handle)
+
     def _try_lock(descriptor):
         try:
             msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
@@ -216,6 +229,13 @@ if os.name == 'nt':
                 _kernel.CloseHandle(job)
 else:
     import fcntl
+
+    def _running(pid):
+        try:
+            os.killpg(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
 
     def _try_lock(descriptor):
         try:
@@ -293,6 +313,25 @@ def _command(argv, cwd, output):
     return command
 
 
+def confirm_stopped(marker):
+    """Called only under the worktree lock; a dead controller can leave a POSIX group."""
+    if marker.exists():
+        pid = int(marker.read_text(encoding='ascii'))
+        if not 0 < pid <= 0x7fffffff or _running(pid):
+            raise ValueError(f'이전 검증 프로세스 종료를 확인할 수 없습니다: {pid}')
+        marker.unlink()
+
+
+@contextmanager
+def _tracked(command, marker, **options):
+    with _contained(command, **options) as proc:
+        with marker.open('x', encoding='ascii') as fp:
+            fp.write(str(proc.pid))
+        yield proc
+    # On exceptional exit keep the marker for confirm_stopped under the next worktree lock.
+    marker.unlink()
+
+
 def execute(argv: list[str], cwd: Path, output: Path, log: Path, timeout: float, stop: Path) -> dict:
     """Run one command until it exits, `stop` appears or `timeout` seconds pass.
 
@@ -309,15 +348,17 @@ def execute(argv: list[str], cwd: Path, output: Path, log: Path, timeout: float,
     if os.path.lexists(output):
         raise FileExistsError(errno.EEXIST, '이전 결과를 덮어쓸 수 없습니다', str(output))
 
-    code = interruption = None
+    code = interruption = spawn_ms = None
     with log.open('xb') as stream:
         started, start = datetime.now(timezone.utc), time.perf_counter_ns()
         if os.path.lexists(stop):
             interruption = 'stop'
             ended, end = datetime.now(timezone.utc), time.perf_counter_ns()
         else:
-            with _contained(command, cwd=cwd, env=dict(os.environ, VERIFICATION_RESULT=str(output)),
-                            stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT) as proc:
+            with _tracked(command, stop.with_name('RUNNING'), cwd=cwd,
+                          env=dict(os.environ, VERIFICATION_RESULT=str(output)), stdin=subprocess.DEVNULL,
+                          stdout=stream, stderr=subprocess.STDOUT) as proc:
+                spawn_ms = round((time.perf_counter_ns() - start) / 1e6, 3)
                 while code is None and interruption is None:
                     remaining = timeout - (time.perf_counter_ns() - start) / 1e9
                     if remaining <= 0:
@@ -332,4 +373,4 @@ def execute(argv: list[str], cwd: Path, output: Path, log: Path, timeout: float,
                         code, interruption = None, 'stop'
                 ended, end = datetime.now(timezone.utc), time.perf_counter_ns()
     return {'code': code, 'elapsed_ms': max(1, round((end - start) / 1e6)), 'started': started.isoformat(),
-            'ended': ended.isoformat(), 'interruption': interruption}
+            'ended': ended.isoformat(), 'interruption': interruption, 'spawn_ms': spawn_ms}
