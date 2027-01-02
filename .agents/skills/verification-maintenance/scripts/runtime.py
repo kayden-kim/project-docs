@@ -1,5 +1,6 @@
 """Fingerprint one Git work tree, hold its maintenance lock, and run one bounded command."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import errno
@@ -13,13 +14,17 @@ import shutil
 import signal
 import stat
 import subprocess
+import tempfile
 import time
 
 
 LOCK = '.work/verification-maintenance.lock'
 POLL_SECONDS = 0.1
 CLEANUP_SECONDS = 10
+DISCARD_SECONDS = 2
 READ_BYTES = 1 << 18
+# Opening a file costs more than hashing it, and both release the interpreter lock.
+READ_LANES, PARALLEL_FILES = 4, 32
 # A hook or another Git command may export these and silently redirect us to a different repository.
 GIT_REDIRECTS = {'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_PREFIX'}
 BATCH_SYNTAX = frozenset('%!^&|<>"\r\n')
@@ -37,14 +42,9 @@ def _spend(stats, **amounts):
             stats[key] = round(stats.get(key, 0) + amount, 3)
 
 
-def _git(root, *args, codes=(0,), stats=None):
+def _git(root, *args, codes=(0,)):
     env = {key: value for key, value in os.environ.items() if key not in GIT_REDIRECTS}
-    start = time.perf_counter()
-    try:
-        result = subprocess.run([GIT, *args], cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                                timeout=15)
-    finally:
-        _spend(stats, git_calls=1, git_ms=(time.perf_counter() - start) * 1000)
+    result = subprocess.run([GIT, *args], cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
     # An unreadable directory is only a warning to Git, but it hides inputs from the listing.
     if result.returncode not in codes or result.stderr:
         detail = result.stderr.decode('utf-8', 'replace').strip()
@@ -56,21 +56,25 @@ def revision(root):
     return _git(root, 'rev-parse', '--verify', '--quiet', 'HEAD', codes=(0, 1)).decode().strip() or 'unborn'
 
 
-def _head(path, stats=None):
-    """Resolve a work tree root and its revision with one Git process."""
+def _folder(path):
     try:
         root = os.path.realpath(path, strict=True)
     except OSError as error:
         raise ValueError(f'저장소 루트를 확인할 수 없습니다: {path}: {error}') from error
     if not os.path.isdir(root):
         raise ValueError(f'저장소 루트는 폴더여야 합니다: {path}')
+    return Path(root)
+
+
+def _head(root):
+    """Return the revision, or raise when the folder is not the root of a work tree."""
     output = _git(root, 'rev-parse', '--is-inside-work-tree', '--show-prefix', '--verify', '--quiet', 'HEAD',
-                  codes=(0, 1), stats=stats)
+                  codes=(0, 1))
     # The blank second line is the empty prefix of a root. An unborn HEAD prints nothing after it.
     match = re.fullmatch(rb'true\n\n(?:([0-9a-f]+)\n)?', output)
     if not match:
-        raise ValueError(f'Git 작업 트리의 루트가 아닙니다: {path}')
-    return Path(root), (match[1] or b'unborn').decode('ascii')
+        raise ValueError(f'Git 작업 트리의 루트가 아닙니다: {root}')
+    return (match[1] or b'unborn').decode('ascii')
 
 
 def _linked(info):
@@ -169,14 +173,38 @@ def observe(root: Path, stats: dict | None = None) -> tuple[str, dict[str, str]]
 
     `stats` accumulates the cost in place, also when the observation fails: `git_calls`, `git_ms`,
     `hashed_files` and `hashed_bytes` for regular files read, tracked or not, and `hash_ms` for all
-    work after Git.
+    work after Git. Both times are wall time: the Git processes overlap, and so do reads of many files.
     """
-    root, head = _head(root, stats)
-    # -t puts a tag before every record, so the name of an untracked file cannot pass for an index entry.
-    listing = _git(root, 'ls-files', '-t', '-s', '-co', '--exclude-standard', '-z', stats=stats)
+    root = _folder(root)
+    start = time.perf_counter()
+    try:
+        # Starting a process is most of the cost of either query, and neither depends on the other's answer.
+        with ThreadPoolExecutor(1) as pool:
+            # -t puts a tag before every record, so the name of an untracked file cannot pass for an index entry.
+            listing = pool.submit(_git, root, 'ls-files', '-t', '-s', '-co', '--exclude-standard', '-z')
+            head = _head(root)
+            listing = listing.result()
+    finally:
+        _spend(stats, git_calls=2, git_ms=(time.perf_counter() - start) * 1000)
     start = time.perf_counter()
     modes, result, folders = {}, {}, set()
     hashed_files = hashed_bytes = 0
+    prefix = os.path.join(root, '')
+
+    def read(names):
+        """Fingerprint one lane up to its first error, which is returned with what was already read."""
+        found = {}
+        for name in names:
+            try:
+                if name.endswith('/') or modes[name] == '160000':
+                    raise ValueError(f'하위 저장소의 내용은 관찰할 수 없습니다: {name}')
+                found[name] = _fingerprint(root, prefix + name, name, modes, folders)
+            except OSError as error:
+                return found, ValueError(f'입력을 관찰할 수 없습니다: {name}: {error}')
+            except ValueError as error:
+                return found, error
+        return found, None
+
     try:
         for record in listing.split(b'\0'):
             if record.startswith(b'? '):
@@ -185,20 +213,23 @@ def observe(root: Path, stats: dict | None = None) -> tuple[str, dict[str, str]]
                 meta, name = record.split(b'\t', 1)
                 modes[name.decode('utf-8')] = meta.split(b' ')[1].decode('ascii')
 
-        prefix = os.path.join(root, '')
-        for name in sorted(modes):
-            if name.endswith('/') or modes[name] == '160000':
-                raise ValueError(f'하위 저장소의 내용은 관찰할 수 없습니다: {name}')
-            try:
-                found = _fingerprint(root, prefix + name, name, modes, folders)
-            except OSError as error:
-                raise ValueError(f'입력을 관찰할 수 없습니다: {name}: {error}') from error
-            if found is None:
-                continue
-            result[name], size = found
-            if size is not None:
-                hashed_files += 1
-                hashed_bytes += size
+        names = sorted(modes)
+        if len(names) < PARALLEL_FILES:
+            lanes = [read(names)]
+        else:
+            with ThreadPoolExecutor(READ_LANES) as pool:
+                lanes = list(pool.map(read, (names[lane::READ_LANES] for lane in range(READ_LANES))))
+        for found, _ in lanes:
+            for name, entry in found.items():
+                if entry is None:
+                    continue
+                result[name], size = entry
+                if size is not None:
+                    hashed_files += 1
+                    hashed_bytes += size
+        for _, error in lanes:
+            if error:
+                raise error
     finally:
         _spend(stats, hashed_files=hashed_files, hashed_bytes=hashed_bytes,
                hash_ms=(time.perf_counter() - start) * 1000)
@@ -248,6 +279,7 @@ if os.name == 'nt':
     _kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
                                     wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
     _kernel.CreateFileW.restype = wintypes.HANDLE
+    _kernel.SetFileInformationByHandle.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
     INVALID_HANDLE = ctypes.c_void_p(-1).value
     _resume = ctypes.WinDLL('ntdll').NtResumeProcess
     _resume.argtypes = (wintypes.HANDLE,)
@@ -269,6 +301,22 @@ if os.name == 'nt':
         except OSError:
             _kernel.CloseHandle(handle)
             raise
+
+    def _remove_read_only(path):
+        """Delete one file, link or empty folder despite its read-only attribute.
+
+        Clearing the attribute first, as os.chmod does, would also change every other hard link of the file.
+        """
+        # DELETE, every sharing mode, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT.
+        handle = _kernel.CreateFileW(path, 0x10000, 0x7, None, 3, 0x02200000, None)
+        if handle == INVALID_HANDLE:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            # FileDispositionInfoEx: DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE.
+            flags = wintypes.DWORD(0x13)
+            _checked(_kernel.SetFileInformationByHandle(handle, 21, ctypes.byref(flags), ctypes.sizeof(flags)))
+        finally:
+            _kernel.CloseHandle(handle)
 
     def _running(pid):
         # Job handles are not inherited. After a crash Windows terminates the job on close.
@@ -307,8 +355,11 @@ if os.name == 'nt':
             time.sleep(0.01)
 
     @contextmanager
-    def _contained(argv, **options):
-        """Run a command in a job object, so that no descendant outlives the block or this process."""
+    def _contained(argv, stopped, **options):
+        """Run a command in a job object, so that no descendant outlives the block or this process.
+
+        `stopped` is called once no process of the command is left, and not at all if that is uncertain.
+        """
         job = _checked(_kernel.CreateJobObjectW(None, None))
         proc, owned = None, False
         try:
@@ -331,6 +382,7 @@ if os.name == 'nt':
                     proc.kill()
                 if proc is not None:
                     proc.wait()
+                stopped()
             finally:
                 _kernel.CloseHandle(job)
 else:
@@ -370,8 +422,11 @@ else:
             proc.wait()
 
     @contextmanager
-    def _contained(argv, **options):
-        """Run a command in its own session and kill what remains of its process group afterwards."""
+    def _contained(argv, stopped, **options):
+        """Run a command in its own session and kill what remains of its process group afterwards.
+
+        `stopped` is called after that, and not at all if it fails.
+        """
         proc = None
         try:
             proc = subprocess.Popen(argv, start_new_session=True, **options)
@@ -379,6 +434,7 @@ else:
         finally:
             if proc is not None:
                 _terminate(proc)
+            stopped()
 
 
 @contextmanager
@@ -387,7 +443,8 @@ def locked(project: Path):
 
     The OS drops the lock when its holder dies. The file stays: removing it would allow two holders.
     """
-    root, _ = _head(project)
+    root = _folder(project)
+    _head(root)
     if not _git(root, 'check-ignore', '--', LOCK, codes=(0, 1)):
         raise ValueError(f'.work/를 Git 제외 대상으로 등록해야 합니다: {root}')
     path = root / LOCK
@@ -442,10 +499,56 @@ def _tracked(command, marker, **options):
     marker.unlink()
 
 
+def _identity(info):
+    return info.st_dev, info.st_ino
+
+
+def _discard(path, identity):
+    """Delete the temporary folder made for one command, and report `cleanup` and why anything is left.
+
+    Links are removed, not followed. A folder that took the original's place is left alone.
+    """
+    errors = []
+
+    def failed(function, name, info):
+        error = info[1]
+        if os.name == 'nt' and function in (os.unlink, os.rmdir) and isinstance(error, PermissionError):
+            try:
+                return _remove_read_only(name)  # Git writes its objects read-only.
+            except OSError as again:
+                error = again
+        errors.append(error)
+
+    deadline = time.monotonic() + DISCARD_SECONDS
+    while True:
+        errors.clear()
+        try:
+            info = os.lstat(path)
+            if _linked(info) or not info.st_ino or _identity(info) != identity:
+                return {'cleanup': 'retained', 'reason': '실행 전에 만든 임시 폴더와 같은 폴더인지 확인할 수 없습니다'}
+            # The replacement, onexc, needs Python 3.12.
+            shutil.rmtree(path, onerror=failed)
+        except FileNotFoundError:
+            return {'cleanup': 'removed'}
+        except (OSError, RecursionError) as error:
+            errors.append(error)
+        if not errors:
+            return {'cleanup': 'removed'}
+        # Windows may release the files of a terminated process slightly after the process itself.
+        if os.name != 'nt' or time.monotonic() >= deadline:
+            return {'cleanup': 'retained', 'reason': str(errors[0])}
+        time.sleep(0.05)
+
+
 def execute(argv: list[str], cwd: Path, output: Path, log: Path, timeout: float, stop: Path) -> dict:
     """Run one command until it exits, `stop` appears or `timeout` seconds pass.
 
     `code` is an int exactly when `interruption` is None. Times cover the command, not the cleanup.
+
+    The folder of `stop` is the run that owns the command, and `output` lies in it. The command gets a new
+    temporary folder beside `output`, which is deleted once all its processes have stopped. `temp` names the run,
+    the folder relative to it and the `cleanup`: 'removed', or 'retained' with a `reason`. It is None when the
+    command was not started. After a crash the folder stays, because nothing proves later who owns it.
     """
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout < math.inf:
         raise ValueError('제한 시간은 0보다 큰 유한한 초여야 합니다')
@@ -454,20 +557,32 @@ def execute(argv: list[str], cwd: Path, output: Path, log: Path, timeout: float,
         raise ValueError('결과·로그·중단 파일의 경로는 서로 달라야 합니다')
     if not output.parent.is_dir():
         raise ValueError(f'결과 폴더가 없습니다: {output.parent}')
+    run, parent = (Path(os.path.realpath(path, strict=True)) for path in (stop.parent, output.parent))
+    if not output.parent.is_relative_to(stop.parent) or parent != run / output.parent.relative_to(stop.parent):
+        raise ValueError(f'결과 폴더는 링크를 거치지 않고 실행 폴더 안에 있어야 합니다: {output.parent}')
     command = _command(argv, cwd, output)
     if os.path.lexists(output):
         raise FileExistsError(errno.EEXIST, '이전 결과를 덮어쓸 수 없습니다', str(output))
 
-    code = interruption = spawn_ms = None
+    code = interruption = spawn_ms = temp = None
     with log.open('xb') as stream:
-        started, start = datetime.now(timezone.utc), time.perf_counter_ns()
         if os.path.lexists(stop):
             interruption = 'stop'
+            started, start = datetime.now(timezone.utc), time.perf_counter_ns()
             ended, end = datetime.now(timezone.utc), time.perf_counter_ns()
         else:
-            with _tracked(command, stop.with_name('RUNNING'), cwd=cwd,
-                          env=dict(os.environ, VERIFICATION_RESULT=str(output)), stdin=subprocess.DEVNULL,
-                          stdout=stream, stderr=subprocess.STDOUT) as proc:
+            folder = tempfile.mkdtemp(prefix='tmp-', dir=parent)
+            identity = _identity(os.lstat(folder))
+            temp = {'run': run.name, 'path': Path(folder).relative_to(run).as_posix()}
+            # The folder lies in the project's work tree. Without the ceiling, Git started in it would find
+            # the project itself, and a test that forgot `git init` would change the user's repository.
+            ceilings = filter(None, (str(parent), os.environ.get('GIT_CEILING_DIRECTORIES')))
+            env = dict(os.environ, VERIFICATION_RESULT=str(output), TEMP=folder, TMP=folder, TMPDIR=folder,
+                       GIT_CEILING_DIRECTORIES=os.pathsep.join(ceilings))
+            started, start = datetime.now(timezone.utc), time.perf_counter_ns()
+            with _tracked(command, stop.with_name('RUNNING'), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                          stdout=stream, stderr=subprocess.STDOUT,
+                          stopped=lambda: temp.update(_discard(folder, identity))) as proc:
                 spawn_ms = round((time.perf_counter_ns() - start) / 1e6, 3)
                 while code is None and interruption is None:
                     remaining = timeout - (time.perf_counter_ns() - start) / 1e9
@@ -483,4 +598,4 @@ def execute(argv: list[str], cwd: Path, output: Path, log: Path, timeout: float,
                         code, interruption = None, 'stop'
                 ended, end = datetime.now(timezone.utc), time.perf_counter_ns()
     return {'code': code, 'elapsed_ms': max(1, round((end - start) / 1e6)), 'started': started.isoformat(),
-            'ended': ended.isoformat(), 'interruption': interruption, 'spawn_ms': spawn_ms}
+            'ended': ended.isoformat(), 'interruption': interruption, 'spawn_ms': spawn_ms, 'temp': temp}

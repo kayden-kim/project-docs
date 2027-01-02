@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="example.SuiteTeardownTest" tests="2" skipped="0" failures="1" errors="0" timestamp="2027-01-02T11:46:24.879Z" hostname="host" time="0.004">
+  <properties/>
+  <testcase name="passes()" classname="example.SuiteTeardownTest" time="0.001"/>
+  <testcase name="executionError" classname="example.SuiteTeardownTest" time="0.0">
+    <failure message="org.opentest4j.AssertionFailedError: expected: &lt;3&gt; but was: &lt;2&gt;" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: expected: &lt;3&gt; but was: &lt;2&gt;
+	at example.SuiteTeardownTest.unlock(ChecksTest.java:97)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+</failure>
+  </testcase>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

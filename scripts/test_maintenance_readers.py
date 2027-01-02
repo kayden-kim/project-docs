@@ -2,7 +2,10 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Judge reports shaped like the real output of each tool, including retries and damaged files."""
+"""Judge reports shaped like the real output of each tool, including retries and damaged files.
+
+tests/maintenance holds reports that the tools really wrote. captures.json there says how.
+"""
 
 import copy
 import json
@@ -14,6 +17,9 @@ import unittest
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / '.agents/skills/verification-maintenance/scripts'))
 from readers import FORMATS, parse_results
+
+
+CAPTURES = Path(__file__).resolve().parents[1] / 'tests/maintenance'
 
 
 def javascript(*items, name='/work/app/a.test.ts', status='passed', **summary):
@@ -140,15 +146,32 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(self.judged('junit', report), {'a.t': ('failed', 'assert 1 == 3')})
         self.assertEqual(self.timings('junit', report), {'a.t': {'duration_ms': 51.0}})
         # A class that failed as a whole has no test that refuted anything.
-        self.assertEqual(self.judged('junit', '<testsuite><testcase classname="A" name=""><failure message="x"/>'
-                                              '</testcase></testsuite>'), {'A': ('failed', None)})
+        self.assertEqual(self.judged('junit', '<testsuite><testcase classname="A" name="">'
+                                              '<failure message="x" type="AssertionError"/></testcase></testsuite>'),
+                         {'A': ('error', None)})
 
     def test_junit_violations_are_what_the_report_says(self):
         for failure, violation in (
-                ('<failure message=" negative balance "/>', 'negative balance'),
+                ('<failure type="AssertionError" message=" negative balance "/>', 'negative balance'),
+                ('<failure type="AssertionError" message="ValueError: must accept x"/>', 'ValueError: must accept x'),
                 ('<failure message="AssertionError: price&#10;assert 1 == 2"/>', 'AssertionError: price'),
-                ('<failure message="ValueError: x">stack</failure>', 'ValueError: x'),
-                ('<failure type="AssertionError"/>', None),
+                ('<failure message="negative balance">java.lang.AssertionError: negative balance\n\tat A.t(A.java:3)'
+                 '</failure>', 'negative balance'),
+                ('<failure type="org.mockito.exceptions.verification.WantedButNotInvoked" message="pay() not called"/>',
+                 'pay() not called'),
+                # fast-check hides what the property threw unless it prints it.
+                ('<failure type="Error" message="Property failed after 1 tests&#10;Counterexample: [5]&#10;'
+                 'Got AssertionError: lost"/>', 'AssertionError: lost'),
+                ('<failure type="Error" message="Property failed after 1 tests&#10;Counterexample: [5]"/>', None),
+                # Free text may come from any exception, and an exception is no violation whatever it says.
+                ('<failure message="negative balance"/>', None),
+                ('<failure message="ValueError: x">stack</failure>', None), ('<failure message="TypeError"/>', None),
+                ('<failure type="java.lang.RuntimeException" message="java.lang.AssertionError: lost"/>', None),
+                ('<failure message="Failed: async def functions are not natively supported."/>', None),
+                # A second failure may be the one that an assertion raised. The count of subtests names nothing.
+                ('<failure message="ValueError: x"/><failure message="assert 1 == 2"/>', 'assert 1 == 2'),
+                ('<failure message="ValueError: x"/><failure message="contains 1 failed subtest"/>', None),
+                ('<failure type="AssertionError"/>', None), ('<failure message="Uncaught AssertionError"/>', None),
                 ('<failure>\n  java.lang.AssertionError: lost\n\tat shop.Cart.add(Cart.java:3)</failure>',
                  'java.lang.AssertionError: lost'),
                 ('<failure>Traceback (most recent call last):\n  File "/w/test_a.py", line 3, in test\n'
@@ -173,25 +196,147 @@ class ReaderTest(unittest.TestCase):
                 ('<failure type="test failure with exit code 101"/>', None)):
             with self.subTest(failure):
                 self.assertEqual(self.junit(failure), [('failed', violation)])
-        long = self.junit(f'<failure message="{"x" * 5000}"/>')[0][1]
+        long = self.junit(f'<failure message="assert {"x" * 5000}"/>')[0][1]
         self.assertLess(len(long), 1000)
-        self.assertNotEqual(long, self.junit(f'<failure message="{"x" * 4999}y"/>')[0][1])
+        self.assertNotEqual(long, self.junit(f'<failure message="assert {"x" * 4999}y"/>')[0][1])
+
+    def captured(self, kind, name, *, proven, errors=(), unproven=(), passed=('passes',), skipped=()):
+        """Compare every test of a real report. `proven` maps a test to its violation."""
+        expected = {test: ('failed', violation) for test, violation in proven.items()}
+        for status, tests in (('error', errors), ('failed', unproven), ('passed', passed), ('skipped', skipped)):
+            expected.update((test, (status, None)) for test in tests)
+        result = parse_results(kind, CAPTURES / name)
+        violations = result.get('violations', {})
+        with self.subTest(name):
+            self.assertEqual({test: (status, violations.get(test)) for test, status in result['cases'].items()},
+                             expected)
+
+    def test_real_python_javascript_and_rust_junit_reports(self):
+        self.captured(
+            'junit', 'pytest/report.xml',
+            proven={f'checks.test_{name}': violation for name, violation in {
+                'assertion': 'assert (1 + 1) == 3', 'assertion_then_teardown': 'assert (1 + 1) == 3',
+                'subtests': 'assert (1 + 1) == 3', 'assertion_with_message': 'AssertionError: total: negative balance',
+                'assertion_about_an_error': 'AssertionError: ValueError: must accept x',
+                'declared_failure': 'Failed: negative balance', 'missing_exception': 'Failed: DID NOT RAISE ValueError',
+                'wrong_exception_message': 'AssertionError: Regex pattern did not match.'}.items()},
+            errors=['checks.test_setup', 'checks.test_teardown'],
+            unproven=[f'checks.test_{name}' for name in (
+                'value_error', 'custom_error', 'error_then_teardown', 'error_while_handling_an_assertion')],
+            passed=['checks.test_passes'])
+        equal = 'Expected values to be strictly equal: 2 !== 3'
+        self.captured(
+            'junit', 'node/report.xml',
+            proven={'test.assertion': equal, 'test.assertion before teardown': equal,
+                    'test.assertion with a message': 'negative balance',
+                    'test.assertion about an error': 'TypeError: must accept null',
+                    'test.missing exception': 'Missing expected exception.'},
+            errors=['test.never runs', 'test.never starts', 'test.passes before teardown', 'test.timeout'],
+            unproven=['test.plain error', 'test.type error'],
+            passed=['test.passes', 'test.passes before suite teardown'])
+        self.captured(
+            'junit', 'deno/report.xml',
+            proven={f'./checks.test.mjs.{name}': f'Uncaught AssertionError: {text}' for name, text in {
+                'assertion': equal, 'assertion with a message': 'negative balance',
+                'missing exception': 'Missing expected exception.'}.items()},
+            unproven=['./checks.test.mjs.plain error', './checks.test.mjs.type error'],
+            passed=['./checks.test.mjs.passes'])
+        # Bun calls every failure an AssertionError, also that of a hook.
+        self.captured(
+            'junit', 'bun/report.xml', proven={},
+            unproven=['assertion', 'assertion with a message', 'declared failure', 'missing exception', 'plain error',
+                      'type error', 'broken beforeAll.(unnamed)', 'broken beforeEach.never starts',
+                      'broken afterEach.passes before teardown', 'broken afterEach.assertion before teardown'])
+        # libtest reports the message of assert! like that of any other panic.
+        self.captured(
+            'junit', 'nextest/report.xml',
+            proven={'checks.tests::assertion': 'assertion `left == right` failed left: 2 right: 3',
+                    'checks.tests::missing_panic': 'note: test did not panic as expected'},
+            unproven=[f'checks.tests::{name}' for name in (
+                'assertion_about_an_error', 'assertion_with_message', 'expect_err', 'index', 'overflow', 'unwrap_err',
+                'unwrap_none')], passed=['checks.tests::passes'])
+
+    def test_real_vitest_and_jest_reports(self):
+        equal = 'expected 2 to be 3 // Object.is equality'
+        proven = {'assertion': equal, 'assertion with a message': f'negative balance: {equal}',
+                  'broken afterEach > assertion before teardown': equal,
+                  'declared failure': 'TypeError: must accept null',
+                  'missing exception': "expected function to throw an error, but it didn't"}
+        broken = ['type error', 'timeout', 'broken beforeEach > never starts',
+                  'broken afterEach > passes before teardown']
+        # The XML has a test for the failed suite. The JSON only fails the file, which other failures explain.
+        name = 'checks.test.mjs.{}'.format
+        self.captured('junit', 'vitest/report.xml', proven={name(test): text for test, text in proven.items()},
+                      unproven=map(name, [*broken, 'plain error', 'broken beforeAll']), passed=[name('passes')],
+                      skipped=[name('broken beforeAll > never runs')])
+        name = '/work/vitest/checks.test.mjs::{}'.format
+        self.captured('vitest', 'vitest/report.json',
+                      proven={name(test): f'AssertionError: {text}' for test, text in proven.items()},
+                      errors=map(name, broken), unproven=[name('plain error')], passed=[name('passes')],
+                      skipped=[name('broken beforeAll > never runs')])
+        name = '/work/jest/checks.test.js::{}'.format
+        equal = 'Error: expect(received).toBe(expected) // Object.is equality Expected: 3 Received: 2'
+        self.captured('jest', 'jest/report.json', proven={
+            name('assertion'): equal, name('assertion with a message'): equal,
+            name('broken afterEach > assertion before teardown'): equal,
+            name('missing exception'): 'Error: expect(received).toThrow(expected) Expected constructor: TypeError'},
+            errors=map(name, broken), unproven=map(name, ['plain error', 'broken beforeAll > never runs']),
+            passed=[name('passes')])
+
+    def test_real_jvm_reports(self):
+        equal = 'expected: <3> but was: <2>'
+        proven = {'ChecksTest.assertion': equal, 'TeardownTest.assertion': equal,
+                  'ChecksTest.assertionWithMessage': 'negative balance',
+                  'ChecksTest.missingException': 'Expected java.lang.IllegalArgumentException to be thrown, '
+                                                 'but nothing was thrown.',
+                  'ChecksTest.wrongException': 'Unexpected exception type thrown, expected: '
+                                               '<java.lang.IllegalArgumentException> but was: '
+                                               '<java.lang.IllegalMonitorStateException>'}
+        # Surefire writes other exceptions as <error>. No report says that a class extends AssertionError.
+        self.captured(
+            'junit', 'surefire/report.xml', proven={f'example.{test}': text for test, text in proven.items()},
+            errors=[f'example.{test}' for test in (
+                'ChecksTest.runtimeException', 'ChecksTest.errorCausedByAssertion', 'SetupTest.neverStarts',
+                'SuiteSetupTest', 'SuiteTeardownTest', 'TeardownTest.passes')],
+            unproven=['example.ChecksTest.customAssertion'],
+            passed=['example.ChecksTest.passes', 'example.SuiteTeardownTest.passes'])
+        # Gradle writes every exception as <failure>, and marks only the setup and teardown of a class.
+        self.captured(
+            'junit', 'gradle/reports', proven={
+                f'example.{test}()': f'org.opentest4j.AssertionFailedError: {text}' for test, text in proven.items()}
+            | {'example.ChecksTest.errorCausedByAssertion()': 'java.lang.AssertionError: negative balance'},
+            errors=['example.SuiteSetupTest.initializationError', 'example.SuiteTeardownTest.executionError'],
+            unproven=[f'example.{test}()' for test in (
+                'ChecksTest.customAssertion', 'ChecksTest.runtimeException', 'SetupTest.neverStarts',
+                'TeardownTest.passes')],
+            passed=['example.ChecksTest.passes()', 'example.SuiteTeardownTest.passes()'])
+        self.captured('junit', 'gradle/junit4.xml', proven={}, errors=['ChecksTest.classMethod'], passed=())
+
+    def test_real_go_report(self):
+        self.captured(
+            'go', 'go/report.jsonl',
+            proven={'checks::TestAssertion': 'got 2 want 3', 'checks::TestTeardownAfterAssertion': 'got 2 want 3',
+                    'checks::TestDeclaredViolation': 'items=[1 1]',
+                    'checks::TestUnexpectedError': 'ValueError: must accept 1'},
+            errors=['checks/panics::TestPanics', 'checks/panics::TestPanics/empty', 'checks/setup'],
+            passed=['checks::TestPasses'])
 
     def test_violations_compare_equal_between_checkouts(self):
         found = []
         for name in ('before', 'after'):
             root = self.path.parent / name
-            report = f'''<testsuite><testcase name="t"><failure message="lost {root / 'data' / 'a.json'}"/></testcase>
-                </testsuite>'''
+            report = f'''<testsuite><testcase name="t"><failure type="AssertionError"
+                message="lost {root / 'data' / 'a.json'}"/></testcase></testsuite>'''
             found.append(self.judged('junit', report, root)['t'])
         self.assertEqual(found[0], found[1])
         self.assertIn('a.json', found[0][1])
 
     def test_repeated_failures_have_a_violation_only_when_they_agree(self):
-        for second, violation in (('1 != 2', '1 != 2'), ('1 != 3', None), ('', None)):
+        for second, violation in (('assert 1 == 2', 'assert 1 == 2'), ('assert 1 == 3', None), ('ValueError: x', None)):
             with self.subTest(second):
-                self.assertEqual(self.judged('junit', f'''<testsuite><testcase name="t"><failure message="1 != 2"/>
-                    </testcase><testcase name="t"><failure message="{second}"/></testcase></testsuite>'''),
+                self.assertEqual(self.judged('junit', f'''<testsuite><testcase name="t">
+                    <failure message="assert 1 == 2"/></testcase><testcase name="t"><failure message="{second}"/>
+                    </testcase></testsuite>'''),
                     {'t': ('failed', violation)})
 
     def test_junit_times_cover_the_attempts_that_the_report_shows(self):

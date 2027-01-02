@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="ChecksTest" tests="1" skipped="0" failures="1" errors="0" timestamp="2027-01-02T11:48:15.430Z" hostname="host" time="0.014">
+  <properties/>
+  <testcase name="classMethod" classname="ChecksTest" time="0.003">
+    <failure message="java.lang.IllegalStateException: no database" type="java.lang.IllegalStateException">java.lang.IllegalStateException: no database
+	at ChecksTest.connect(ChecksTest.java:3)
+	at java.base/jdk.internal.reflect.DirectMethodHandleAccessor.invoke(DirectMethodHandleAccessor.java:103)
+</failure>
+  </testcase>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

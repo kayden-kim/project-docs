@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="13" failures="11" errors="0" time="0.0488048">
+    <testsuite name="checks.test.mjs" timestamp="2027-01-02T11:48:04.204Z" hostname="host" tests="13" failures="11" errors="0" skipped="1" time="0.0488048">
+        <testcase classname="checks.test.mjs" name="passes" time="0.002898">
+        </testcase>
+        <testcase classname="checks.test.mjs" name="assertion" time="0.0094897">
+            <failure message="expected 2 to be 3 // Object.is equality" type="AssertionError">
+AssertionError: expected 2 to be 3 // Object.is equality
+
+- Expected
++ Received
+
+- 3
++ 2
+
+ ❯ checks.test.mjs:2:39
+            </failure>
+        </testcase>
+        <testcase classname="checks.test.mjs" name="assertion with a message" time="0.0010139">
+            <failure message="negative balance: expected 2 to be 3 // Object.is equality" type="AssertionError">
+AssertionError: negative balance: expected 2 to be 3 // Object.is equality
+
+- Expected
++ Received
+
+- 3
++ 2
+
+ ❯ checks.test.mjs:3:74
+            </failure>
+        </testcase>
+        <testcase classname="checks.test.mjs" name="declared failure" time="0.0006252">
+            <failure message="TypeError: must accept null" type="AssertionError">
+AssertionError: TypeError: must accept null
+ ❯ checks.test.mjs:4:39
+            </failure>
+        </testcase>
+        <testcase classname="checks.test.mjs" name="missing exception" time="0.0007122">
+            <failure message="expected function to throw an error, but it didn&apos;t" type="AssertionError">
+AssertionError: expected function to throw an error, but it didn&apos;t
+ ❯ checks.test.mjs:5:49
+            </failure>
+        </testcase>
+        <testcase classname="checks.test.mjs" name="type error" time="0.0006763">
+            <failure message="Cannot read properties of null (reading &apos;total&apos;)" type="TypeError">
+TypeError: Cannot read properties of null (reading &apos;total&apos;)
+ ❯ checks.test.mjs:6:31
+            </failure>
+        </testcase>
+        <testcase classname="checks.test.mjs" name="plain error" time="0.0004019">
+            <failure message="negative balance" type="Error">
+Error: negative balance
+ ❯ checks.test.mjs:7:35
+            </failure>
+        </testcase>
+        <testcase classname="checks.test.mjs" name="timeout" time="0.0262611">
+            <failure message="Test timed out in 20ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with &quot;testTimeout&quot;." type="TestTimeoutError">
+TestTimeoutError: Test timed out in 20ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with &quot;testTimeout&quot;.
+ ❯ checks.test.mjs:8:1
+            </failure>
+        </testcase>
+        <testcase classname="checks.test.mjs" name="broken beforeAll &gt; never runs" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="checks.test.mjs" name="broken beforeEach &gt; never starts" time="0.0004712">
+            <failure message="no database" type="TypeError">
+TypeError: no database
+ ❯ checks.test.mjs:14:28
+            </failure>
+        </testcase>
+        <testcase classname="checks.test.mjs" name="broken afterEach &gt; passes before teardown" time="0.000579">
+            <failure message="lock is still held" type="TypeError">
+TypeError: lock is still held
+ ❯ checks.test.mjs:18:27
+            </failure>
+        </testcase>
+        <testcase classname="checks.test.mjs" name="broken afterEach &gt; assertion before teardown" time="0.0018342">
+            <failure message="expected 2 to be 3 // Object.is equality" type="AssertionError">
+AssertionError: expected 2 to be 3 // Object.is equality
+
+- Expected
++ Received
+
+- 3
++ 2
+
+ ❯ checks.test.mjs:20:57
+            </failure>
+            <failure message="lock is still held" type="TypeError">
+TypeError: lock is still held
+ ❯ checks.test.mjs:18:27
+            </failure>
+        </testcase>
+        <testcase classname="checks.test.mjs" name="broken beforeAll" time="0.0012383">
+            <failure message="no database" type="Error">
+Error: no database
+ ❯ checks.test.mjs:10:27
+            </failure>
+        </testcase>
+    </testsuite>
+</testsuites>

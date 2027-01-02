@@ -8,6 +8,9 @@ complete run of each environment, every change of a defect, the deferrals in for
 An archive is written before the index, so an interrupted close leaves an unlisted archive that the next read adds.
 """
 
+from datetime import datetime
+import re
+
 from comparison import ids, layer, text
 from evidence import digest, now, read, write
 from gates import identifier
@@ -244,15 +247,29 @@ def select_candidate(state, change, base):
 
 
 def update_notes(state, notes):
-    if not isinstance(notes, dict) or not notes or notes.keys() - {'candidates', 'defects', 'incidents', 'realized'}:
+    allowed = {'candidates', 'defects', 'incidents', 'realized', 'agent_cost'}
+    if not isinstance(notes, dict) or not notes or notes.keys() - allowed:
         raise ValueError('수동 기록은 후보·결함과 별도 운영 근거에만 허용됩니다.')
     changes = {}
     for field, rows in notes.items():
+        if field == 'agent_cost':
+            if (field in state or not isinstance(rows, dict) or rows.keys() != {'amount_micros', 'currency', 'evidence'}
+                    or type(rows['amount_micros']) is not int or rows['amount_micros'] < 0
+                    or not re.fullmatch('[A-Z]{3}', text(rows['currency']))):
+                raise ValueError('실행별 에이전트 비용은 통화와 청구 근거를 붙여 한 번만 기록합니다.')
+            text(rows['evidence'])
+            changes[field] = rows
+            continue
         if field == 'realized':
-            if (field in state or not isinstance(rows, dict) or rows.keys() != {'saved_ms', 'evidence'}
+            required = {'saved_ms', 'evidence'}
+            if (field in state or not isinstance(rows, dict) or rows.keys() not in (required, required | {'start', 'end'})
                     or type(rows['saved_ms']) is not int):
                 raise ValueError('실제 절감량은 독립된 근거와 함께 한 번만 기록합니다.')
             text(rows['evidence'])
+            if 'start' in rows:
+                start, end = (datetime.fromisoformat(text(rows[key])) for key in ('start', 'end'))
+                if not (start.tzinfo and end.tzinfo and start < end <= datetime.fromisoformat(state['started'])):
+                    raise ValueError('절감 기간은 시간대가 있고 이번 실행 전에 끝난 구간이어야 합니다.')
             changes[field] = rows
             continue
         if field == 'incidents':

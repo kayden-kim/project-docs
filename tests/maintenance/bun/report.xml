@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="11" assertions="5" failures="10" skipped="0" time="0.55431">
+  <testsuite name="checks.test.mjs" file="checks.test.mjs" tests="11" assertions="5" failures="10" skipped="0" time="0.095" hostname="">
+    <testcase name="passes" classname="" time="0.023414" file="checks.test.mjs" line="3" assertions="1" />
+    <testcase name="assertion" classname="" time="0.053417" file="checks.test.mjs" line="4" assertions="1">
+      <failure type="AssertionError" />
+    </testcase>
+    <testcase name="assertion with a message" classname="" time="0.00015" file="checks.test.mjs" line="5" assertions="1">
+      <failure type="AssertionError" />
+    </testcase>
+    <testcase name="declared failure" classname="" time="0.003147" file="checks.test.mjs" line="6" assertions="0">
+      <failure type="AssertionError" />
+    </testcase>
+    <testcase name="missing exception" classname="" time="0.015567" file="checks.test.mjs" line="7" assertions="1">
+      <failure type="AssertionError" />
+    </testcase>
+    <testcase name="type error" classname="" time="0.001613" file="checks.test.mjs" line="8" assertions="0">
+      <failure type="AssertionError" />
+    </testcase>
+    <testcase name="plain error" classname="" time="0.000526" file="checks.test.mjs" line="9" assertions="0">
+      <failure type="AssertionError" />
+    </testcase>
+    <testsuite name="broken beforeAll" file="checks.test.mjs" line="10" tests="1" assertions="0" failures="1" skipped="0" time="0" hostname="">
+      <testcase name="(unnamed)" classname="broken beforeAll" time="0.000257" file="checks.test.mjs" assertions="0">
+        <failure type="AssertionError" />
+      </testcase>
+    </testsuite>
+    <testsuite name="broken beforeEach" file="checks.test.mjs" line="14" tests="1" assertions="0" failures="1" skipped="0" time="0" hostname="">
+      <testcase name="never starts" classname="broken beforeEach" time="0.000204" file="checks.test.mjs" line="16" assertions="0">
+        <failure type="AssertionError" />
+      </testcase>
+    </testsuite>
+    <testsuite name="broken afterEach" file="checks.test.mjs" line="18" tests="2" assertions="1" failures="2" skipped="0" time="0" hostname="">
+      <testcase name="passes before teardown" classname="broken afterEach" time="0.000293" file="checks.test.mjs" line="20" assertions="0">
+        <failure type="AssertionError" />
+      </testcase>
+      <testcase name="assertion before teardown" classname="broken afterEach" time="0.000261" file="checks.test.mjs" line="21" assertions="1">
+        <failure type="AssertionError" />
+      </testcase>
+    </testsuite>
+  </testsuite>
+</testsuites>

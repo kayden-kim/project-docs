@@ -1,0 +1,205 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="10" skipped="0" failures="9" errors="0" uuid="9972d7bc-18c6-47a1-88ea-3e900a3fe572" timestamp="2027-01-02T20:45:32.443+09:00" time="0.528">
+    <testsuite name="checks" tests="10" skipped="0" errors="0" failures="9">
+        <testcase name="tests::expect_err" classname="checks" timestamp="2027-01-02T20:45:32.494+09:00" time="0.187">
+            <failure message="thread &apos;tests::expect_err&apos; (35808) panicked at src\lib.rs:40:28" type="test failure with exit code 101">thread &apos;tests::expect_err&apos; (35808) panicked at src\lib.rs:40:28:
+count: ParseIntError { kind: InvalidDigit }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test tests::expect_err ... FAILED
+
+failures:
+
+failures:
+    tests::expect_err
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;tests::expect_err&apos; (35808) panicked at src\lib.rs:40:28:
+count: ParseIntError { kind: InvalidDigit }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+        <testcase name="tests::unwrap_err" classname="checks" timestamp="2027-01-02T20:45:32.494+09:00" time="0.223">
+            <failure message="thread &apos;tests::unwrap_err&apos; (39652) panicked at src\lib.rs:35:28" type="test failure with exit code 101">thread &apos;tests::unwrap_err&apos; (39652) panicked at src\lib.rs:35:28:
+called `Result::unwrap()` on an `Err` value: ParseIntError { kind: InvalidDigit }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test tests::unwrap_err ... FAILED
+
+failures:
+
+failures:
+    tests::unwrap_err
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;tests::unwrap_err&apos; (39652) panicked at src\lib.rs:35:28:
+called `Result::unwrap()` on an `Err` value: ParseIntError { kind: InvalidDigit }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+        <testcase name="tests::unwrap_none" classname="checks" timestamp="2027-01-02T20:45:32.494+09:00" time="0.248">
+            <failure message="thread &apos;tests::unwrap_none&apos; (22564) panicked at src\lib.rs:30:32" type="test failure with exit code 101">thread &apos;tests::unwrap_none&apos; (22564) panicked at src\lib.rs:30:32:
+called `Option::unwrap()` on a `None` value
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test tests::unwrap_none ... FAILED
+
+failures:
+
+failures:
+    tests::unwrap_none
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;tests::unwrap_none&apos; (22564) panicked at src\lib.rs:30:32:
+called `Option::unwrap()` on a `None` value
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+        <testcase name="tests::missing_panic" classname="checks" timestamp="2027-01-02T20:45:32.494+09:00" time="0.281">
+            <failure message="note: test did not panic as expected at src\lib.rs:26:8" type="test failure with exit code 101">note: test did not panic as expected at src\lib.rs:26:8</failure>
+            <system-out>
+running 1 test
+test tests::missing_panic - should panic ... FAILED
+
+failures:
+
+---- tests::missing_panic stdout ----
+note: test did not panic as expected at src\lib.rs:26:8
+
+failures:
+    tests::missing_panic
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err></system-err>
+        </testcase>
+        <testcase name="tests::passes" classname="checks" timestamp="2027-01-02T20:45:32.494+09:00" time="0.325"/>
+        <testcase name="tests::assertion_about_an_error" classname="checks" timestamp="2027-01-02T20:45:32.494+09:00" time="0.358">
+            <failure message="thread &apos;tests::assertion_about_an_error&apos; (58628) panicked at src\lib.rs:21:9" type="test failure with exit code 101">thread &apos;tests::assertion_about_an_error&apos; (58628) panicked at src\lib.rs:21:9:
+index out of bounds: must accept x
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test tests::assertion_about_an_error ... FAILED
+
+failures:
+
+failures:
+    tests::assertion_about_an_error
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;tests::assertion_about_an_error&apos; (58628) panicked at src\lib.rs:21:9:
+index out of bounds: must accept x
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+        <testcase name="tests::index" classname="checks" timestamp="2027-01-02T20:45:32.494+09:00" time="0.390">
+            <failure message="thread &apos;tests::index&apos; (61632) panicked at src\lib.rs:46:24" type="test failure with exit code 101">thread &apos;tests::index&apos; (61632) panicked at src\lib.rs:46:24:
+index out of bounds: the len is 0 but the index is 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test tests::index ... FAILED
+
+failures:
+
+failures:
+    tests::index
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;tests::index&apos; (61632) panicked at src\lib.rs:46:24:
+index out of bounds: the len is 0 but the index is 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+        <testcase name="tests::assertion_with_message" classname="checks" timestamp="2027-01-02T20:45:32.494+09:00" time="0.421">
+            <failure message="thread &apos;tests::assertion_with_message&apos; (64196) panicked at src\lib.rs:15:9" type="test failure with exit code 101">thread &apos;tests::assertion_with_message&apos; (64196) panicked at src\lib.rs:15:9:
+negative balance
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test tests::assertion_with_message ... FAILED
+
+failures:
+
+failures:
+    tests::assertion_with_message
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;tests::assertion_with_message&apos; (64196) panicked at src\lib.rs:15:9:
+negative balance
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+        <testcase name="tests::assertion" classname="checks" timestamp="2027-01-02T20:45:32.493+09:00" time="0.451">
+            <failure message="thread &apos;tests::assertion&apos; (70092) panicked at src\lib.rs:10:9" type="test failure with exit code 101">thread &apos;tests::assertion&apos; (70092) panicked at src\lib.rs:10:9:
+assertion `left == right` failed
+  left: 2
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test tests::assertion ... FAILED
+
+failures:
+
+failures:
+    tests::assertion
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;tests::assertion&apos; (70092) panicked at src\lib.rs:10:9:
+assertion `left == right` failed
+  left: 2
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+        <testcase name="tests::overflow" classname="checks" timestamp="2027-01-02T20:45:32.494+09:00" time="0.476">
+            <failure message="thread &apos;tests::overflow&apos; (8140) panicked at src\lib.rs:51:19" type="test failure with exit code 101">thread &apos;tests::overflow&apos; (8140) panicked at src\lib.rs:51:19:
+attempt to add with overflow
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test tests::overflow ... FAILED
+
+failures:
+
+failures:
+    tests::overflow
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;tests::overflow&apos; (8140) panicked at src\lib.rs:51:19:
+attempt to add with overflow
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+    </testsuite>
+</testsuites>

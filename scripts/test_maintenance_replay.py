@@ -38,7 +38,7 @@ total, amount = json.load(open(sys.argv[2].removeprefix('--case=')))
 failed = charge(total, amount) < 0
 with open(sys.argv[1], 'w') as report:
     report.write('<testsuite tests="1" failures="%d"><testcase classname="Cart" name="limit">%s</testcase></testsuite>'
-                 % (failed, '<failure message="negative charge"/>' if failed else ''))
+                 % (failed, '<failure type="AssertionError" message="negative charge"/>' if failed else ''))
 sys.exit(failed)
 '''
 
@@ -201,6 +201,7 @@ class ReplayTest(unittest.TestCase):
         validate_defects(state(other), dict(candidates=[]))
         for current, defects in [
                 (state(), [other]),
+                (state(repair_kind='tests'), [mine]),
                 (state(), [mine, mine | dict(id='D-2')]),
                 # Rewording a carried defect, or filing it again, must not borrow the accepted reproduction.
                 (state(other | dict(status='open')), [other | dict(repro=REPRO)]),

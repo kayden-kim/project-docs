@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="example.TeardownTest" tests="2" skipped="0" failures="2" errors="0" timestamp="2027-01-02T11:46:24.886Z" hostname="host" time="0.01">
+  <properties/>
+  <testcase name="passes()" classname="example.TeardownTest" time="0.006">
+    <failure message="java.lang.IllegalStateException: lock is still held" type="java.lang.IllegalStateException">java.lang.IllegalStateException: lock is still held
+	at example.TeardownTest.unlock(ChecksTest.java:82)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+</failure>
+  </testcase>
+  <testcase name="assertion()" classname="example.TeardownTest" time="0.003">
+    <failure message="org.opentest4j.AssertionFailedError: expected: &lt;3&gt; but was: &lt;2&gt;" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: expected: &lt;3&gt; but was: &lt;2&gt;
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	Suppressed: java.lang.IllegalStateException: lock is still held
+		at example.TeardownTest.unlock(ChecksTest.java:82)
+		... 3 more
+</failure>
+  </testcase>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

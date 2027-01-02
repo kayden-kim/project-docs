@@ -111,7 +111,9 @@ def validate_change(plan, item):
 
 
 def environment():
-    return [platform.platform(), platform.machine(), platform.python_version(), digest(platform.node()), os.cpu_count()]
+    # Per-command scratch space changes cache behavior. Do not pair timings with inherited temp directories.
+    return [platform.platform(), platform.machine(), platform.python_version(), digest(platform.node()), os.cpu_count(),
+            'private-command-temp']
 
 
 def snapshot(root, state):

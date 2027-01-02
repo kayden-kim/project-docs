@@ -66,6 +66,25 @@ class HistoryTest(unittest.TestCase):
             version=1, id=summary['id'], scope=SCOPE, complete=complete, summary=summary, digest=digest(summary))),
             encoding='utf-8')
 
+    def test_only_prior_bounded_savings_and_a_single_documented_charge_can_be_attributed(self):
+        state = record(3)
+        saved = dict(start=START.isoformat(), end=state['started'], saved_ms=-3, evidence='CI billing export')
+        cost = dict(amount_micros=1200, currency='USD', evidence='agent bill #1')
+        for change in [dict(end=START.isoformat()), dict(start='2027-01-01'),
+                       dict(end=record(4)['started']), dict(saved_ms=True)]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                update_notes(state, dict(realized=saved | change))
+        for change in [dict(currency='usd'), dict(amount_micros=-1), dict(amount_micros=True), dict(evidence='')]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                update_notes(state, dict(realized=saved, agent_cost=cost | change))
+            self.assertNotIn('realized', state)
+        update_notes(state, dict(realized=saved, agent_cost=cost))
+        self.assertEqual(state['realized']['saved_ms'], -3)
+        self.assertEqual(state['agent_cost']['currency'], 'USD')
+        for note in (dict(realized=saved), dict(agent_cost=cost)):
+            with self.assertRaises(ValueError):
+                update_notes(state, note)
+
     def test_old_obligations_survive_later_unfinished_runs_elsewhere_without_rereading_them(self):
         replay = dict(DEFECT, replay='sha256-of-input')
         self.close(0, complete=True, coverage=COVERED, attestations={'floor': {'tests': ['unit::pay']}})

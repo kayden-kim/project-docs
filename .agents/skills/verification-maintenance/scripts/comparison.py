@@ -1,6 +1,5 @@
 """Compare measured suites, not descriptions of what a command should have run."""
 
-from statistics import median
 
 
 LAYERS = ('unit', 'integration', 'e2e', 'property', 'formal')
@@ -475,7 +474,7 @@ def validate_review(result, review):
         raise ValueError('실행한 모든 관찰 조건의 대조 결과가 필요합니다.')
     for key, row in measured.items():
         checked = review[key]
-        if (checked['status'] != 'direct' or sorted(ids(checked['tests'])) != row['tests']
+        if (checked['status'] != 'direct' or sorted(ids(checked['tests'])) != sorted(row['tests'])
                 or text(checked['evidence']) in ('미확인', '확인 불가', '불충분', 'unknown')):
             raise ValueError(f'{key}: 직접 대조한 검사와 판정 근거가 필요합니다.')
 
@@ -484,58 +483,3 @@ def cell(value):
     return str(value).replace('|', r'\|').replace('\n', ' ')
 
 
-def durations(values):
-    return f'{median(values):g} ({min(values)}–{max(values)}, {len(values)}회)' if values else '미측정'
-
-
-def render(record, final=False, *, closed=False):
-    """`final` means that --check matched the project with the accepted input. It changes only a kept candidate."""
-    change, result = record['change'], record['result']
-    kept = '채택 · 최종 적용 확인' if final else '중단 · 최종 적용 미확인' if closed else '채택 후보 · 최종 적용 미확인'
-    state = {'open': '보류', 'defer': '보류', 'revert': '기각', 'keep': kept}[record['decision']]
-    selected = change.get('suites')
-    lines = [f"# 검증 비교: {record['scope']} / {change['id']}", '',
-             f"**{state}** · {GOALS[change['goal']]} · {result['timing']}", '', change['change'], '',
-             f"대상 파일: {', '.join(change['files'])}", '', f"판단 근거: {record['reason']}", '',
-             f"기준 커밋: {record['revision']} · 환경: {record['conditions']}", '',
-             '실험 원본: [comparison.json](comparison.json) · [전체 판정](../summary.md)', '']
-    for item in record.get('replays', ()):
-        witness, run = item['witness'], item['run']
-        lines.append(f"- 재현 {item['side']} · {item['test']} · {witness['replay']['rule']} · "
-                     f"입력 {witness['input_sha']} · 종료 {run['code']} · {run['path']}")
-    for test, violation in result['violations'].items():
-        status = '별도 수정 필요' if test in result['outstanding'] else '수정 전'
-        lines.append(f'- {status} · {test} · {cell(violation)}')
-    for run in record.get('red_runs', []):
-        lines.append(f"- 결함 버전 회귀 확인 · {run['suite']} · {run['tree']} · {run['path']}")
-    if selected:
-        lines += [f"선택한 검증 묶음: {', '.join(selected)}", '']
-    lines.extend(f'- {issue}' for issue in result['issues'])
-    a, b = result['times']['before'], result['times']['after']
-    lines += ['', '| 항목 | 변경 전 | 변경 후 |', '|---|---|---|',
-              f"| 입력 지문 | {record['base']} | {record.get('target') or '미확인'} |",
-              f'| 경과 ms 중앙값 (범위, 회차) | {durations(a)} | {durations(b)} |']
-    for label, status in [('통과', 'passed'), ('실패', 'failed'), ('예상된 실패', 'expected_failure'),
-                          ('실행 오류', 'error'), ('건너뜀', 'skipped'), ('불안정', 'flaky')]:
-        counts = [list(result[k].values()).count(status) if result[k] else '미확인' for k in ('before', 'after')]
-        lines.append(f'| {label} | {counts[0]} | {counts[1]} |')
-    if a and b and result['timing'] != '비교 불가':
-        delta = median(b) - median(a)
-        lines += ['', f'대상 묶음 시간 변화: {delta:+g} ms ({100 * delta / median(a):+.1f}%)']
-    lines += ['', '| 조건·관찰값 | 변경 전 | 변경 후 | 직접 대조 근거 |', '|---|---|---|---|']
-    for key, row in record['coverage'].items():
-        after = ', '.join(result['coverage'].get(key, {}).get('tests', []))
-        review = record.get('review', {}).get(key)
-        evidence = f"{review['status']} · {review['evidence']}" if review else '미확인'
-        if selected and row['tests'] and not any(t.partition('::')[0] in selected for t in row['tests']):
-            after = evidence = '선택 범위 밖 · 이 비교에서 미실행'
-        cells = [f"{key} · {row['observe']}", ', '.join(row['tests']), after, evidence]
-        lines.append('| ' + ' | '.join(cell(x or '미확인') for x in cells) + ' |')
-    for old, replacement in change.get('reductions', {}).items():
-        lines += ['', f"- {old} → {replacement['to']}: {replacement['reason']}"]
-    if excluded := result.get('exceptions'):
-        lines += ['', '전후 동일한 승인된 제외 (통과 아님):', '',
-                  *(f"- {test}: {EXCEPTIONS[row['status']]} · {row['reason']}" for test, row in excluded.items())]
-    if reduced := result.get('reduced'):  # Absent in a run that started with an older version of this tool.
-        lines += ['', '계획의 사전 하한으로 허용한 작업량 변경:', '', *(f'- {item}' for item in reduced)]
-    return '\n'.join(lines) + '\n'

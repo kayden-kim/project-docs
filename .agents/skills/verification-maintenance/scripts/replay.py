@@ -94,7 +94,7 @@ def replay_specs(plan, change, files):
 
 def replay_issue(test, spec, run, side):
     """Why this run is not the expected reproduction, or None. No other test may have run."""
-    if side not in ('before', 'after', 'final'):
+    if side not in ('before', 'red', 'after', 'final'):
         raise ValueError(f'알 수 없는 재현 시점: {side}')
     fixed = (test.partition('::')[0], side, spec['command'], spec['format'])
     if (run['suite'], run['side'], run['command'], run['format']) != fixed:
@@ -104,7 +104,8 @@ def replay_issue(test, spec, run, side):
     if run['reused']:
         return f'{test}: 재현 명령이 이전 결과를 재사용했습니다'
     target, = spec['tests']
-    wanted = 'failed' if side == 'before' else 'passed'
+    defective = side in ('before', 'red')
+    wanted = 'failed' if defective else 'passed'
 
     def incidental(case, status):
         if spec['format'] in ('jest', 'vitest'):  # A name filter lists the unselected tests as skipped.
@@ -115,10 +116,10 @@ def replay_issue(test, spec, run, side):
     cases = {case: status for case, status in run['cases'].items() if not incidental(case, status)}
     if cases != {target: wanted}:
         return f'{test}: {side} 재현에는 {target}의 {wanted} 판정만 있어야 합니다. 실제 결과: {cases}'
-    if side == 'before' and run.get('violations', {}).get(target) != spec['violation']:
+    if defective and run.get('violations', {}).get(target) != spec['violation']:
         return f'{test}: 단독 재현에서 지정한 위반을 확인할 수 없습니다.'
     # Some build tools exit with 0 although the report holds the failure.
-    if run['code'] != 0 and not (side == 'before' and run['code'] == 1):
+    if run['code'] != 0 and not (defective and run['code'] == 1):
         return f"{test}: 재현 명령의 종료 코드 {run['code']}"
     return None
 
@@ -147,19 +148,23 @@ def verify_repairs(row):
         raise ValueError(f'재현 명세가 없는 수정 전 실패: {missing}')
     red = row.get('red_runs', [])
     new = new_regressions(row)
-    if new:
+    mixed = row.get('repair_kind') == 'mixed'
+    if new or mixed:
         suites = {run['suite'] for run in red}
+        required = {t.partition('::')[0] for t in (set(replays) | separate if mixed else new)}
         original = {t: v for t, v in result['violations'].items() if t.partition('::')[0] in suites}
         red_failures = failures(red)
-        if not red or red_failures != original | new:
-            raise ValueError('추가한 회귀 검사가 결함 사본에서 같은 위반을 검출하지 못했습니다.')
+        if not required <= suites or red_failures != original | new:
+            raise ValueError('변경한 검증 코드가 결함 사본에서 같은 위반을 검출하지 못했습니다.')
         if any(run['tree'] != row['red_tree'] for run in red):
             raise ValueError('새 회귀 검사와 결함 사본의 입력이 다릅니다.')
+    trees = {'before': row['base'], 'after': row['target']}
+    if mixed:
+        trees['red'] = row['red_tree']
     records = {(item['test'], item['side']): item for item in row['replays']}
     if (len(records) != len(row['replays'])
-            or records.keys() != {(test, side) for test in replays for side in ('before', 'after')}):
-        raise ValueError('검사마다 수정 전과 수정 후의 재현 기록이 정확히 하나씩 필요합니다.')
-    trees = {'before': row['base'], 'after': row['target']}
+            or records.keys() != {(test, side) for test in replays for side in trees}):
+        raise ValueError('검사마다 모든 재현 단계에 정확히 하나의 기록이 필요합니다.')
     for (test, side), item in records.items():
         witness, run = item['witness'], item['run']
         # The stored spec stands in for the suite, so this rebuilds the witness from the declared replay.
@@ -172,7 +177,7 @@ def verify_repairs(row):
     for test, replay in replays.items():
         if test not in before or result['violations'].get(test) != replay['violation']:
             raise ValueError(f'{test}: 원래 묶음에서 지정한 위반을 검출하지 못했습니다.')
-        if records[test, 'before']['witness']['fingerprint'] != records[test, 'after']['witness']['fingerprint']:
+        if len({records[test, side]['witness']['fingerprint'] for side in trees}) != 1:
             raise ValueError(f'{test}: 수정 전후의 재현 입력 또는 명령이 다릅니다.')
         if result['after'].get(test) != 'passed':
             raise ValueError(f'{test}: 수정 후 전체 묶음에서 통과하지 않았습니다.')
@@ -209,6 +214,8 @@ def validate_defects(state, notes):
                     and row['change']['replays'].get(claim[0], {}).get('repro') == claim[1]), None)
         if row is None:
             raise ValueError(f'{name}: 같은 검사와 재현 설명으로 채택한 수정이 없습니다.')
+        if row.get('repair_kind') == 'tests':
+            raise ValueError(f'{name}: 검증 코드만 변경해 제품 결함을 해결했다고 기록할 수 없습니다.')
         verify_repairs(row)
         witness = next(entry['witness'] for entry in row['replays'] if entry['test'] == claim[0])
         previous = known.get(name, {}).get('replay')

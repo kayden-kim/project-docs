@@ -1,0 +1,5 @@
+// The same tests as Surefire. Every dependency is a local file, so nothing is downloaded.
+plugins { id 'java' }
+dependencies { testImplementation files(fileTree(jars) { include '**/*.jar' }) }
+sourceSets.test.java.srcDirs = ['../surefire/src/test/java']
+test { useJUnitPlatform() }

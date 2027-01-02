@@ -12,39 +12,26 @@ import time
 sys.dont_write_bytecode = True
 
 import operations
-from comparison import (cell, check_outcomes, durations, evaluate, minimum_issues, problem, render, repair_outcome,
-                        summarize, text, validate_review)
-from continuity import (check_continuity, check_stability, compare_conditions, condition_lines, condition_map,
-                        coverage_status, last_observed, observations, records, scoped)
+import operations_view
+from comparison import check_outcomes, evaluate, problem, repair_outcome, summarize, text, validate_review
+from continuity import (check_continuity, check_stability, compare_conditions, condition_map, coverage_status,
+                        last_observed, observations, records, scoped)
 from evidence import (budget, checksum, collect, digest, environment, fingerprint, now, read,
                       snapshot, validate_change, validate_plan, verify_raw, write)
 from gates import command, expand_required, gate_issue, identifier, shared_steps
 from ledger import (VERSION, abandon, archive, certify, history, load, select_candidate, update_candidate,
                     update_notes)
-from portfolio import analyze, markdown
+from portfolio import analyze
+from presentation import morning, render
 from replay import new_regressions, replay_issue, replay_specs, validate_defects, validate_replays, verify_repairs
 from runtime import confirm_stopped, locked
 from scope import covers
+from verdict import (accepted, check_final, check_required, check_suite, current_plan, expected, guard_conditions,
+                     regression_tests, validate_final_review)
 
 
 def pending(state):
     return state['changes'][-1] if state['changes'] and state['changes'][-1]['decision'] == 'open' else None
-
-
-def accepted(state):
-    return [row for row in state['changes'] if row['decision'] == 'keep']
-
-
-def expected(state):
-    kept = accepted(state)
-    return kept[-1]['target'] if kept else state['initial']
-
-
-def current_plan(state):
-    coverage = dict(state['plan']['coverage'])
-    for change in accepted(state):
-        coverage.update(change['result']['coverage'])
-    return dict(state['plan'], coverage=coverage)
 
 
 def activity(state):
@@ -78,12 +65,14 @@ def summarize_run(state, prior=()):
     plan = current_plan(state)
     runs = records(state)
     environment_id = plan['conditions'] + ' / ' + digest(state['machine'])[:12]
+    # Timings and review reuse are machine-specific. The scope's protection policy is not.
     previous = next((r for r in reversed(prior) if r.get('complete') and r['environment'] == environment_id), {})
+    policy = next((r for r in reversed(prior) if r.get('complete') and 'conditions' in r), {})
     actual = product_runs(state, runs)
     coverage, proofs = coverage_status(state, plan, actual, expected(state), previous.get('attestations', {}))
     conditions = condition_map(plan)
     entry = condition_map(state['plan']) if state['changes'] else conditions
-    changes = compare_conditions(previous.get('conditions'), entry, plan.get('condition_approvals', {}))
+    changes = compare_conditions(policy.get('conditions'), entry, plan.get('condition_approvals', {}))
     measurements = []
     for row in accepted(state):
         result = row['result']
@@ -112,79 +101,10 @@ def summarize_run(state, prior=()):
                 started=state['started'], elapsed_ms=activity(state), command_ms=sum(r['elapsed_ms'] for r in runs),
                 cost=operating_cost(state, runs),
                 candidates=state['candidates'], coverage=coverage, observations=observations(actual),
-                conditions=conditions, condition_changes=changes, condition_base=previous.get('id') if 'conditions' in previous else None,
+                conditions=conditions, condition_changes=changes, condition_base=policy.get('id'),
                 operations=operations.metrics(state),
                 timings=hotspots(actual),
                 defects=state['defects'], measurements=measurements, final_sample=final_sample)
-
-
-def morning(state):
-    lines = ['# 검증 유지보수: ' + state['plan']['scope'], '',
-             '**완료**' if state['complete'] else '**미완료 · 채택 보류**', '', state['status'], '',
-             f"기준 버전: {state['revision']} · 시작 {state['started']} · 마지막 기록 {state['updated']}", '',
-             markdown(state['analysis']), '', '## 변경 판정', '']
-    cost = state['summary']['cost']
-    lines.append('시작 시 관찰 조건 비교 기준: ' + (state['summary']['condition_base'] or '미측정'))
-    lines += condition_lines(state['summary']['condition_changes'])
-    lines += [f"입력 파일 {cost.get('hashed_files', 0):,}회 · {cost.get('hashed_bytes', 0):,}바이트 · "
-              f"Git {cost.get('git_calls', 0)}회 {cost.get('git_ms', 0):.1f} ms · "
-              f"내용 지문 {cost.get('hash_ms', 0):.1f} ms (입력 대조에 포함)"]
-    lines += [f"입력 대조 {cost['snapshots']}회 {cost['snapshot_ms']:.1f} ms · "
-              f"원본 재검사 {cost['verify_ms']:.1f} ms · 결과 수집 {cost['parse_ms']:.1f} ms · "
-              f"명령 준비 {cost['spawn_ms']:.1f} ms(명령 시간에 포함)", '']
-    lines += [f"이력 조회 {cost['history_ms']:.1f} ms · 이전 보고서·저널 기록 {cost['write_ms']:.1f} ms", '',
-              '명령 시간 내역(전체 경과에 포함, 사본 준비·수동 대기는 별도 미측정):']
-    labels = {'probe': '관찰', 'baseline': '선택 밖 최초 기준', 'keep': '채택 후보', 'open': '진행 중',
-              'defer': '보류', 'revert': '기각', 'final': '최종 묶음', 'required': '필수 단계',
-              'red': '결함 버전 회귀 확인', 'replay-before': '기존 반례', 'replay-after': '수정 후 반례',
-              'replay-final': '최종 반례'}
-    for bucket, elapsed in cost['commands'].items():
-        lines.append(f"- {labels[bucket]}: {elapsed:,} ms")
-    lines.append('')
-    if timings := state['summary']['timings']:
-        lines += ['### 원본에서 오래 걸린 시험', '', '측정값 상위 10건. 병렬·상하위 시간은 합산하지 않는다.', '',
-                  '| 시험 | 단계 | 시간 ms | 시도 | 재시도 ms | 원본 |', '|---|---|---:|---:|---:|---|']
-        for item in timings:
-            lines.append('| ' + ' | '.join(cell(item.get(key, '미측정')) for key in
-                                           ('test', 'side', 'duration_ms', 'attempts', 'retry_ms', 'source')) + ' |')
-        lines.append('')
-    for test, rule in state['plan'].get('exceptions', {}).items():
-        lines.append(f"- 사전 제외(통과 아님): {test} · {rule['status']} · {rule['reason']}")
-    for key, obligation in current_plan(state)['coverage'].items():
-        if not obligation['tests']:
-            lines.append(f"- 관찰 누락: {key} · {obligation['observe']}")
-    for key, proof in state['summary']['attestations'].items():
-        lines.append(f"- 직접 확인: {key} · 근거 {proof['run']}/{proof['change']} · {proof['evidence']}")
-    for row in state['changes']:
-        key = row['change']['id']
-        decision = ('최종 채택 · 적용 상태와 실행 원본 확인' if state['complete'] and row['decision'] == 'keep'
-                    else f"{row['decision']} · {row['reason']}")
-        lines.append(f"- [{key}]({key}/comparison.md) · {decision}")
-    if state['finals']:
-        final = state['finals'][-1]
-        lines += ['', '## 최초 기준과 최종 묶음', '', f"최종 입력 지문: {final['tree']}"]
-        baseline = next((r for r in accepted(state) if r['base'] == state['initial']
-                         and len(r['suites']) == len(state['plan']['suites'])), None)
-        suite = [r for r in final['runs'] if r['side'] == 'final']
-        if baseline:
-            result = baseline['result']
-            lines += ['', '변경 전 경과 ms: ' + durations(result['times']['before']),
-                      f"변경 전 수집: {len(result['before'])}개"]
-        if suite:
-            measured = summarize(suite)
-            lines.append(f"최종 경과 ms: {measured['ms']} · 수집 {len(measured['cases'])}개 (최종 확인, 단축 판정 아님)")
-        for item in final['replays']:
-            run = item['run']
-            lines.append(f"- 반례 재현 {item['test']} · 입력 {item['witness']['input_sha']} · "
-                         f"종료 {run['code']} · {run['path']}")
-        for gate, suite_name in final.get('shared', {}).items():
-            lines.append(f'- 필수 단계 {gate}: 최종 묶음 {suite_name}의 동일 실행 원본으로 판정')
-        for run in final['runs']:
-            kind = run.get('kind', 'suite')
-            source = '설계 결과 재사용' if run['reused'] else '명령 종료 기준' if kind == 'command' else '직접 실행'
-            lines.append(f"- {run['suite']} ({kind}): 종료 {run['code']} · "
-                         f"{run.get('error') or run['interruption'] or source} · {run['path']}")
-    return '\n'.join(lines) + '\n'
 
 
 def publish(folder, journal, state, *, changed=False):
@@ -314,11 +234,10 @@ def run_replays(folder, journal, state, row, side, root, files, entries):
             raise ValueError(issue)
 
 
-def measure(folder, journal, state, row, side, warmup=False, *, initial=False):
+def measure(folder, journal, state, row, side, warmup=False):
+    # The caller just observed this checkout, or sample() rechecked it after the previous warmup.
     root = Path(row[side])
     expected_tree = row['base' if side == 'before' else 'target']
-    if not initial and fingerprint(root, state) != expected_tree:
-        raise ValueError('회차 사이에 검증 입력이 바뀌었습니다.')
     batch = []
     row['runs'].append(batch)
     sample(folder, journal, state, root, side, batch, expected_tree, warmup, names=row['suites'])
@@ -335,25 +254,25 @@ def measure(folder, journal, state, row, side, warmup=False, *, initial=False):
         raise ValueError(issue)
 
 
-def check_new_regressions(args, folder, journal, state, row, before, after):
-    tests = new_regressions(row)
-    if not tests:
-        if args.red:
-            raise ValueError('--red는 새 회귀 검사가 있는 수정에서만 사용합니다.')
+def check_regressions(args, folder, journal, state, row, before, after):
+    if row.get('repair_kind') != 'mixed':
+        if args.red or new_regressions(row):
+            raise ValueError('--red와 새 회귀 검사는 제품과 검증 파일을 함께 고칠 때만 사용합니다.')
         return
     if not args.red:
-        raise ValueError('새 회귀 검사는 수정 전 구현에 시험만 적용한 --red 사본이 필요합니다.')
+        raise ValueError('제품과 검증 파일을 함께 변경하면 수정 전 제품에 변경된 시험만 적용한 --red 사본이 필요합니다.')
     root = args.red.resolve(strict=True)
     red = snapshot(root, state)
-    allowed = state['plan']['permissions'].get('tests', ())
-    changed = {p for p in row['change']['files'] if any(covers(entry, p) for entry in allowed)}
-    if (not changed or changed == set(row['change']['files'])
-            or {p for p in red.keys() | before.keys() if red.get(p) != before.get(p)} != changed
+    changed = set(row['verification_files'])
+    if ({p for p in red.keys() | before.keys() if red.get(p) != before.get(p)} != changed
             or any(red.get(p) != after.get(p) for p in changed)):
         raise ValueError('결함 사본은 수정 전 제품과 수정 후 시험을 그대로 사용해야 합니다.')
+    replays = row['change']['replays']
+    tests = set(replays) | {value['regression'] for value in replays.values() if 'regression' in value}
     names = {test.partition('::')[0] for test in tests}
     chosen = [name for name in row['suites'] if name in names]
     row.update(red_tree=digest(red), red_runs=[])
+    run_replays(folder, journal, state, row, 'red', root, red, row['replays'])
     sample(folder, journal, state, root, 'red', row['red_runs'], row['red_tree'], names=chosen)
     if [r['suite'] for r in row['red_runs']] != chosen:
         raise ValueError('결함 사본의 회귀 시험 누락')
@@ -415,10 +334,16 @@ def experiment(args, folder, journal, state, project):
                    candidate=candidate, started=now(), suites=names, cost_start=cost_start,
                    coverage=selected['coverage'], before=str(root), base=expected(state), revision=state['revision'],
                    decision='open', reason='변경 후 실행 대기')
+        if change['goal'] == 'repair':
+            allowed = plan['permissions'].get('tests', ())
+            verification = [p for p in change['files'] if any(covers(entry, p) for entry in allowed)]
+            product = len(verification) < len(change['files'])
+            row['repair_kind'] = ('mixed' if verification else 'product') if product else 'tests'
+            row['verification_files'] = verification
         state['changes'].append(row)
         run_replays(folder, journal, state, row, 'before', root, files, row['replays'])
         for i in range(change['warmups'] + 1):
-            measure(folder, journal, state, row, 'before', i < change['warmups'], initial=i == 0)
+            measure(folder, journal, state, row, 'before', i < change['warmups'])
         return
     if not row:
         raise ValueError('진행 중인 변경이 없습니다.')
@@ -442,17 +367,20 @@ def experiment(args, folder, journal, state, project):
         if unexpected := changed ^ set(row['change']['files']):
             raise ValueError(f'고정한 변경 파일과 다른 경로: {sorted(unexpected)}')
         row['target'] = digest(after)
-        check_new_regressions(args, folder, journal, state, row, before, after)
+        check_regressions(args, folder, journal, state, row, before, after)
         row['after'] = str(root)
         if args.copy_ms is not None:
             row['copy_ms'] = args.copy_ms
         run_replays(folder, journal, state, row, 'after', root, after, row['replays'])
         count = row['change']['warmups']
         for i in range(count + 1):
-            measure(folder, journal, state, row, 'after', i < count, initial=i == 0)
+            measure(folder, journal, state, row, 'after', i < count)
         for _ in range(1, row['change']['rounds']):
-            measure(folder, journal, state, row, 'before')
-            measure(folder, journal, state, row, 'after')
+            for side, key in (('before', 'base'), ('after', 'target')):
+                # A command in the other checkout intervened: never reuse that earlier observation.
+                if fingerprint(Path(row[side]), state) != row[key]:
+                    raise ValueError('회차 사이에 검증 입력이 바뀌었습니다.')
+                measure(folder, journal, state, row, side)
         row['reason'] = '원본·관찰 조건 대조 대기'
     elif args.accept:
         if row['result']['issues'] or 'after' not in row:
@@ -475,62 +403,6 @@ def experiment(args, folder, journal, state, project):
                 overhead['copy_ms'] = row['copy_ms']
             row['operating_ms'] = overhead
         row.update(review=review, decision='keep', reason='실행 원본과 조건별 직접 대조 확인')
-
-
-def regression_tests(state):
-    required = {spec.get('regression', test) for row in accepted(state)
-                for test, spec in row['change'].get('replays', {}).items()}
-    for defect in state['analysis']['defects']:
-        required.add(defect['test'])
-        if replay := defect.get('replay'):
-            required.add(replay['regression'])
-    return required
-
-
-def check_suite(state, runs):
-    plan = current_plan(state)
-    if issue := problem(plan, runs):
-        raise ValueError(issue)
-    measured = summarize(runs)
-    tests = measured['cases'].keys()
-    if issues := minimum_issues(plan, measured['workload'], measured['cases']):
-        raise ValueError('; '.join(issues))
-    if any(measured['cases'].get(test) != 'passed' for test in regression_tests(state)):
-        raise ValueError('수정한 실제 결함의 회귀 검사가 빠졌습니다.')
-    if any(not row['tests'] or not set(row['tests']) <= tests for row in plan['coverage'].values()):
-        raise ValueError('최종 관찰 조건 누락')
-    if not set(plan.get('protected', [])) <= tests:
-        raise ValueError('필수 보호 시험 누락')
-    check_continuity(last_observed(state), runs)
-    target = expected(state)
-    observed = records(state)
-    check_stability(observed, target)
-    if any(r['tree'] == target and not r.get('replay') and (
-           r['code'] != 0 or r.get('error') or r['interruption']
-           or r['side'] != 'required' and (r['reused'] or check_outcomes(plan, r, partial=r.get('mode') == 'isolated')))
-           for r in observed):
-        raise ValueError('같은 입력에서 첫 실패 또는 미실행을 재시도로 덮을 수 없습니다.')
-
-
-def check_required(plan, gates, suite):
-    steps = list(expand_required(plan))
-    shared = shared_steps(plan)
-    if [name for name, _ in steps if name not in shared] != [r['suite'] for r in gates]:
-        raise ValueError('최종 필수 검사 누락')
-    receipts = {r['suite']: r for r in [*suite, *gates]}
-    for name, spec in steps:
-        row = receipts[shared.get(name, name)]
-        if (row['command'] != spec['command'] or row['format'] != spec.get('format')
-                or name not in shared and row['kind'] != spec['kind']):
-            raise ValueError(f'{name}: 필수 검사 실행 조건 변경')
-        if issue := gate_issue(spec, row):
-            raise ValueError(f'{name}: {issue}')
-    for row in suite:
-        inventory = row.get('inventory_hash')
-        if inventory and not any(r.get('inventory_hash') == inventory
-                                 and row['format'] in r.get('completion', {}).get('reports', {})
-                                 for r in receipts.values()):
-            raise ValueError(f"{row['suite']}: 같은 규칙 목록에 대한 프로젝트 완료 판정이 필요합니다.")
 
 
 def finish(folder, journal, state, project):
@@ -561,12 +433,6 @@ def finish(folder, journal, state, project):
     state.update(ready=True, status='최종 실행 통과 · --check로 적용 상태와 근거 대조 필요')
 
 
-def guard_conditions(state):
-    blocked = [r['id'] for r in state['summary']['condition_changes'] if r['blocked']]
-    if blocked:
-        raise ValueError('승인되지 않은 보호 조건 변경: ' + ', '.join(blocked))
-
-
 def check(folder, journal, state, project, active):
     verify(folder, state)
     if not state['ready']:
@@ -574,21 +440,11 @@ def check(folder, journal, state, project, active):
     guard_conditions(state)
     target = expected(state)
     final = state['finals'][-1]
-    if final['tree'] != target or fingerprint(project, state) != target:
+    if fingerprint(project, state) != target:
         raise ValueError('현재 프로젝트가 검증한 최종 트리와 다릅니다.')
-    repairs = [row for row in accepted(state) if row['change']['goal'] == 'repair']
-    for row in repairs:
-        verify_repairs(row)
-    witnesses = [item['witness'] for row in repairs for item in row['replays'] if item['side'] == 'before']
-    if witnesses != [item['witness'] for item in final['replays']]:
-        raise ValueError('채택한 반례와 최종 재현 조건이 다릅니다.')
-    for item in final['replays']:
-        if item['run']['tree'] != target or replay_issue(item['test'], item['witness']['spec'], item['run'], 'final'):
-            raise ValueError(f"{item['test']}: 최종 반례 재현 기록 불일치")
-    runs = final['runs']
-    suite = [r for r in runs if r['side'] == 'final']
-    check_suite(state, suite)
-    check_required(state['plan'], [r for r in runs if r['side'] == 'required'], suite)
+    check_final(state, final)
+    if 'review' in final:
+        validate_final_review(state, final['review'])
     if not state['complete']:
         if active.read_text(encoding='utf-8') != state['id']:
             raise ValueError('활성 실행이 아닙니다.')
@@ -621,8 +477,8 @@ def run(args):
     if folder.resolve() != folder or journal.resolve() != journal:
         raise ValueError('실행 폴더와 기록은 프로젝트 안에 위치해야 합니다.')
     if args.operations:
-        data = operations.inspect_runs(project, load(journal)['plan']['scope'])
-        print(json.dumps(data, ensure_ascii=False, indent=2) if args.json else '\n'.join(operations.lines(data)))
+        data = operations.inspect_runs(project, load(journal)['plan']['scope'], quick=args.quick, limit=args.limit)
+        print(json.dumps(data, ensure_ascii=False, indent=2) if args.json else '\n'.join(operations_view.lines(data)))
         return 0
     if args.stop:
         if active.read_text(encoding='utf-8') != key:
@@ -664,7 +520,7 @@ def run(args):
             if state['interrupted'] and (args.resume or args.close):
                 pinned(folder, state)
             else:
-                verify(folder, state, raw=bool(args.close))
+                verify(folder, state, raw=bool(args.close or args.review))
                 if (args.after or args.accept) and (row := pending(state)):
                     pinned(folder, state, (r for batch in row['runs'] for r in batch))
                     pinned(folder, state, (item['run'] for item in row['replays']))
@@ -674,6 +530,18 @@ def run(args):
                 raise
             print(abandon(folder, active, args.close, exc), file=sys.stderr)
             return 1
+        if args.review:
+            review = read(args.review)
+            validate_final_review(state, review)
+            final = state['finals'][-1]
+            if state['complete'] or 'review' in final or fingerprint(project, state) != final['tree']:
+                raise ValueError('이미 검토했거나 최종 검사 이후 입력이 바뀌었습니다.')
+            check_final(state, final)
+            budget(state, folder, final=True)
+            final['review'] = review
+            publish(folder, journal, state)
+            print(folder / 'summary.md')
+            return 0
         if state['complete'] or state['ready'] and not (args.close or args.resume):
             raise ValueError('최종 실행이 끝났습니다. --check로 대조하거나 --close로 중단하세요.')
         if args.resume:
@@ -765,7 +633,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('run', help='프로젝트 안에서 고유한 실행 ID')
     actions = parser.add_mutually_exclusive_group(required=True)
-    for name in ('draft', 'start', 'before', 'after', 'accept', 'notes', 'probe'):
+    for name in ('draft', 'start', 'before', 'after', 'accept', 'notes', 'probe', 'review'):
         actions.add_argument('--' + name, type=Path)
     for name in ('defer', 'reject', 'close'):
         actions.add_argument('--' + name, metavar='REASON')
@@ -773,14 +641,21 @@ def main(argv=None):
         actions.add_argument('--' + name, action='store_true')
     actions.add_argument('--operations', action='store_true', help='같은 범위의 운영·보존 현황 조회')
     parser.add_argument('--json', action='store_true', help='운영 현황 JSON 출력')
-    parser.add_argument('--red', type=Path, help='새 회귀 시험만 반영한 결함 사본')
+    detail = parser.add_mutually_exclusive_group()
+    detail.add_argument('--quick', action='store_true', help='색인에 보관된 요약만 조회')
+    detail.add_argument('--limit', type=int, help='최근 종료 기록 N개만 상세 조회')
+    parser.add_argument('--red', type=Path, help='변경한 검증 파일만 반영한 결함 사본')
     parser.add_argument('--copy-ms', type=int, help='별도로 측정한 사본 준비 시간(ms)')
     parser.add_argument('--seconds', type=int, default=21600)
     parser.add_argument('--reserve', type=int, default=300)
     try:
         args = parser.parse_args(argv)
-        if args.json and not args.operations or (args.red or args.copy_ms is not None) and not args.after:
-            parser.error('--json은 --operations에, --red와 --copy-ms는 --after에만 지정합니다.')
+        if (args.json or args.quick or args.limit is not None) and not args.operations:
+            parser.error('--quick, --limit, --json은 --operations에만 지정합니다.')
+        if args.limit is not None and args.limit <= 0:
+            parser.error('--limit는 양수여야 합니다.')
+        if (args.red or args.copy_ms is not None) and not args.after:
+            parser.error('--red와 --copy-ms는 --after에만 지정합니다.')
         if args.copy_ms is not None and args.copy_ms < 0:
             parser.error('사본 준비 시간은 음수가 될 수 없습니다.')
         return run(args)

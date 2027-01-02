@@ -1,0 +1,95 @@
+<?xml version='1.0' encoding='utf-8'?>
+<testsuites xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><testsuite xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report.xsd" version="3.0.2" name="example.ChecksTest" time="0.089" tests="8" errors="2" skipped="0" failures="5" flakes="0">
+  <properties/>
+  <testcase name="assertionWithMessage" classname="example.ChecksTest" time="0.044">
+    <failure message="negative balance" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: negative balance
+	at org.junit.jupiter.api.AssertionUtils.fail(AssertionUtils.java:38)
+	at org.junit.jupiter.api.Assertions.fail(Assertions.java:138)
+</failure>
+  </testcase>
+  <testcase name="wrongException" classname="example.ChecksTest" time="0.004">
+    <failure message="Unexpected exception type thrown, expected: &lt;java.lang.IllegalArgumentException&gt; but was: &lt;java.lang.IllegalMonitorStateException&gt;" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: Unexpected exception type thrown, expected: &lt;java.lang.IllegalArgumentException&gt; but was: &lt;java.lang.IllegalMonitorStateException&gt;
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertThrows.assertThrows(AssertThrows.java:67)
+Caused by: java.lang.IllegalMonitorStateException: current thread is not owner
+	at java.base/java.lang.Object.wait0(Native Method)
+	at java.base/java.lang.Object.wait(Object.java:366)
+	... 6 more
+</failure>
+  </testcase>
+  <testcase name="missingException" classname="example.ChecksTest" time="0.003">
+    <failure message="Expected java.lang.IllegalArgumentException to be thrown, but nothing was thrown." type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: Expected java.lang.IllegalArgumentException to be thrown, but nothing was thrown.
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:152)
+	at org.junit.jupiter.api.AssertThrows.assertThrows(AssertThrows.java:73)
+</failure>
+  </testcase>
+  <testcase name="passes" classname="example.ChecksTest" time="0.001" />
+  <testcase name="customAssertion" classname="example.ChecksTest" time="0.002">
+    <failure message="negative balance" type="example.ChecksTest$PriceBroken">example.ChecksTest$PriceBroken: negative balance
+	at example.ChecksTest.customAssertion(ChecksTest.java:35)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+</failure>
+  </testcase>
+  <testcase name="assertion" classname="example.ChecksTest" time="0.002">
+    <failure message="expected: &lt;3&gt; but was: &lt;2&gt;" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: expected: &lt;3&gt; but was: &lt;2&gt;
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+</failure>
+  </testcase>
+  <testcase name="errorCausedByAssertion" classname="example.ChecksTest" time="0.001">
+    <error message="java.lang.AssertionError: negative balance" type="java.lang.RuntimeException">java.lang.RuntimeException: java.lang.AssertionError: negative balance
+	at example.ChecksTest.errorCausedByAssertion(ChecksTest.java:55)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+Caused by: java.lang.AssertionError: negative balance
+	... 4 more
+</error>
+  </testcase>
+  <testcase name="runtimeException" classname="example.ChecksTest" time="0.001">
+    <error message="negative balance" type="java.lang.IllegalStateException">java.lang.IllegalStateException: negative balance
+	at example.ChecksTest.runtimeException(ChecksTest.java:50)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+</error>
+  </testcase>
+</testsuite><testsuite xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report.xsd" version="3.0.2" name="example.SetupTest" time="0.006" tests="1" errors="1" skipped="0" failures="0" flakes="0">
+  <properties/>
+  <testcase name="neverStarts" classname="example.SetupTest" time="0.004">
+    <error message="no database" type="java.lang.IllegalStateException">java.lang.IllegalStateException: no database
+	at example.SetupTest.connect(ChecksTest.java:62)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+</error>
+  </testcase>
+</testsuite><testsuite xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report.xsd" version="3.0.2" name="example.SuiteSetupTest" time="0.004" tests="1" errors="1" skipped="0" failures="0" flakes="0">
+  <properties/>
+  <testcase name="" classname="example.SuiteSetupTest" time="0.004">
+    <error message="no database" type="java.lang.IllegalStateException">java.lang.IllegalStateException: no database
+	at example.SuiteSetupTest.connect(ChecksTest.java:72)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+</error>
+  </testcase>
+</testsuite><testsuite xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report.xsd" version="3.0.2" name="example.SuiteTeardownTest" time="0.006" tests="2" errors="0" skipped="0" failures="0" flakes="1">
+  <properties/>
+  <testcase name="passes" classname="example.SuiteTeardownTest" time="0.002" />
+  <testcase name="" classname="example.SuiteTeardownTest" time="0.006">
+    <failure message="expected: &lt;3&gt; but was: &lt;2&gt;" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: expected: &lt;3&gt; but was: &lt;2&gt;
+	at example.SuiteTeardownTest.unlock(ChecksTest.java:97)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+</failure>
+  </testcase>
+</testsuite><testsuite xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report.xsd" version="3.0.2" name="example.TeardownTest" time="0.009" tests="2" errors="1" skipped="0" failures="1" flakes="0">
+  <properties/>
+  <testcase name="passes" classname="example.TeardownTest" time="0.003">
+    <error message="lock is still held" type="java.lang.IllegalStateException">java.lang.IllegalStateException: lock is still held
+	at example.TeardownTest.unlock(ChecksTest.java:82)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+</error>
+  </testcase>
+  <testcase name="assertion" classname="example.TeardownTest" time="0.002">
+    <failure message="expected: &lt;3&gt; but was: &lt;2&gt;" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: expected: &lt;3&gt; but was: &lt;2&gt;
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+	Suppressed: java.lang.IllegalStateException: lock is still held
+		at example.TeardownTest.unlock(ChecksTest.java:82)
+		... 3 more
+</failure>
+  </testcase>
+</testsuite></testsuites>

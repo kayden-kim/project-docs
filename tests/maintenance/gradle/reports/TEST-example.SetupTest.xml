@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="example.SetupTest" tests="1" skipped="0" failures="1" errors="0" timestamp="2027-01-02T11:46:24.864Z" hostname="host" time="0.005">
+  <properties/>
+  <testcase name="neverStarts()" classname="example.SetupTest" time="0.004">
+    <failure message="java.lang.IllegalStateException: no database" type="java.lang.IllegalStateException">java.lang.IllegalStateException: no database
+	at example.SetupTest.connect(ChecksTest.java:62)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+</failure>
+  </testcase>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

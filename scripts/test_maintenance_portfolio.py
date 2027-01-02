@@ -12,7 +12,8 @@ import unittest
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / '.agents/skills/verification-maintenance/scripts'))
-from portfolio import analyze, markdown
+from portfolio import analyze
+from portfolio_view import markdown
 
 
 def run(day, **changes):

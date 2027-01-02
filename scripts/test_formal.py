@@ -255,6 +255,11 @@ class FormalTest(unittest.TestCase):
         self.put(self.file(B, 'check.py'), CHECK + '\nprint(limit)')
         self.formal()
         self.runs(B)
+        scratch = self.root / '.work' / 'another-command'
+        scratch.mkdir()
+        self.env.update(TEMP=str(scratch), TMP=str(scratch), TMPDIR=str(scratch))
+        self.formal()
+        self.runs()
         self.env['FORMAL_REGION'] = 'eu'
         self.formal()
         self.runs(A)

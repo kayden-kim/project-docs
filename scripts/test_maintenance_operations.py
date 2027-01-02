@@ -15,8 +15,9 @@ import unittest
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / '.agents/skills/verification-maintenance/scripts'))
 from evidence import checksum, digest, write
-from ledger import VERSION, archive
-from operations import REPORTS, STORE, inspect_runs, lines, metrics
+from ledger import RECENT, VERSION, archive
+from operations import REPORTS, STORE, inspect_runs, metrics
+from operations_view import lines
 
 
 SCOPE = 'checkout'
@@ -31,6 +32,12 @@ def change(name, decision, **fields):
 
 def incident(name, outcome):
     return dict(id=name, outcome=outcome, evidence=f'ticket {name}')
+
+
+def saving(saved, first, last, evidence='CI log'):
+    """Savings measured from `first` to `last`, in days after START. Run N starts on day N."""
+    start, end = (START + timedelta(days=day) for day in (first, last))
+    return dict(saved_ms=saved, evidence=evidence, start=start.isoformat(), end=end.isoformat())
 
 
 def link_folder(link, target):
@@ -72,8 +79,12 @@ class OperationsTest(unittest.TestCase):
     def close(self, number, **fields):
         archive(self.store, self.run_files(number, **fields))
 
-    def inspect(self):
-        data = inspect_runs(self.project, SCOPE)
+    def contents(self):
+        return {path.relative_to(self.project): path.read_bytes() if path.is_file() else None
+                for path in self.project.rglob('*')}
+
+    def inspect(self, **options):
+        data = inspect_runs(self.project, SCOPE, **options)
         self.assertEqual(json.loads(json.dumps(data, allow_nan=False)), data)
         return data
 
@@ -223,16 +234,13 @@ class OperationsTest(unittest.TestCase):
         self.close(1, complete=True)
         self.run_files(2)
         (self.store / 'history' / (digest(SCOPE) + '.json')).unlink()
-
-        def contents():
-            return {path.relative_to(self.project): path.read_bytes() if path.is_file() else None
-                    for path in self.project.rglob('*')}
-
-        before = contents()
-        data = self.inspect()
-        lines(data)
-        self.assertEqual(contents(), before)
-        self.assertEqual((data['index']['status'], data['index']['bytes']), ('missing', None))
+        before = self.contents()
+        for options in ({}, dict(quick=True), dict(limit=1)):
+            with self.subTest(options):
+                data = self.inspect(**options)
+                lines(data)
+                self.assertEqual(self.contents(), before)
+                self.assertEqual((data['index']['status'], data['index']['bytes']), ('missing', None))
 
     def test_an_empty_project_has_no_runs_and_gains_no_folders(self):
         data = self.inspect()
@@ -251,6 +259,169 @@ class OperationsTest(unittest.TestCase):
         self.assertEqual({row['id']: row['bytes']['journal'] is None for row in data['unidentified']},
                          {'notes': True, 'run-003': False})
         self.assertEqual(data['totals']['total'], data['runs'][0]['bytes']['total'] + data['index']['bytes'])
+
+    def test_a_quick_view_reports_the_same_outcomes_without_judging_any_original(self):
+        self.close(1, complete=True, changes=[change('a', 'keep'), change('b', 'revert')], summary=dict(defects=[DEFECT]))
+        self.close(2, incidents=[incident('I-1', 'detected')], resumes=1)
+        full = self.inspect()['indicators']
+        write(self.store / 'run-001.json', 'damaged')
+        (self.reports / 'run-002/summary.md').unlink()
+        data = self.inspect(quick=True)
+        self.assertEqual({key for key in full if full[key] != data['indicators'][key]}, {'repeated', 'recovery'})
+        self.assertEqual(data['indicators']['recovery'], full['recovery'] | dict(abandoned=None))
+        self.assertEqual([data[key] for key in ('runs', 'monthly', 'growth')], [None] * 3)
+        self.assertEqual([data['totals'][key] for key in ('report', 'total')], [None] * 2)
+        self.assertEqual(data['selection']['latest']['run'], 'run-002')
+        text = '\n'.join(lines(data))
+        self.assertIn('실행 원본은 대조하지 않았다', text)
+        for offer in ('압축 후보', '삭제 전 확인', '실행 기록이 없다'):
+            self.assertNotIn(offer, text)
+
+    def test_a_quick_view_names_what_the_index_no_longer_holds(self):
+        self.close(1, complete=True, changes=[change('a', 'keep')], summary=dict(defects=[DEFECT]))
+        for number in range(2, RECENT + 3):
+            self.close(number, realized=saving(9_000_000, 1, number, 'whole period') if number == RECENT + 2 else None)
+        found = self.inspect(quick=True)
+        self.assertEqual((found['selection']['included'], found['selection']['omitted']), (RECENT + 1, ['run-001']))
+        # Neither the open defect nor the missing cost of the omitted run may disappear silently.
+        self.assertEqual(found['indicators']['defects']['unresolved'], ['D-1'])
+        self.assertIsNone(found['indicators']['net']['net_ms'])
+        self.assertIn(['run-001'], [row['items'] for row in found['indicators']['net']['gaps']])
+        self.assertEqual(self.inspect()['indicators']['net']['net_ms'], 9_000_000 - 900 * (RECENT + 1))
+
+    def test_a_quick_view_survives_a_damaged_index_and_a_damaged_summary(self):
+        self.close(1, changes=[change('a', 'revert')])
+        self.close(2)
+        history = self.store / 'history' / digest(SCOPE)
+        index = history.with_suffix('.json')
+        original = index.read_text(encoding='utf-8')
+        for damage in ('{"version":', original.replace('run-001', 'run-009')):
+            index.write_text(damage, encoding='utf-8')
+            data = self.inspect(quick=True)
+            self.assertEqual((data['index']['status'], data['indicators']['sealed']), ('unusable', 2))
+            self.assertEqual(data['indicators']['decisions']['counts']['rejected'], 1)
+        write(history / 'run-002.json', 'damaged')
+        data = self.inspect(quick=True)
+        self.assertEqual(data['indicators']['sealed'], 1)
+        self.assertIn('run-002', data['warnings'][0])
+
+        # A listed summary that is gone still counts from the index, but its absence is reported.
+        index.write_text(original, encoding='utf-8')
+        (history / 'run-002.json').unlink()
+        data = self.inspect(quick=True)
+        self.assertEqual((data['indicators']['sealed'], data['index']['lost']), (2, ['run-002']))
+        self.assertIn('run-002', data['warnings'][0])
+
+    def test_a_limited_view_checks_only_the_latest_runs_and_offers_nothing_for_storage(self):
+        for number in range(1, 5):
+            self.close(number, complete=True)
+        self.close(9, scope='search')
+        self.run_files(5)
+        for name in ('run-001', 'run-004'):
+            write(self.reports / name / 'summary.md', 'altered')
+        data = self.inspect(limit=3)
+        found = {row['id']: row for row in data['runs']}
+        self.assertEqual({name: row['evidence']['report'] for name, row in found.items()},
+                         {'run-003': 'verified', 'run-004': 'corrupt', 'run-005': 'verified'})
+        self.assertEqual(data['selection']['omitted'], ['run-001', 'run-002'])
+        self.assertEqual((data['selection']['closed'], data['indicators']['sealed']), (4, 2))
+        self.assertIsNone(found['run-003']['compressible'])
+        self.assertTrue(self.runs()['run-003']['compressible'])
+        text = '\n'.join(lines(data))
+        self.assertNotIn('압축 후보', text)
+        self.assertNotIn('삭제 전 확인', text)
+        self.assertIn('나머지 2회', text)
+
+    def test_the_kinds_of_view_cannot_be_mixed(self):
+        for options in (dict(limit=0), dict(limit=True), dict(quick=True, limit=1)):
+            with self.subTest(options), self.assertRaises(ValueError):
+                inspect_runs(self.project, SCOPE, **options)
+
+    def test_net_savings_pay_for_every_run_of_the_measured_period(self):
+        self.close(1, complete=True, changes=[change('a', 'keep')])
+        self.close(2, changes=[change('b', 'revert')])
+        self.close(3, realized=saving(1000, 1, 2.5))
+        data = self.inspect()
+        net = data['indicators']['net']
+        self.assertEqual((net['saved_ms'], net['elapsed_ms'], net['net_ms']), (1000, 1800, -800))
+        self.assertEqual((net['runs'], net['later'], net['gaps']), (['run-001', 'run-002'], ['run-003'], []))
+        self.assertIn('순절감 시간 -800 ms', '\n'.join(lines(data)))
+
+        # The omitted run may have cost anything, and so may one that never closed.
+        self.assertIsNone(self.inspect(limit=2)['indicators']['net']['net_ms'])
+        self.run_files(2.25)
+        net = self.inspect()['indicators']['net']
+        self.assertIsNone(net['net_ms'])
+        self.assertEqual([row['items'] for row in net['gaps']], [['run-2.25']])
+
+    def test_net_savings_stay_unknown_unless_the_periods_are_dated_distinct_and_unbroken(self):
+        self.close(1, complete=True, changes=[change('a', 'keep')])
+        self.close(5, realized=dict(saved_ms=5000, evidence='week 1'))
+        found = self.inspect()['indicators']
+        self.assertEqual((found['realized_ms'], found['net']['net_ms']), (5000, None))
+
+        # Dating the same source later settles it.
+        self.close(6, realized=saving(5000, 1, 3, 'week 1'))
+        found = self.inspect()['indicators']
+        self.assertEqual((found['realized_ms'], found['net']['net_ms']), (5000, 4100))
+
+        self.close(7, realized=saving(700, 4, 4.5, 'week 2'))
+        found = self.inspect()['indicators']
+        self.assertEqual((found['realized_ms'], found['net']['net_ms'], len(found['net']['gaps'])), (5700, None, 1))
+
+        self.close(8, realized=saving(300, 2, 4, 'week 1 and 2'))
+        found = self.inspect()['indicators']
+        self.assertEqual((found['realized_ms'], found['realized_overlaps'], found['net']['net_ms']), (None, ['week 1 and 2'], None))
+
+    def test_savings_without_a_deployment_have_no_net_value(self):
+        self.close(1, changes=[change('a', 'keep')])
+        self.close(3, realized=saving(5000, 1, 2))
+        self.assertIsNone(self.inspect()['indicators']['net']['net_ms'])
+
+    def test_a_detection_rate_needs_reports_of_both_outcomes(self):
+        self.close(1, incidents=[incident('I-1', 'detected'), incident('I-2', 'detected'), incident('R-1', 'reduction_regression')])
+        self.assertIsNone(self.inspect()['indicators']['defects']['detection_rate'])
+        self.close(2, incidents=[incident('I-3', 'missed')])
+        self.assertAlmostEqual(self.inspect()['indicators']['defects']['detection_rate'], 2 / 3)
+
+    def test_recovery_counts_completion_after_a_resume(self):
+        self.close(1, interruptions=1)
+        self.assertIsNone(self.inspect()['indicators']['recovery']['rate'])
+        self.close(2, interruptions=1, resumes=1)
+        self.close(3, complete=True, resumes=1)
+        self.run_files(4)
+        write(self.reports / 'run-004/interrupted.md', 'damaged')
+        self.assertEqual(self.inspect()['indicators']['recovery'], dict(
+            completed=1, rate=.5, closed_without_resume=['run-001'], abandoned=['run-004']))
+
+    def test_agent_costs_stay_apart_by_currency_and_partial_when_a_run_has_none(self):
+        def cost(micros, currency, evidence):
+            return dict(amount_micros=micros, currency=currency, evidence=evidence)
+
+        self.close(1, agent_cost=cost(1_500_000, 'USD', 'usage 1'))
+        self.close(2, agent_cost=cost(0, 'KRW', 'usage 2'))
+        found = self.inspect()['indicators']['agent_cost']
+        self.assertEqual((found['recorded_micros'], found['complete']), (dict(USD=1_500_000, KRW=0), True))
+        self.close(3)
+        data = self.inspect()
+        found = data['indicators']['agent_cost']
+        self.assertEqual((found['missing'], found['complete']), (['run-003'], False))
+        self.assertIn('(기록된 금액만, 하한): KRW 0.0000 · USD 1.5000', '\n'.join(lines(data)))
+        self.close(4, agent_cost=cost(2, 'USD', 'usage 1'))
+        found = self.inspect()['indicators']['agent_cost']
+        self.assertEqual((found['recorded_micros'], found['conflicts']), (None, ['usage 1']))
+
+    def test_storage_growth_is_measured_between_intact_runs_only(self):
+        self.close(1)
+        self.assertIsNone(self.inspect()['growth']['added_bytes'])
+        self.close(70)
+        data = self.inspect()
+        added = data['runs'][1]['bytes']['total']
+        self.assertEqual([data['growth'][key] for key in ('added_bytes', 'daily_bytes', 'empty_months', 'unmeasured')],
+                         [added, round(added / 69), ['2027-02'], []])
+        (self.reports / 'run-001/summary.md').unlink()
+        growth = self.inspect()['growth']
+        self.assertEqual((growth['added_bytes'], growth['daily_bytes'], growth['unmeasured']), (None, None, ['run-001']))
 
     def test_links_are_neither_measured_nor_trusted(self):
         outside = self.project / 'outside'

@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,41 @@ with locked(Path(sys.argv[2])):
     print('held', flush=True)
     sys.stdin.readline()
     os._exit(9)
+'''
+
+# Leave what makes a folder hard or dangerous to delete, then report the environment.
+LITTER = '''import json, os, stat, subprocess, sys
+temp, outside = os.environ['TEMP'], sys.argv[1]
+git = subprocess.run(['git', 'rev-parse', '--show-toplevel'], cwd=temp, capture_output=True)
+with open(os.environ['VERIFICATION_RESULT'], 'x', encoding='utf-8') as result:
+    json.dump([temp, os.environ['TMP'], os.environ['TMPDIR'], os.listdir(temp), git.returncode], result)
+os.mkdir(os.path.join(temp, 'objects'))
+with open(os.path.join(temp, 'objects', 'blob'), 'w') as blob:
+    blob.write('read-only')
+os.chmod(blob.name, stat.S_IREAD)
+os.link(os.path.join(outside, 'shared'), os.path.join(temp, 'shared'))
+if os.name == 'nt':
+    import _winapi
+    _winapi.CreateJunction(outside, os.path.join(temp, 'link'))
+else:
+    os.symlink(outside, os.path.join(temp, 'link'))
+'''
+
+HOLD = '''import os, sys, time
+ready, go = sys.argv[1:]
+mine = os.path.join(os.environ['TEMP'], 'mine')
+open(mine, 'w').close()
+open(ready, 'w').close()
+while not os.path.exists(go):
+    time.sleep(0.01)
+sys.exit(not os.path.exists(mine))
+'''
+
+REPLACE = '''import os
+temp = os.environ['TEMP']
+os.rename(temp, temp + '-moved')
+os.mkdir(temp)
+open(os.path.join(temp, 'other'), 'w').close()
 '''
 
 BEAT = '''import sys, time
@@ -73,6 +109,13 @@ class Temporary(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding='utf-8')
         return path
+
+    def link_folder(self, link, target):
+        if os.name == 'nt':
+            import _winapi
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            link.symlink_to(target, target_is_directory=True)
 
 
 class Repository(Temporary):
@@ -167,6 +210,20 @@ class TreeTest(Repository):
             observe(self.root, stats)
         self.assertEqual((stats['git_calls'], stats['hashed_files']), (2, 1))
 
+    def test_many_files_are_all_read_and_one_failure_rejects_them(self):
+        contents = {f'src/{index:03}.py': f'rate = {index}' for index in range(50)}
+        for name, content in contents.items():
+            self.write(name, content)
+        stats = {}
+        files = observe(self.root, stats)[1]
+        self.assertEqual({name: files[name] for name in contents},
+                         {name: hashlib.sha256(b'100644\0' + content.encode()).hexdigest()
+                          for name, content in contents.items()})
+        self.assertEqual((files.keys(), stats['hashed_files']), (contents.keys() | {'.gitignore'}, 51))
+        subprocess.run(['git', 'init', '-q', self.root / 'src/nested'], check=True)
+        with self.assertRaises(ValueError):
+            observe(self.root)
+
     def test_change_during_the_read_is_rejected(self):
         path, read = self.write('rate.py', 'rate = 1'), os.read
 
@@ -202,11 +259,7 @@ class TreeTest(Repository):
         source = self.root / 'src'
         (source / 'rate.py').unlink()
         source.rmdir()
-        if os.name == 'nt':
-            import _winapi
-            _winapi.CreateJunction(str(self.root / 'other'), str(source))
-        else:
-            source.symlink_to('other', target_is_directory=True)
+        self.link_folder(source, self.root / 'other')
         with self.assertRaises(ValueError):
             tree(self.root)
 
@@ -365,7 +418,7 @@ class ExecuteTest(Temporary):
     def test_existing_stop_prevents_the_start(self):
         self.stop.touch()
         result = self.run_python('open("started", "w").close()')
-        self.assertEqual((result['code'], result['interruption']), (None, 'stop'))
+        self.assertEqual((result['code'], result['interruption'], result['temp']), (None, 'stop', None))
         self.assertGreater(result['elapsed_ms'], 0)
         self.assertFalse((self.root / 'started').exists())
 
@@ -374,6 +427,59 @@ class ExecuteTest(Temporary):
         self.assertEqual((result['code'], result['interruption']), (None, 'timeout'))
         self.assertGreaterEqual(result['elapsed_ms'], 300)
         self.assertLess(result['elapsed_ms'], 10_000)
+
+    def test_temporary_folder_is_private_and_deleted_without_following_links(self):
+        subprocess.run(['git', 'init', '-q', self.root], check=True)
+        shared = self.write('outside/shared', 'shared')
+        shared.chmod(stat.S_IREAD)
+        self.addCleanup(shared.chmod, stat.S_IREAD | stat.S_IWRITE)
+        sentinel = self.write('tmp-other/keep', 'of another command')
+        result = self.run_python(LITTER, shared.parent)
+        self.assertEqual(result['code'], 0, self.log.read_text(encoding='utf-8', errors='replace'))
+
+        temp, *others, entries, git = json.loads(self.output.read_text(encoding='utf-8'))
+        folder = Path(temp)
+        self.assertEqual((others, entries, folder.parent), ([temp, temp], [], self.root))
+        self.assertNotEqual(git, 0, '임시 폴더에서 프로젝트 저장소를 찾았습니다')
+        self.assertEqual(result['temp'], {'run': self.root.name, 'path': folder.name, 'cleanup': 'removed'})
+        self.assertFalse(os.path.lexists(folder))
+        self.assertEqual(shared.read_text(), 'shared')
+        self.assertFalse(shared.stat().st_mode & stat.S_IWRITE)
+        self.assertEqual(sentinel.read_text(), 'of another command')
+
+    def test_refused_command_leaves_the_running_one_its_temporary_folder(self):
+        ready, go = self.root / 'ready', self.root / 'go'
+        results = []
+        first = Thread(target=lambda: results.append(self.run_python(HOLD, ready, go)))
+        first.start()
+        try:
+            deadline = time.monotonic() + 20
+            while not ready.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            with self.assertRaises(FileExistsError):
+                execute([sys.executable, '-c', 'pass'], self.root, self.root / 'second.json',
+                        self.root / 'second.log', 30, self.stop)
+            self.assertEqual(len(list(self.root.glob('tmp-*'))), 1)
+        finally:
+            go.touch()
+            first.join()
+        self.assertEqual((results[0]['code'], results[0]['temp']['cleanup']), (0, 'removed'))
+
+    def test_folder_that_replaced_the_temporary_one_is_kept(self):
+        result = self.run_python(REPLACE)
+        self.assertEqual((result['code'], result['temp']['cleanup']), (0, 'retained'))
+        self.assertTrue(result['temp']['reason'])
+        self.assertTrue((self.root / result['temp']['path'] / 'other').exists())
+
+    def test_result_folder_outside_the_run_is_refused(self):
+        outside, run = self.root / 'outside', self.root / 'run'
+        outside.mkdir()
+        run.mkdir()
+        self.link_folder(run / 'linked', outside)
+        for folder in (outside, run / 'linked'):
+            with self.subTest(folder=folder.name), self.assertRaises(ValueError):
+                execute([sys.executable, '-c', 'pass'], self.root, folder / 'result', folder / 'log', 30, run / 'STOP')
+        self.assertEqual(list(outside.iterdir()), [])
 
     def test_no_descendant_survives_any_ending(self):
         def interrupt(beat):
@@ -399,6 +505,7 @@ class ExecuteTest(Temporary):
                 size = beat.stat().st_size
                 time.sleep(0.3)
                 self.assertEqual(beat.stat().st_size, size)
+                self.assertEqual(list(self.root.glob('tmp-*')), [])
                 self.stop.unlink(missing_ok=True)
 
 

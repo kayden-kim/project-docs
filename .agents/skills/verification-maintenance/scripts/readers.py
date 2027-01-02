@@ -6,7 +6,8 @@
     #  'reused': bool, 'timings': {id: {'duration_ms', 'attempts', 'retry_ms'}}, 'violations': {id: str}}
 
 `failed` is a test that ran and was refuted. `error` is a test without a verdict: setup, load, tool and crash
-errors, timeouts, and exceptions that no assertion raised. A violation proven in the same test wins over an error.
+errors, timeouts, and exceptions that no assertion raised, as far as the report separates them from a failure.
+A violation proven in the same test wins over an error.
 A test that needed a second attempt is `flaky`, never `passed`. A test marked to fail that did fail is
 `expected_failure`, because its assertion does not hold; one that passes unexpectedly keeps the verdict of its
 runner. Only marks in the report count: Vitest `test.fails`, Jest `test.failing` before version 30 and a
@@ -20,8 +21,12 @@ particular violation: the runner did not say what failed, or its attempts failed
 line of the report without source positions, stack traces, colors and the checkout path. Compared values follow when
 that line lacks them. At most LIMIT characters are kept. It comes from:
 
-    junit        <failure>, trusted as the runner's own distinction from <error>: its message, else its first text,
-                 else its type. Not for timeouts, aborts, unexpected passes, or a message that only says `Failed`.
+    junit        the message of a <failure>, else its first text, when the report shows that an assertion or an
+                 expected exception failed: an assertion class as the type, an assertion error at the start of the
+                 message or text, a comparison that pytest, GoogleTest, Rust or `expect` words in its own way, or
+                 the cause that node:test prints. Many runners write every exception as <failure>, so any other one
+                 is `failed` without a violation, and so is free text without a type. A failure of a hook or of a
+                 whole class, as far as the runner marks it, is `error`.
     jest/vitest  an assertion error. Built-in errors such as TypeError are `error`; any other exception is `failed`
                  without a violation, and so is a fast-check failure unless its report prints the error after `Got`.
     playwright   the same for each attempt with the status `failed`. A `timedOut` attempt is `error`.
@@ -88,6 +93,20 @@ EXECUTION = re.compile(
     r'|(?:Error: )?(?:thrown: "?)?(?:Exceeded timeout of \d+ ?ms|(?:Test|Hook) timed out in \d+ ?ms)'
     r'|Error: (?:browserType\.|worker process exited unexpectedly|.*\b(?:net::ERR_|NS_ERROR_))'
     r'|Error: (?:Property could not start|Failed to run property, too many pre-condition failures)')
+# A type that names a class, other than the plain Error of JavaScript, which `expect` also throws.
+CLASS = re.compile(r'(?!Error$)\S*(?:[.:$\\]\S+|Error|Exception|Exit|Interrupt|Iteration|Warning)')
+# Classes that only a violated expectation raises: JUnit, opentest4j, AssertJ, Mockito, PHPUnit and RSpec.
+EXPECTATION = re.compile(r'(?:.*[.:$\\])?(?:\w*Assert\w*|ComparisonFailure|MultipleFailuresError|Expectation\w+)'
+                         r'|.*\.exceptions\.verification\..+')
+# How a runner words a violated expectation when no type names its class. pytest.fail and pytest.raises say `Failed`.
+CLAIMED = re.compile(r'(?:Uncaught )?[\w.$]*Assert\w*(?: \[\w+\])?:|assert |assertion .*failed'
+                     r'|Failed: (?!async def )|note: test did not panic as expected')
+GTEST = re.compile(r'(?:[A-Za-z]:)?[^\s:]+\.\w+:\d+')  # GoogleTest starts with the bare position of the expectation.
+NODE_CAUSE = re.compile(r'\bcause: \[?(?:\w*AssertionError\b|Error: expect\()')
+# The type that node:test gives to a failure outside the test body.
+NODE_OUTSIDE = {'hookFailed', 'cancelledByParent', 'testTimeoutFailure', 'testAborted', 'parentAlreadyFinished'}
+# Gradle names the setup or teardown of a whole class like a test. Surefire leaves that name empty.
+CLASS_LEVEL = {'initializationError', 'executionError', 'classMethod'}
 VIOLATED = re.compile(r'\b(?:is|are|was|were) violated\b|\bDeadlock reached\b')
 
 
@@ -180,9 +199,11 @@ def identity(text):
     values, whole = [], head.endswith(':')
     if whole or UNVALUED.search(head):
         for line in map(str.strip, lines[index:]):
-            if whole and not line or STOP.match(line):
+            if whole and values and not line or STOP.match(line):
                 break
-            if whole or VALUE.match(line) or line and values and values[-1].endswith(':'):
+            if not line:
+                continue  # node:assert leaves an empty line before the values.
+            if whole or VALUE.match(line) or values and values[-1].endswith(':'):
                 values.append(line)
     return ADDRESS.sub('0x', ' '.join(' '.join([head, *values]).split()))
 
@@ -220,26 +241,45 @@ def seconds(text):
     return number(float(text.replace(',', '')), 1000) if text and SECONDS.fullmatch(text) else None
 
 
+def asserted(message, text, kind):
+    """Whether a <failure> shows that an expectation was violated, and not only that something was thrown."""
+    if CLASS.fullmatch(kind):
+        return EXPECTATION.fullmatch(kind) is not None
+    if "failureType: '" in text:
+        return NODE_CAUSE.search(text) is not None
+    heads = [identity(part) or '' for part in (message, text)]
+    return (any(CLAIMED.match(head) or ASSERTED.match(head) for head in heads)
+            or GTEST.fullmatch(message.partition('\n')[0]) is not None)
+
+
 def junit_violation(failure):
-    message, kind = (failure.get('message') or '').strip(), failure.get('type') or ''
+    message, text, kind = (failure.get('message') or '').strip(), failure.text or '', failure.get('type') or ''
     if UNPROVEN.fullmatch(message) or UNPROVEN.fullmatch(kind):
         return None
-    violation = identity(message) or identity(failure.text or '')
+    if PROPERTY.match(message):  # fast-check, whose own error says only that some input failed.
+        return thrown([message])[1]
+    violation = identity(message) or identity(text)
     # An exception type alone cannot distinguish two assertions in the same test.
-    if violation and not re.fullmatch(r'[\w.$]*AssertionError:?', violation):
-        return violation
-    return None
+    if (not violation or re.fullmatch(r'(?:Uncaught )?[\w.$]*AssertionError:?', violation)
+            or not asserted(message, text, kind)):
+        return None
+    return re.sub(r'(?<=did not panic as expected) at .+:\d+:\d+$', '', violation)
 
 
 def junit_case(case):
-    """The ID, verdict, violation and the time of each attempt. scripts/formal_native.py judges one record alike."""
+    """The ID, verdict, violation and the time of each attempt.
+
+    scripts/formal_native.py judges one record alike, except that it takes a failed hook or class for a violation.
+    """
     tags = {child.tag for child in case}
-    failure = case.find('failure')
+    failures = case.findall('failure')
     todo = any(child.tag == 'skipped' and child.get('type') == 'todo' for child in case)
     if 'error' in tags:
         status = 'error'
-    elif failure is not None and not todo:  # node:test runs a todo, but its failure does not fail the run.
-        status = 'failed'
+    elif failures and not todo:  # node:test runs a todo, but its failure does not fail the run.
+        outside = (not case.get('name') or case.get('name') in CLASS_LEVEL
+                   or all(failure.get('type') in NODE_OUTSIDE for failure in failures))
+        status = 'error' if outside else 'failed'
     elif tags & RETRIED:
         status = 'flaky'
     elif any(child.tag == 'skipped' and child.get('type') in XFAIL for child in case):
@@ -249,7 +289,8 @@ def junit_case(case):
     # Surefire reports a class that failed or was disabled as a whole without a test name.
     if not case.get('name') and status == 'passed':
         raise ValueError('이름 없는 시험이 통과로 기록됐습니다')
-    violation = junit_violation(failure) if status == 'failed' and case.get('name') else None
+    # Vitest adds the failure of a hook after that of the test, and pytest one that only counts failed subtests.
+    violation = next(filter(None, map(junit_violation, failures)), None) if status == 'failed' else None
     # Surefire and nextest time a flaky test by the attempt that passed, and a failed one by its first attempt.
     times = [seconds(case.get('time'))]
     times[:0] = [seconds(child.get('time')) for child in case if child.tag.startswith('flaky')]

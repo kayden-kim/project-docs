@@ -1,6 +1,6 @@
 """Keep observed work and adopted conditions across experiments and runs, without treating a past pass as a fresh one."""
 
-from comparison import baseline_issues, facts, layer, short, summarize, text
+from comparison import baseline_issues, check_outcomes, facts, layer, short, summarize, text
 from evidence import digest
 from portfolio import group_observations, judge
 
@@ -24,7 +24,7 @@ def scoped(plan, names, added=()):
 
 
 def last_observed(state):
-    """Unselected suites retain their reference. A rejected trial never becomes the next reference."""
+    """Keep the first clean original baseline, not a rejected copy's results. Only a kept trial replaces it."""
     expected = {}
     for run in state.get('baselines', ()):
         if not run.get('error') and not run['interruption'] and not run['reused']:
@@ -33,6 +33,14 @@ def last_observed(state):
         if change['decision'] == 'keep':
             for run in change['runs'][-1]:
                 expected[run['suite']] = run
+        elif change['decision'] in ('defer', 'revert') and change['base'] == state['initial']:
+            for batch in change['runs']:
+                if not batch or batch[0]['warmup'] or batch[0]['side'] != 'before':
+                    continue
+                for run in batch:
+                    if run['tree'] == state['initial'] and not check_outcomes(state['plan'], run):
+                        expected.setdefault(run['suite'], run)
+                break
     return expected
 
 
@@ -91,8 +99,11 @@ def condition_map(plan):
     conditions = {key: entry(row['tests'], row.get('regressions', ()), scenario=row['scenario'], layer=row['layer'],
                              expectation=digest(row['observe'])) for key, row in plan['coverage'].items()}
     linked = {test for row in plan['coverage'].values() for test in row['tests']}
-    for test in sorted(protected - linked):
-        conditions['protected:' + test] = entry([test], scenario=None, layer=layer(plan, test), expectation=None)
+    for test in sorted((protected | minimums.keys()) - linked):
+        key = 'protected:' + test
+        if key in conditions:
+            raise ValueError(f'{key}: 독립 보호 검사와 관찰 조건의 ID가 겹칩니다.')
+        conditions[key] = entry([test], scenario=None, layer=layer(plan, test), expectation=None)
     return conditions
 
 
@@ -111,14 +122,14 @@ def _guards(condition):
 def compare_conditions(previous, current, approvals):
     """List how `current` differs from the conditions of the previous complete run. None means they were not recorded.
 
-    Only a condition that had a protected or regression test can block, and only its own approval clears it: a test
+    Protection, regressions and adopted minimums require their own approval: a test
     shared with another condition proves nothing about this one. Pass the plan fixed at the start as `current`.
     Reductions made during the run have their own gate, which no approval reaches.
     """
     validate_approvals(approvals)
     if previous is None:
         return []
-    still_guarded = {test for row in current.values() for test in _guards(row)}
+    linked = {test: row for row in current.values() for test in row['tests']}
     changes = []
 
     def report(key, kind, loss, **detail):
@@ -129,21 +140,26 @@ def compare_conditions(previous, current, approvals):
 
     for key, before in sorted(previous.items()):
         guarded = _guards(before)
+        mandatory = bool(guarded or before['minimums'])
         after = current.get(key)
+        if before['scenario'] is None:
+            # Linking a standalone test is fine, but its protection, layer and floors must still hold.
+            test, = before['tests']
+            if test in linked:
+                row = linked[test]
+                after = dict(row, scenario=None, expectation=None, tests=[test])
         if after is None:
-            # An unlinked protected test is not lost when a condition now links it and still protects it.
-            if before['scenario'] is not None or not guarded <= still_guarded:
-                report(key, 'dropped', bool(guarded), tests=before['tests'])
+            report(key, 'dropped', mandatory, tests=before['tests'])
             continue
         if fields := {name: [before[name], after[name]] for name in ('scenario', 'expectation')
                       if before[name] != after[name]}:
-            report(key, 'changed', bool(guarded), fields=fields)
+            report(key, 'changed', mandatory, fields=fields)
         if before['layer'] != after['layer']:
-            report(key, 'moved', bool(guarded), before=before['layer'], after=after['layer'])
+            report(key, 'moved', mandatory, before=before['layer'], after=after['layer'])
         old, new = set(before['tests']), set(after['tests'])
         removed, unprotected = old - new, guarded & new - _guards(after)
         if old != new or unprotected:
-            report(key, 'linked', bool(guarded and (removed or unprotected)), added=sorted(new - old),
+            report(key, 'linked', bool(mandatory and (removed or unprotected)), added=sorted(new - old),
                    removed=sorted(removed), unprotected=sorted(unprotected))
         lowered = []
         for test in sorted(before['minimums'].keys() & new):
@@ -151,7 +167,7 @@ def compare_conditions(previous, current, approvals):
             lowered += [f"{test}: {'.'.join(path)} {floor} → {limits.get(path, '없음')}"
                         for path, floor in facts(before['minimums'][test]).items() if short(path, limits.get(path), floor)]
         if lowered:
-            report(key, 'weakened', bool(guarded), minimums=lowered)
+            report(key, 'weakened', True, minimums=lowered)
     for key in sorted(current.keys() - previous.keys()):
         if current[key]['scenario'] is not None:
             report(key, 'added', False, tests=current[key]['tests'])
@@ -216,6 +232,8 @@ def coverage_status(state, plan, runs, target, previous):
                              if observation_key(plan, reviewed) == identity else None)
                 elif any(t.partition('::')[0] in change['suites'] for t in tests):
                     proof = None
+            if review := state['finals'][-1].get('review', {}).get(key):
+                proof = dict(identity=identity, run=state['id'], change='--review', evidence=review['evidence'])
             if proof:
                 proofs[key] = dict(proof, tree=target, measured=measured)
         group = groups.setdefault((row['scenario'], row['layer']), [set(), False, True])

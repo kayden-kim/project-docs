@@ -87,6 +87,20 @@ class ConditionHistoryTest(unittest.TestCase):
                 self.assertEqual(brief(approved), [(key, kind, False)])
                 self.assertEqual(approved[0]['approval'], 'ADR-7')
 
+    def test_minimum_without_explicit_protection_survives_relinking(self):
+        plan = deepcopy(PLAN)
+        plan['protected'].remove(RULE)
+        previous = json.loads(json.dumps(condition_map(plan)))
+        plan['minimums'][RULE]['cases'] = 100
+        self.assertEqual(brief(compare_conditions(previous, condition_map(plan), {})), [('generated', 'weakened', True)])
+        plan['coverage'].pop('generated')
+        prior = json.loads(json.dumps(condition_map(plan)))
+        self.assertEqual(brief(compare_conditions(prior, condition_map(PLAN), {})), [('generated', 'added', False)])
+        plan['coverage']['generated'] = PLAN['coverage']['generated']
+        plan['minimums'][RULE]['cases'] = 10
+        self.assertIn(('protected:' + RULE, 'weakened', True),
+                      brief(compare_conditions(prior, condition_map(plan), {})))
+
     def test_losing_both_links_of_a_shared_test_needs_both_approvals(self):
         def replace(plan):
             plan['coverage']['total']['tests'] = [EDGE]

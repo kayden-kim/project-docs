@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="example.ChecksTest" tests="8" skipped="0" failures="7" errors="0" timestamp="2027-01-02T11:46:24.774Z" hostname="host" time="0.086">
+  <properties/>
+  <testcase name="assertionWithMessage()" classname="example.ChecksTest" time="0.032">
+    <failure message="org.opentest4j.AssertionFailedError: negative balance" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: negative balance
+	at org.junit.jupiter.api.AssertionUtils.fail(AssertionUtils.java:38)
+	at org.junit.jupiter.api.Assertions.fail(Assertions.java:138)
+</failure>
+  </testcase>
+  <testcase name="wrongException()" classname="example.ChecksTest" time="0.008">
+    <failure message="org.opentest4j.AssertionFailedError: Unexpected exception type thrown, expected: &lt;java.lang.IllegalArgumentException&gt; but was: &lt;java.lang.IllegalMonitorStateException&gt;" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: Unexpected exception type thrown, expected: &lt;java.lang.IllegalArgumentException&gt; but was: &lt;java.lang.IllegalMonitorStateException&gt;
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertThrows.assertThrows(AssertThrows.java:67)
+Caused by: java.lang.IllegalMonitorStateException: current thread is not owner
+	at java.base/java.lang.Object.wait0(Native Method)
+	at java.base/java.lang.Object.wait(Object.java:366)
+	... 6 more
+</failure>
+  </testcase>
+  <testcase name="missingException()" classname="example.ChecksTest" time="0.004">
+    <failure message="org.opentest4j.AssertionFailedError: Expected java.lang.IllegalArgumentException to be thrown, but nothing was thrown." type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: Expected java.lang.IllegalArgumentException to be thrown, but nothing was thrown.
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:152)
+	at org.junit.jupiter.api.AssertThrows.assertThrows(AssertThrows.java:73)
+</failure>
+  </testcase>
+  <testcase name="passes()" classname="example.ChecksTest" time="0.001"/>
+  <testcase name="customAssertion()" classname="example.ChecksTest" time="0.001">
+    <failure message="example.ChecksTest$PriceBroken: negative balance" type="example.ChecksTest$PriceBroken">example.ChecksTest$PriceBroken: negative balance
+	at example.ChecksTest.customAssertion(ChecksTest.java:35)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+</failure>
+  </testcase>
+  <testcase name="assertion()" classname="example.ChecksTest" time="0.002">
+    <failure message="org.opentest4j.AssertionFailedError: expected: &lt;3&gt; but was: &lt;2&gt;" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: expected: &lt;3&gt; but was: &lt;2&gt;
+	at org.junit.jupiter.api.AssertionFailureBuilder.build(AssertionFailureBuilder.java:151)
+	at org.junit.jupiter.api.AssertionFailureBuilder.buildAndThrow(AssertionFailureBuilder.java:132)
+</failure>
+  </testcase>
+  <testcase name="errorCausedByAssertion()" classname="example.ChecksTest" time="0.002">
+    <failure message="java.lang.AssertionError: negative balance" type="java.lang.AssertionError">java.lang.AssertionError: negative balance
+	at example.ChecksTest.errorCausedByAssertion(ChecksTest.java:55)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+</failure>
+  </testcase>
+  <testcase name="runtimeException()" classname="example.ChecksTest" time="0.004">
+    <failure message="java.lang.IllegalStateException: negative balance" type="java.lang.IllegalStateException">java.lang.IllegalStateException: negative balance
+	at example.ChecksTest.runtimeException(ChecksTest.java:50)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+</failure>
+  </testcase>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

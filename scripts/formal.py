@@ -34,7 +34,9 @@ PROPERTIES = Path('tests/properties')
 MANIFEST_SCHEMA = Path('docs/templates/formal-manifest.v1.schema.json')
 OUTPUT = Path('.work/reports/formal')
 INVENTORY = Path('formal-coverage.json')
-BASE_ENV = ('PATH', 'SystemRoot', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'LANG')
+# invoke_command always sets TEMP, TMP and TMPDIR to a fresh per-check directory.
+# A caller's temporary location is not an input unless the manifest explicitly lists it.
+BASE_ENV = ('PATH', 'SystemRoot', 'COMSPEC', 'PATHEXT', 'HOME', 'USERPROFILE', 'LANG')
 # Not compared as unclassified files. Reporting is downstream of execution; an actual check of these tools
 # still declares them in inputs.
 IGNORED = frozenset(('README.md', INVENTORY.as_posix(), 'scripts/formal_coverage.py', 'scripts/formal_impact.py',

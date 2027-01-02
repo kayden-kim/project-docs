@@ -1,0 +1,180 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="passes" time="0.001026" classname="test" file="/work/node/checks.mjs"/>
+	<testcase name="assertion" time="0.000903" classname="test" file="/work/node/checks.mjs" failure="Expected values to be strictly equal:&#10;&#10;2 !== 3&#10;">
+		<failure type="testCodeFailure" message="Expected values to be strictly equal:&#10;&#10;2 !== 3">
+[Error [ERR_TEST_FAILURE]: Expected values to be strictly equal:
+
+2 !== 3
+] {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  2 !== 3
+  
+      at TestContext.&lt;anonymous> (file:////work/node/checks.mjs:5:32)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 2,
+    expected: 3,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+}
+		</failure>
+	</testcase>
+	<testcase name="assertion with a message" time="0.000214" classname="test" file="/work/node/checks.mjs" failure="negative balance">
+		<failure type="testCodeFailure" message="negative balance">
+[Error [ERR_TEST_FAILURE]: negative balance] {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: AssertionError [ERR_ASSERTION]: negative balance
+      at TestContext.&lt;anonymous> (file:////work/node/checks.mjs:6:47)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+}
+		</failure>
+	</testcase>
+	<testcase name="assertion about an error" time="0.000140" classname="test" file="/work/node/checks.mjs" failure="TypeError: must accept null">
+		<failure type="testCodeFailure" message="TypeError: must accept null">
+[Error [ERR_TEST_FAILURE]: TypeError: must accept null] {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: AssertionError [ERR_ASSERTION]: TypeError: must accept null
+      at TestContext.&lt;anonymous> (file:////work/node/checks.mjs:7:47)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+}
+		</failure>
+	</testcase>
+	<testcase name="missing exception" time="0.000331" classname="test" file="/work/node/checks.mjs" failure="Missing expected exception.">
+		<failure type="testCodeFailure" message="Missing expected exception.">
+[Error [ERR_TEST_FAILURE]: Missing expected exception.] {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: AssertionError [ERR_ASSERTION]: Missing expected exception.
+      at TestContext.&lt;anonymous> (file:////work/node/checks.mjs:8:40)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: undefined,
+    operator: 'throws',
+    diff: 'simple'
+  }
+}
+		</failure>
+	</testcase>
+	<testcase name="type error" time="0.000209" classname="test" file="/work/node/checks.mjs" failure="Cannot read properties of null (reading 'total')">
+		<failure type="testCodeFailure" message="Cannot read properties of null (reading 'total')">
+[Error [ERR_TEST_FAILURE]: Cannot read properties of null (reading 'total')] {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: TypeError: Cannot read properties of null (reading 'total')
+      at TestContext.&lt;anonymous> (file:////work/node/checks.mjs:9:31)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+}
+		</failure>
+	</testcase>
+	<testcase name="plain error" time="0.000138" classname="test" file="/work/node/checks.mjs" failure="negative balance">
+		<failure type="testCodeFailure" message="negative balance">
+[Error [ERR_TEST_FAILURE]: negative balance] {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: Error: negative balance
+      at TestContext.&lt;anonymous> (file:////work/node/checks.mjs:10:35)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+}
+		</failure>
+	</testcase>
+	<testcase name="timeout" time="0.023960" classname="test" file="/work/node/checks.mjs" failure="test timed out after 20ms">
+		<failure type="testTimeoutFailure" message="test timed out after 20ms">
+[Error [ERR_TEST_FAILURE]: test timed out after 20ms] { code: 'ERR_TEST_FAILURE', failureType: 'testTimeoutFailure', cause: 'test timed out after 20ms' }
+		</failure>
+	</testcase>
+	<testsuite name="broken before" time="0.000583" disabled="0" errors="0" tests="1" failures="1" skipped="0" timestamp="2027-01-02T11:45:03.298Z" hostname="host">
+		<testcase name="never runs" time="0.000000" classname="test" file="/work/node/checks.mjs" failure="test did not finish before its parent and was cancelled">
+			<failure type="cancelledByParent" message="test did not finish before its parent and was cancelled">
+[Error [ERR_TEST_FAILURE]: test did not finish before its parent and was cancelled] { code: 'ERR_TEST_FAILURE', failureType: 'cancelledByParent', cause: 'test did not finish before its parent and was cancelled' }
+			</failure>
+		</testcase>
+	</testsuite>
+	<testsuite name="broken beforeEach" time="0.000551" disabled="0" errors="0" tests="1" failures="1" skipped="0" timestamp="2027-01-02T11:45:03.301Z" hostname="host">
+		<testcase name="never starts" time="0.000333" classname="test" file="/work/node/checks.mjs" failure="failed running beforeEach hook">
+			<failure type="hookFailed" message="failed running beforeEach hook">
+Error [ERR_TEST_FAILURE]: failed running beforeEach hook
+    at async Promise.all (index 0) {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'hookFailed',
+  cause: Error: no database
+      at TestContext.&lt;anonymous> (file:////work/node/checks.mjs:17:28)
+      at TestHook.runInAsyncScope (node:async_hooks:226:14)
+}
+			</failure>
+		</testcase>
+	</testsuite>
+	<testsuite name="broken afterEach" time="0.000995" disabled="0" errors="0" tests="2" failures="2" skipped="0" timestamp="2027-01-02T11:45:03.302Z" hostname="host">
+		<testcase name="passes before teardown" time="0.000343" classname="test" file="/work/node/checks.mjs" failure="failed running afterEach hook">
+			<failure type="hookFailed" message="failed running afterEach hook">
+Error [ERR_TEST_FAILURE]: failed running afterEach hook
+    at async Promise.all (index 0) {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'hookFailed',
+  cause: Error: lock is still held
+      at TestContext.&lt;anonymous> (file:////work/node/checks.mjs:21:27)
+      at TestHook.runInAsyncScope (node:async_hooks:226:14)
+}
+			</failure>
+		</testcase>
+		<testcase name="assertion before teardown" time="0.000451" classname="test" file="/work/node/checks.mjs" failure="Expected values to be strictly equal:&#10;&#10;2 !== 3&#10;">
+			<failure type="testCodeFailure" message="Expected values to be strictly equal:&#10;&#10;2 !== 3">
+Error [ERR_TEST_FAILURE]: Expected values to be strictly equal:
+
+2 !== 3
+
+    at async Promise.all (index 0) {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  2 !== 3
+  
+      at TestContext.&lt;anonymous> (file:////work/node/checks.mjs:23:50)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 2,
+    expected: 3,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+}
+			</failure>
+		</testcase>
+	</testsuite>
+	<testsuite name="broken after" time="0.000479" disabled="0" errors="0" tests="1" failures="0" skipped="0" timestamp="2027-01-02T11:45:03.302Z" hostname="host">
+		<testcase name="passes before suite teardown" time="0.000105" classname="test" file="/work/node/checks.mjs"/>
+	</testsuite>
+	<!-- tests 13 -->
+	<!-- suites 4 -->
+	<!-- pass 2 -->
+	<!-- fail 9 -->
+	<!-- cancelled 2 -->
+	<!-- skipped 0 -->
+	<!-- todo 0 -->
+	<!-- duration_ms 2228.9915 -->
+</testsuites>

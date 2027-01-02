@@ -1,0 +1,107 @@
+{
+  "captured": "2027-01-02",
+  "about": "Reports that real runners wrote for the small checks beside them. Commands ran in the folder of each tool, without network access. test_maintenance_readers.py names the expected verdicts.",
+  "edits": [
+    "The checkout path became /work, and the folder of installed packages /work/node_modules, with forward slashes.",
+    "The host name became host.",
+    "The contents of <properties> were removed, because Surefire lists the whole environment there.",
+    "Only the first two frames of a longer stack trace were kept in the XML and JSON reports.",
+    "Line endings became LF. Nothing else was changed."
+  ],
+  "captures": [
+    {
+      "tool": "pytest 9.2.0",
+      "environment": "Python 3.13.2, Windows 11",
+      "command": "python -B -m pytest -p no:cacheprovider checks.py --junitxml=report.xml",
+      "reports": [
+        "pytest/report.xml"
+      ]
+    },
+    {
+      "tool": "node:test",
+      "environment": "Node.js 26.7.0, Windows 11",
+      "command": "node --test --test-reporter=junit --test-reporter-destination=report.xml checks.mjs",
+      "reports": [
+        "node/report.xml"
+      ],
+      "note": "Node leaves the failure of an after hook out of this report; only the exit code shows it."
+    },
+    {
+      "tool": "go test",
+      "environment": "Go 1.27.4, Windows 11",
+      "command": "go test -json ./... > report.jsonl",
+      "reports": [
+        "go/report.jsonl"
+      ]
+    },
+    {
+      "tool": "bun test 1.3.14",
+      "environment": "Windows 11",
+      "command": "bun test --reporter=junit --reporter-outfile=report.xml",
+      "reports": [
+        "bun/report.xml"
+      ],
+      "note": "Bun writes the type AssertionError for every failure and no message."
+    },
+    {
+      "tool": "deno test 2.9.8",
+      "environment": "Windows 11",
+      "command": "deno test --cached-only --no-lock --junit-path=report.xml checks.test.mjs",
+      "reports": [
+        "deno/report.xml"
+      ]
+    },
+    {
+      "tool": "Vitest 5.1.1",
+      "environment": "Node.js 26.7.0, Windows 11",
+      "command": "vitest run --root . --reporter=junit --outputFile.junit=report.xml --reporter=json --outputFile.json=report.json",
+      "reports": [
+        "vitest/report.xml",
+        "vitest/report.json"
+      ]
+    },
+    {
+      "tool": "Jest 29.7.0",
+      "environment": "Node.js 26.7.0, Windows 11",
+      "command": "jest --json --outputFile=report.json",
+      "reports": [
+        "jest/report.json"
+      ]
+    },
+    {
+      "tool": "cargo-nextest 0.9.152",
+      "environment": "Rust 1.100.0, Windows 11",
+      "command": "cargo nextest run --offline --config-file nextest.toml",
+      "reports": [
+        "nextest/report.xml"
+      ]
+    },
+    {
+      "tool": "Maven Surefire 3.5.6, JUnit 5.13.4",
+      "environment": "JDK 21.0.13, Windows 11",
+      "command": "python tests/native/jvm/maven_junit.py surefire/pom.xml surefire/report.xml",
+      "reports": [
+        "surefire/report.xml"
+      ],
+      "note": "pom.xml is a copy of tests/native/jvm/java/pom.xml. MAVEN_HOME and MAVEN_REPO named an existing local Maven 3.9.16 and repository. The command runs from the repository root."
+    },
+    {
+      "tool": "Gradle 9.9.1, JUnit 5.13.4",
+      "environment": "JDK 21.0.13, Windows 11",
+      "command": "gradle --offline --no-daemon -Pjars=<folder of JUnit jars> test",
+      "reports": [
+        "gradle/reports"
+      ],
+      "note": "Gradle compiles the sources of surefire."
+    },
+    {
+      "tool": "Gradle 9.9.1, JUnit 4.13.2",
+      "environment": "JDK 21.0.13, Windows 11",
+      "command": "gradle --offline --no-daemon -Pjars=<folder of JUnit jars> test",
+      "reports": [
+        "gradle/junit4.xml"
+      ],
+      "note": "The same build file with useJUnit() and the sources of junit4."
+    }
+  ]
+}

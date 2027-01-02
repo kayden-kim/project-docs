@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="4" failures="13" skipped="0" tests="19" time="0.323" timestamp="2027-01-02T20:48:01.558321+09:00" hostname="host"><testcase classname="checks" name="test_passes" time="0.001" /><testcase classname="checks" name="test_assertion" time="0.001"><failure message="assert (1 + 1) == 3">def test_assertion():
+&gt;       assert 1 + 1 == 3
+E       assert (1 + 1) == 3
+
+checks.py:24: AssertionError</failure></testcase><testcase classname="checks" name="test_assertion_with_message" time="0.001"><failure message="AssertionError: total: negative balance&#10;assert (1 + 1) == 3">def test_assertion_with_message():
+&gt;       assert 1 + 1 == 3, 'total: negative balance'
+E       AssertionError: total: negative balance
+E       assert (1 + 1) == 3
+
+checks.py:28: AssertionError</failure></testcase><testcase classname="checks" name="test_declared_failure" time="0.001"><failure message="Failed: negative balance">def test_declared_failure():
+&gt;       pytest.fail('negative balance')
+E       Failed: negative balance
+
+checks.py:32: Failed</failure></testcase><testcase classname="checks" name="test_missing_exception" time="0.001"><failure message="Failed: DID NOT RAISE ValueError">def test_missing_exception():
+&gt;       with pytest.raises(ValueError):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+E       Failed: DID NOT RAISE ValueError
+
+checks.py:36: Failed</failure></testcase><testcase classname="checks" name="test_wrong_exception_message" time="0.001"><failure message="AssertionError: Regex pattern did not match.&#10;  Expected regex: 'negative'&#10;  Actual message: &quot;invalid literal for int() with base 10: 'x'&quot;">def test_wrong_exception_message():
+&gt;       with pytest.raises(ValueError, match='negative'):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError: Regex pattern did not match.
+E         Expected regex: 'negative'
+E         Actual message: "invalid literal for int() with base 10: 'x'"
+
+checks.py:41: AssertionError</failure></testcase><testcase classname="checks" name="test_value_error" time="0.001"><failure message="ValueError: invalid literal for int() with base 10: 'x'">def test_value_error():
+&gt;       int('x')
+E       ValueError: invalid literal for int() with base 10: 'x'
+
+checks.py:46: ValueError</failure></testcase><testcase classname="checks" name="test_custom_error" time="0.002"><failure message="checks.OutOfStock: book">def test_custom_error():
+&gt;       raise OutOfStock('book')
+E       checks.OutOfStock: book
+
+checks.py:50: OutOfStock</failure></testcase><testcase classname="checks" name="test_error_while_handling_an_assertion" time="0.001"><failure message="RuntimeError: cleanup broke">def test_error_while_handling_an_assertion():
+        try:
+&gt;           assert 1 + 1 == 3
+E           assert (1 + 1) == 3
+
+checks.py:55: AssertionError
+
+During handling of the above exception, another exception occurred:
+
+    def test_error_while_handling_an_assertion():
+        try:
+            assert 1 + 1 == 3
+        except AssertionError:
+&gt;           raise RuntimeError('cleanup broke')
+E           RuntimeError: cleanup broke
+
+checks.py:57: RuntimeError</failure></testcase><testcase classname="checks" name="test_assertion_about_an_error" time="0.000"><failure message="AssertionError: ValueError: must accept x">def test_assertion_about_an_error():
+        try:
+&gt;           int('x')
+E           ValueError: invalid literal for int() with base 10: 'x'
+
+checks.py:62: ValueError
+
+The above exception was the direct cause of the following exception:
+
+    def test_assertion_about_an_error():
+        try:
+            int('x')
+        except ValueError as error:
+&gt;           raise AssertionError('ValueError: must accept x') from error
+E           AssertionError: ValueError: must accept x
+
+checks.py:64: AssertionError</failure></testcase><testcase classname="checks" name="test_setup" time="0.000"><error message="failed on setup with &quot;ConnectionError: no database&quot;">@pytest.fixture
+    def database():
+&gt;       raise ConnectionError('no database')
+E       ConnectionError: no database
+
+checks.py:10: ConnectionError</error></testcase><testcase classname="checks" name="test_teardown" time="0.001"><error message="failed on teardown with &quot;OSError: lock is still held&quot;">@pytest.fixture
+    def lock():
+        yield
+&gt;       raise OSError('lock is still held')
+E       OSError: lock is still held
+
+checks.py:16: OSError</error></testcase><testcase classname="checks" name="test_assertion_then_teardown" time="0.001"><failure message="assert (1 + 1) == 3">lock = None
+
+    def test_assertion_then_teardown(lock):
+&gt;       assert 1 + 1 == 3
+E       assert (1 + 1) == 3
+
+checks.py:76: AssertionError</failure></testcase><testcase classname="checks" name="test_assertion_then_teardown" time="0.000"><error message="failed on teardown with &quot;OSError: lock is still held&quot;">@pytest.fixture
+    def lock():
+        yield
+&gt;       raise OSError('lock is still held')
+E       OSError: lock is still held
+
+checks.py:16: OSError</error></testcase><testcase classname="checks" name="test_error_then_teardown" time="0.000"><failure message="ValueError: invalid literal for int() with base 10: 'x'">lock = None
+
+    def test_error_then_teardown(lock):
+&gt;       int('x')
+E       ValueError: invalid literal for int() with base 10: 'x'
+
+checks.py:80: ValueError</failure></testcase><testcase classname="checks" name="test_error_then_teardown" time="0.000"><error message="failed on teardown with &quot;OSError: lock is still held&quot;">@pytest.fixture
+    def lock():
+        yield
+&gt;       raise OSError('lock is still held')
+E       OSError: lock is still held
+
+checks.py:16: OSError</error></testcase><testcase classname="checks" name="test_subtests" time="0.023"><failure message="assert (1 + 1) == 3">subtests = &lt;_pytest.subtests.Subtests object at 0x0000029B69C88050&gt;
+
+    def test_subtests(subtests):
+        for value in (2, 3):
+            with subtests.test(value=value):
+&gt;               assert 1 + 1 == value
+E               assert (1 + 1) == 3
+
+checks.py:86: AssertionError</failure><failure message="contains 1 failed subtest">contains 1 failed subtest</failure></testcase></testsuite></testsuites>

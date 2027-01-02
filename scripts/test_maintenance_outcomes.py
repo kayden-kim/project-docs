@@ -10,7 +10,8 @@ import unittest
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / '.agents/skills/verification-maintenance/scripts'))
-from comparison import baseline_issues, check_outcomes, evaluate, problem, render, repair_outcome, validate_coverage
+from comparison import baseline_issues, check_outcomes, evaluate, problem, repair_outcome, validate_coverage
+from presentation import render
 
 
 LIMIT = 'unit::Cart.limit'

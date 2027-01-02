@@ -650,6 +650,20 @@ class ReportContractTest(unittest.TestCase):
         native, reader = self.judged('junit', '<testsuite><testcase name="sync"><flakyFailure/></testcase></testsuite>',
                                      code=0)
         self.assertEqual((native['status'], reader['cases']), ('passed', {'sync': 'flaky'}))
+        # The adapter takes every <failure> for a violation. Maintenance wants to see what was violated, and says that
+        # a failed hook or class gave no verdict.
+        for name, failure, expected in (
+                ('pays', '<failure type="java.lang.IllegalStateException" message="no database"/>', ('failed', {})),
+                ('pays', '<failure message="negative balance"/>', ('failed', {})),
+                ('pays', '<failure type="AssertionError" message="negative balance"/>',
+                 ('failed', {'pays': 'negative balance'})),
+                ('pays', '<failure type="hookFailed" message="failed running beforeEach hook"/>', ('error', {})),
+                ('initializationError', '<failure type="java.lang.IllegalStateException"/>', ('error', {}))):
+            with self.subTest(failure):
+                native, reader = self.judged(
+                    'junit', f'<testsuite><testcase name="{name}">{failure}</testcase></testsuite>')
+                self.assertEqual(native['status'], 'failed')
+                self.assertEqual((reader['cases'][name], reader.get('violations', {})), expected)
         # A property has to declare its violation. An ordinary Go test only calls t.Error.
         native, reader = self.judged('go', go_events(
             ('run', 'TestA'), ('output', 'TestA', {'Output': '    a_test.go:3: got 1 want 2\n', 'OutputType': 'error'}),
